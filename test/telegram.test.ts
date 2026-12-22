@@ -117,6 +117,27 @@ test("Bot API uses long polling and keeps token-bearing URLs out of failures", a
   });
   expect(await api.poll(50, new AbortController().signal)).toEqual([]);
   expect(calls[0]).toEqual({ offset: 50, timeout: 25, allowed_updates: ["message"] });
-  await expect(api.send(owner, "text")).rejects.toThrow(/^Telegram transport failure$/);
+  await expect(api.send(owner, "text")).rejects.toThrow(
+    /^Telegram transport failure: check DNS, TLS and PIA_TELEGRAM_PROXY$/,
+  );
   expect(calls[1]).toMatchObject({ chat_id: owner, text: "text" });
+});
+
+test("only Telegram requests receive the optional proxy", async () => {
+  const env = {
+    PIA_TELEGRAM_TOKEN: "42:fake",
+    PIA_TELEGRAM_OWNER: "42",
+    PIA_TELEGRAM_PROXY: "http://proxy:8080",
+  };
+  const config = telegramConfig(env);
+  const api = new Telegram(
+    config.token,
+    async (_, options) => {
+      expect(options.proxy).toBe(env.PIA_TELEGRAM_PROXY);
+      return Response.json({ ok: true, result: { id: 42 } });
+    },
+    config.proxy,
+  );
+  await api.me(new AbortController().signal);
+  expect(() => telegramConfig({ ...env, PIA_TELEGRAM_PROXY: "invalid" })).toThrow("PROXY");
 });

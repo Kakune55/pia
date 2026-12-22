@@ -11,9 +11,12 @@
 ```sh
 bun install --frozen-lockfile
 bun run pia
+bun run pia -p "用一句话介绍自己"
 ```
 
 首次使用可通过 Pi 的 `/login` 和 `/model` 配置模型，或使用供应商支持的环境变量。`/quit` 退出。默认工作目录是 `~/.pia/workspace`，本地会话保存在 `~/.pia/sessions/local`，启动时继续该目录最近的会话。用 `PIA_HOME` 指定独立的数据目录。原型阶段请勿同时用两个进程操作同一份会话。
+
+`-p` 使用新的内存会话，适合通过 SSH 验证模型，读写文件和执行命令仍会影响真实环境。
 
 主助理启动时读取工作目录中可选的 `AGENTS.md`（个人约定）和 `MEMORY.md`（重要记忆）。目前关闭了自动发现项目扩展、Skills、提示模板和主题。不要把令牌放在模型上下文文件里。
 
@@ -28,6 +31,8 @@ bun run pia
 ```dotenv
 PIA_TELEGRAM_TOKEN=<BotFather 提供的令牌>
 PIA_TELEGRAM_OWNER=<你本人的 Telegram 数字用户 ID>
+# 可选，仅 Telegram 使用，模型和工具不受影响
+# PIA_TELEGRAM_PROXY=http://host:port
 ```
 
 `PIA_TELEGRAM_OWNER` 是个人 ID，不能填写用户名或 Bot ID。只接受该用户本人在对应私人对话中发来的消息。首次启动会把 Bot 与用户绑定到本地数据库；如果需要改绑，请使用新的 `PIA_HOME`，避免混用旧用户的记忆和待发消息。
@@ -53,6 +58,28 @@ SQLite 收件箱将轮询进度与收到的消息一起提交。重启后继续�
 当前每个 Telegram 实例最多同时运行两个 Worker，其余排队。每个任务使用独立 Pi 会话，共享机器和文件系统。Worker 不能通过任务工具递归委派。任务状态和待汇报事件与 Telegram 收件箱共用 SQLite，详细会话放在 `sessions/workers/`。
 
 重启后，排队任务自动继续，等待中的任务保留原问题。正在运行的任务标为 `interrupted`，请先核实已执行的操作，再要求主助理继续。已取消的任务不能恢复。`/tasks`、`/cancel 编号` 由宿主处理，不依赖模型判断；自然语言委派、补充和汇报效果取决于模型。
+
+## 专用 LXC 部署（Debian / systemd）
+
+以下安装方式复用容器内 root 的 Bun 和 `~/.pia`，不创建新账户。**仅适用于愿意把整个容器交给 Agent 使用的环境**。避免挂载宿主敏感目录、容器管理套接字或共享凭据。普通账户也可以直接按上面的方式运行 `bun run pia serve`。
+
+在固定源码目录（例如 `/opt/pia`）中运行：
+
+```sh
+sh deploy/install.sh
+pia                     # 首次配置模型，或直接配置 ~/.pia 下的 Pi 模型与认证文件
+pia -p "回复 pia 就绪"
+```
+
+将上面的 Telegram 环境变量写入 `/root/.pia/telegram.env` 并设为 `600`。安装后的 `pia` 不自动加载当前目录的 `.env`；服务由 systemd 读取该文件。手动运行 `pia serve` 时需要自行导出变量。
+
+```sh
+systemctl enable --now pia
+systemctl status pia
+journalctl -u pia -f
+```
+
+更新时在同一目录重新运行安装脚本，再执行 `systemctl restart pia`。脚本只更新生产依赖、入口和服务定义，保留已有认证、会话和数据库。复制容器快照时避免两个实例同时轮询同一 Bot。
 
 ## 开发与验证
 

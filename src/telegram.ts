@@ -18,7 +18,11 @@ export function telegramConfig(env: Record<string, string | undefined>) {
   if (!/^[1-9]\d*$/.test(owner) || !Number.isSafeInteger(Number(owner))) {
     throw new Error("Set PIA_TELEGRAM_OWNER to your numeric Telegram user ID.");
   }
-  return { token, owner: Number(owner) };
+  const proxy = env.PIA_TELEGRAM_PROXY || undefined;
+  if (proxy && (!URL.canParse(proxy) || !["http:", "https:"].includes(new URL(proxy).protocol))) {
+    throw Error("PIA_TELEGRAM_PROXY must be an HTTP(S) proxy URL.");
+  }
+  return { token, owner: Number(owner), proxy };
 }
 
 export class TelegramError extends Error {
@@ -26,14 +30,22 @@ export class TelegramError extends Error {
     readonly code: number,
     readonly retryAfter?: number,
   ) {
-    super(code ? `Telegram API error ${code}` : "Telegram transport failure");
+    super(
+      code
+        ? `Telegram API error ${code}`
+        : "Telegram transport failure: check DNS, TLS and PIA_TELEGRAM_PROXY",
+    );
   }
 }
 
 export class Telegram {
   constructor(
     private readonly token: string,
-    private readonly request: (url: string, options: RequestInit) => Promise<Response> = fetch,
+    private readonly request: (
+      url: string,
+      options: RequestInit & { proxy?: string },
+    ) => Promise<Response> = fetch,
+    private readonly proxy?: string,
   ) {}
 
   private async call<T>(method: string, body: object, signal?: AbortSignal): Promise<T> {
@@ -46,6 +58,7 @@ export class Telegram {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        ...(this.proxy ? { proxy: this.proxy } : {}),
       });
       const data = (await response.json()) as {
         ok: boolean;

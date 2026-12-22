@@ -171,9 +171,10 @@ export async function runTelegram(
 }
 
 export async function serve(home: string, signal: AbortSignal) {
-  const { token, owner } = telegramConfig(process.env);
+  const { token, owner, proxy } = telegramConfig(process.env);
   delete process.env.PIA_TELEGRAM_TOKEN;
-  const api = new Telegram(token);
+  delete process.env.PIA_TELEGRAM_PROXY;
+  const api = new Telegram(token, fetch, proxy);
   const bot = await api.me(signal);
   const { cwd, sessions } = prepareHome(home);
   const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner);
