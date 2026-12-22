@@ -8,7 +8,8 @@ type Input = { id: number; body: string; received: number; attachment: string | 
 type Output = { id: number; body: string };
 export type Report = { id: number; taskId: number; body: string };
 interface TaskControls {
-  summary(): string;
+  summary(query?: string): string;
+  history?: { describe(id: number): string };
   cancel(id: number): string;
 }
 
@@ -146,8 +147,10 @@ export class Inbox {
           this.notify(terminal.summary());
         } else if (/^\/kill [1-9]\d*$/.test(text) && terminal) {
           this.notify(terminal.stop(Number(text.slice(6))));
-        } else if (text === "/tasks" && tasks) {
-          this.notify(tasks.summary());
+        } else if ((text === "/tasks" || text.startsWith("/tasks ")) && tasks) {
+          this.notify(tasks.summary(text.slice(6).trim()));
+        } else if (/^\/task [1-9]\d*$/.test(text) && tasks?.history) {
+          this.notify(tasks.history.describe(Number(text.slice(6))));
         } else if (/^\/cancel \d+$/.test(text) && tasks) {
           this.notify(tasks.cancel(Number(text.slice(8))));
         } else if (text === "/stop" || text === "/cancel") {
@@ -174,7 +177,7 @@ export class Inbox {
           );
         } else if (text === "/start" || text === "/help") {
           this.notify(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
           );
         } else {
           const reply = m.reply_to_message;

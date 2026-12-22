@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { TaskHistory } from "./history";
 import type { Inbox } from "./inbox";
 import { openRuntime } from "./session";
 import { type Decision, workerTools } from "./task-tools";
@@ -30,6 +31,7 @@ const maxWorkers = 2;
 
 // One manager per bound conversation. The inbox owns the exclusive SQLite connection.
 export class TaskManager {
+  readonly history: TaskHistory;
   private readonly db;
   private readonly active = new Map<number, Run>();
   private wake?: () => void;
@@ -46,14 +48,16 @@ export class TaskManager {
       title TEXT NOT NULL, instructions TEXT NOT NULL, cwd TEXT NOT NULL,
       state TEXT NOT NULL, file TEXT, input TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
     )`);
-    this.db.transaction(() => {
+    this.history = this.db.transaction(() => {
       if (!this.db.query("SELECT 1 FROM pragma_table_info('tasks') WHERE name='generation'").get())
         this.db.exec("ALTER TABLE tasks ADD COLUMN generation INTEGER NOT NULL DEFAULT 1");
+      const history = new TaskHistory(this.db);
       const rows = this.db
         .query<{ id: number }, []>("SELECT id FROM tasks WHERE state='running'")
         .all();
       for (const { id } of rows)
         this.settle(id, "interrupted", "进程中断，继续前请核实外部操作是否已经生效。");
+      return history;
     })();
     inbox.schedules.tasks = this;
   }
@@ -76,7 +80,15 @@ export class TaskManager {
       .all();
   }
 
-  summary() {
+  summary(query?: string) {
+    if (query) {
+      return (
+        this.history
+          .search({ query })
+          .matches.map((t) => `#${t.id} [${t.state}] ${t.title} · ${t.at ?? "时间未知"}`)
+          .join("\n") || "没有匹配的任务。"
+      );
+    }
     return (
       this.list()
         .map((t) => `#${t.id} [${t.state}] ${t.title}`)
@@ -157,12 +169,17 @@ export class TaskManager {
     if (task.state === "waiting") return this.requeue(task, message);
     const run = this.active.get(id);
     if (task.state === "pending" || (task.state === "running" && run && !run.session)) {
-      this.db.run("UPDATE tasks SET input=input || ? WHERE id=?", [`\n\n补充：${message}`, id]);
+      this.db.transaction(() => {
+        this.db.run("UPDATE tasks SET input=input || ? WHERE id=?", [`\n\n补充：${message}`, id]);
+        this.history.record(id, "supplement", message);
+      })();
       return "已补充";
     }
     if (task.state !== "running" || !run?.session?.isStreaming || run.stopped || run.decision)
       throw Error("当前无法插入指令，请核对任务状态");
-    return run.session.steer(message);
+    const result = await run.session.steer(message);
+    if (result === "queued") this.history.record(id, "supplement", message);
+    return result;
   }
 
   cancel(id: number) {
@@ -241,7 +258,11 @@ export class TaskManager {
     if (!file) throw Error("Worker requires a persistent session");
     const tools = workerTools(
       () => run.stopped || !!run.decision,
-      (body) => this.report(task.id, "message", body),
+      (body) =>
+        this.db.transaction(() => {
+          this.history.record(task.id, "message", body);
+          this.report(task.id, "message", body);
+        })(),
       (decision) => {
         if (run.session?.pendingMessageCount) throw Error("有新的补充指令，请先处理再提交。");
         run.decision = decision;

@@ -419,6 +419,33 @@ test("Telegram stop and status bypass the busy Pi turn", async () => {
   }
 });
 
+test("private memory search finds literal terms beyond the prompt budget and skips unrelated files", async () => {
+  const { cwd, sessions } = prepareHome(home);
+  await Bun.write(join(cwd, "MEMORY.md"), `${"index\n".repeat(2200)}past the cutoff: [q.9]`);
+  await Bun.write(join(cwd, "memory", "notes.md"), "source\n决定：用蓝色\ncontext");
+  await Bun.write(join(cwd, "memory", "other.txt"), "决定：hidden text");
+  await Bun.write(join(cwd, "outside.md"), "决定：outside memory");
+  const { session, faux } = await open("assistant", localSession(home));
+  expect(session.systemPrompt).not.toContain("past the cutoff");
+  expect(session.getActiveToolNames()).toContain("memory_search");
+  let evidence = "";
+  faux.setResponses([
+    reply(fauxToolCall("memory_search", { terms: ["[q.9]", "决定"] }), { stopReason: "toolUse" }),
+    (ctx) => {
+      evidence = JSON.stringify(ctx.messages.at(-1));
+      return reply("ok");
+    },
+  ]);
+  await session.prompt("find notes");
+  expect(evidence).toContain("past the cutoff");
+  expect(evidence).toContain("notes.md");
+  expect(evidence).toContain("用蓝色");
+  expect(evidence).not.toContain("hidden text");
+  expect(evidence).not.toContain("outside memory");
+  const worker = await open("worker", SessionManager.create(cwd, sessions));
+  expect(worker.session.getActiveToolNames()).not.toContain("memory_search");
+});
+
 test("a new turn refreshes private Markdown memory and local time", async () => {
   const { cwd } = prepareHome(home);
   const { session, faux } = await open("assistant", localSession(home));

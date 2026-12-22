@@ -304,6 +304,7 @@ export async function runTelegram(
 }
 
 export async function serve(home: string, signal: AbortSignal) {
+  if (!Bun.which("rg")) console.warn("pia: ripgrep unavailable; memory_search requires rg");
   const { token, owner, proxy } = telegramConfig(process.env);
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;

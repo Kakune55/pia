@@ -174,6 +174,126 @@ test("scheduled continuation uses original Pi history and stale plans never reop
   expect(worker.state.callCount).toBe(1);
 });
 
+test("history searches all tasks and paginates by activity, local day and current state", async () => {
+  tasks.create({ title: "旧项目 100%_x", instructions: "整理调研资料" }, "old");
+  tasks.create({ title: "旧项目 100%_x", instructions: "整理调研资料" }, "old");
+  expect(tasks.history.timeline(1).events).toHaveLength(1);
+  for (let n = 0; n < 34; n++) tasks.create(request, `new${n}`);
+  expect(tasks.list().some((t) => t.id === 1)).toBe(false);
+  expect(tasks.history.search({ query: "%_X" }).matches.map((t) => t.id)).toEqual([1]);
+  expect(tasks.history.search({ query: "test" }).nextOffset).toBe(10);
+  expect(tasks.history.search({ query: "test", offset: 30 }).matches).toHaveLength(4);
+  inbox.db.run("UPDATE task_events SET at=? WHERE task=1", [
+    new Date(2025, 10, 1, 23, 59, 59, 999).getTime(),
+  ]);
+  expect(
+    tasks.history.search({ from: "2025-11-01", through: "2025-11-01", query: "调研" }).matches,
+  ).toHaveLength(1);
+  expect(tasks.history.search({ from: "2025-11-02", query: "调研" }).matches).toHaveLength(0);
+  expect(() => tasks.history.search({ from: "2025-02-30" })).toThrow();
+  tasks.cancel(1);
+  expect(tasks.history.search({ state: "cancelled" }).matches.map((t) => t.id)).toEqual([1]);
+  expect(control("/tasks 旧项目")).toContain("#1");
+  expect(control("/task 1")).toContain("整理调研资料");
+  expect(control("/task 1", 100, 13)).toBeUndefined();
+  expect(control("/task 1000")).toContain("不存在");
+  await restart();
+  expect(tasks.history.timeline(1).events.map((e) => e.kind)).toEqual(["cancelled", "created"]);
+});
+
+test("legacy task migration keeps available data without inventing dates or duplicating activity", async () => {
+  tasks.create(request, "legacy");
+  await tasks.close();
+  inbox.db.exec(`DROP TRIGGER task_changed; DROP TRIGGER task_created; DROP TABLE task_events;
+    UPDATE tasks SET generation=2,state='completed',input='second request',detail='legacy outcome'`);
+  inbox.close();
+  setup();
+  expect(tasks.history.search({ query: "second request" }).matches[0]?.at).toBeNull();
+  expect(tasks.history.search({ query: "legacy outcome", from: "2000-01-01" }).matches).toEqual([]);
+  await restart();
+  expect(tasks.history.timeline(1).events).toHaveLength(1);
+  expect(control("/task 1")).toContain("旧记录，时间未知");
+});
+
+test("old results, artifact paths and supplements survive continued work and restart", async () => {
+  worker.setResponses([
+    reply(
+      fauxToolCall("task_complete", { summary: "phase one", artifacts: ["reports/first.csv"] }),
+      { stopReason: "toolUse" },
+    ),
+  ]);
+  tasks.create(request, "first");
+  await tasks.send(1, "include January");
+  start();
+  await event.promise;
+  event = Promise.withResolvers<void>();
+  worker.appendResponses([tool("task_fail", { reason: "network error" })]);
+  tasks.resume(1, "phase two");
+  await event.promise;
+  await restart();
+  expect(tasks.get(1).detail).toBe("network error");
+  expect(tasks.history.search({ query: "first.csv", state: "failed" }).matches[0]?.id).toBe(1);
+  const entries = tasks.history.timeline(1).events;
+  expect(entries.find((e) => e.kind === "completed")).toMatchObject({
+    generation: 1,
+    body: "phase one\nreports/first.csv",
+  });
+  expect(entries.find((e) => e.kind === "continued")).toMatchObject({
+    generation: 2,
+    body: "phase two",
+  });
+  expect(entries.find((e) => e.kind === "supplement")?.body).toBe("include January");
+  expect(entries[0]).toMatchObject({ kind: "failed", generation: 2 });
+});
+
+test("Pi compaction can omit a waiting question; the assistant recovers it by ID without injecting task text", async () => {
+  await Bun.write(
+    join(home, "settings.json"),
+    JSON.stringify({ compaction: { keepRecentTokens: 16 } }),
+  );
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: main.getModel(),
+    extensions: [(pi) => pi.registerProvider(main.provider), assistantTools(tasks)],
+  });
+  const { session } = runtime;
+  try {
+    await session.bindExtensions({});
+    worker.setResponses([tool("task_wait", { reason: "选择样本 Z9 还是 K8？" })]);
+    start();
+    tasks.create({ title: "private title", instructions: "private instructions" }, "question");
+    await event.promise;
+    main.setResponses([reply("noted"), reply("recent"), reply("summary without any task details")]);
+    await session.prompt(`选择样本 Z9 还是 K8？${"early material ".repeat(200)}`);
+    await session.prompt("newer context ".repeat(100));
+    await session.compact();
+    expect(session.sessionManager.getBranch().some((e) => e.type === "compaction")).toBe(true);
+    let before = "",
+      after = "";
+    main.appendResponses([
+      (ctx) => {
+        before = JSON.stringify(ctx.messages);
+        return tool("task_get", { id: 1 });
+      },
+      (ctx) => {
+        after = JSON.stringify(ctx.messages.at(-1));
+        return reply("需要选样本");
+      },
+    ]);
+    await session.prompt("还有什么等我决定？");
+    expect(before).toContain("#1 waiting");
+    expect(before).not.toContain("private title");
+    expect(before).not.toContain("private instructions");
+    expect(before).not.toContain("样本 Z9");
+    expect(after).toContain("选择样本 Z9 还是 K8");
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test("idempotent creation, waiting, resume and durable result across restarts", async () => {
   tasks.create(request, "key");
   tasks.create(request, "key");

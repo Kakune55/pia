@@ -342,12 +342,21 @@ const result = (text: string) => ({ content: [{ type: "text" as const, text }], 
 export function scheduleTools(plans: Schedules): ExtensionFactory {
   return (pi) => {
     let checking = false;
-    const allowed = new Set(["read", "task_get", "task_list", "schedule_list", "system_status"]);
+    const allowed = new Set([
+      "read",
+      "task_get",
+      "task_list",
+      "task_search",
+      "task_history",
+      "schedule_list",
+      "schedule_runs",
+      "system_status",
+    ]);
     pi.on("before_agent_start", async (event) => {
       checking = event.messageType === "custom" && event.message.customType === "pia:scheduled";
       if (checking)
         event.systemPromptOptions.appendSystemPrompt +=
-          "\n本轮为定时检查，仅允许 read、task_get、task_list、schedule_list、system_status。禁止访问凭据或与检查无关的私人资料。";
+          "\n本轮为定时检查，仅允许 read、task_get、task_list、task_search、task_history、schedule_list、schedule_runs、system_status。禁止访问凭据或与检查无关的私人资料。";
     });
     pi.on("tool_call", (event) => {
       if (checking && !allowed.has(event.toolName))

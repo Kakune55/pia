@@ -9,6 +9,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { memoryTools } from "./memory";
 import { localTime } from "./schedules";
 
 export function prepareHome(home: string) {
@@ -36,7 +37,15 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
     contextFiles
       .map((name) => join(home, "workspace", name))
       .filter(existsSync)
-      .map((path) => ({ path, content: readFileSync(path, "utf8") }));
+      .map((path) => {
+        const content = readFileSync(path, "utf8");
+        if (path.endsWith("MEMORY.md") && content.length > 12000)
+          return {
+            path,
+            content: `${content.slice(0, 12000)}\n[长期记忆摘要过长，仅显示开头。请用 memory_search 或 read 查询完整文件。]`,
+          };
+        return { path, content };
+      });
   const refresh: ExtensionFactory = (pi) => {
     pi.on("before_agent_start", async (event) => {
       event.systemPromptOptions.contextFiles = loadContext();
@@ -60,7 +69,11 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
-          extensionFactories: [refresh, ...(extensions ?? [])],
+          extensionFactories: [
+            refresh,
+            ...(role === "assistant" && !tools ? [memoryTools(join(home, "workspace"))] : []),
+            ...(extensions ?? []),
+          ],
         },
       });
       try {
