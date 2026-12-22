@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareAttachments } from "../src/attachments";
 import { Inbox } from "../src/inbox";
-import { Telegram, telegramConfig, type Update } from "../src/telegram";
+import { telegramRead } from "../src/serve";
+import { Telegram, TelegramError, telegramConfig, type Update } from "../src/telegram";
 
 const owner = 7123456789;
 let dir: string;
@@ -277,6 +278,28 @@ test("Telegram downloads use the proxy, bound streaming size and hide token-bear
   await expect(api.download("x", 5, signal)).rejects.toThrow(
     /^Telegram transport failure: check DNS, TLS and PIA_TELEGRAM_PROXY$/,
   );
+});
+
+test("startup retries transient failures, respects shutdown and surfaces invalid credentials", async () => {
+  const controller = new AbortController();
+  let tries = 0;
+  const result = await telegramRead("getMe", controller.signal, async () => {
+    if (++tries === 1) throw new TelegramError(0, 0, "timeout");
+    return { id: 42 };
+  });
+  expect(result).toEqual({ id: 42 });
+  expect(tries).toBe(2);
+  await expect(
+    telegramRead("getMe", controller.signal, async () => {
+      throw new TelegramError(401);
+    }),
+  ).rejects.toThrow("401");
+  const waiting = telegramRead("getMe", controller.signal, async () => {
+    throw new TelegramError(429, 60);
+  });
+  await Promise.resolve();
+  controller.abort();
+  expect(await waiting).toBeUndefined();
 });
 
 test("Bot API uses long polling and keeps token-bearing URLs out of failures", async () => {

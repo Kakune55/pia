@@ -58,6 +58,33 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
   return undefined;
 }
 
+// Only retry idempotent reads. Sending a message has its own delivery policy.
+export async function telegramRead<T>(
+  operation: "getMe" | "poll",
+  signal: AbortSignal,
+  read: () => Promise<T>,
+) {
+  let backoff = 1;
+  while (!signal.aborted) {
+    try {
+      return await read();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (
+        !(error instanceof TelegramError) ||
+        (error.code && error.code < 500 && error.code !== 429)
+      )
+        throw error;
+      const seconds = error.retryAfter ?? backoff;
+      console.warn(
+        `pia: Telegram ${operation} failed (${error.reason ?? error.code}), retry in ${seconds}s`,
+      );
+      await pause(seconds * 1000, undefined, { signal }).catch(() => {});
+      backoff = Math.min(30, backoff * 2);
+    }
+  }
+}
+
 export async function runTelegram(
   api: Pick<Telegram, "poll" | "send"> & Partial<Pick<Telegram, "typing" | "download">>,
   owner: number,
@@ -113,30 +140,13 @@ export async function runTelegram(
   closed.addEventListener("abort", stop, { once: true });
 
   async function receive() {
-    let backoff = 1;
     while (!closed.aborted) {
-      try {
-        const updates = await api.poll(inbox.offset, closed);
-        backoff = 1;
-        if (closed.aborted || !updates.length) continue;
-        const cancel = inbox.accept(updates, Date.now(), tasks, terminal);
-        if (cancel) cancelTurn();
-        input.wake();
-        output.wake();
-      } catch (error) {
-        if (closed.aborted) return;
-        if (
-          !(error instanceof TelegramError) ||
-          (error.code && error.code < 500 && error.code !== 429)
-        )
-          throw error;
-        const seconds = error.retryAfter ?? backoff;
-        console.warn(
-          `pia: Telegram poll failed (${error.reason ?? error.code}), retry in ${seconds}s`,
-        );
-        await pause(seconds * 1000, undefined, { signal: closed }).catch(() => {});
-        backoff = Math.min(30, backoff * 2);
-      }
+      const updates = await telegramRead("poll", closed, () => api.poll(inbox.offset, closed));
+      if (closed.aborted || !updates?.length) continue;
+      const cancel = inbox.accept(updates, Date.now(), tasks, terminal);
+      if (cancel) cancelTurn();
+      input.wake();
+      output.wake();
     }
   }
 
@@ -250,7 +260,8 @@ export async function serve(home: string, signal: AbortSignal) {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
   const api = new Telegram(token, fetch, proxy);
-  const bot = await api.me(signal);
+  const bot = await telegramRead("getMe", signal, () => api.me(signal));
+  if (!bot || signal.aborted) return;
   const { cwd, sessions } = prepareHome(home);
   const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner);
   try {
