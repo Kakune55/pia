@@ -118,7 +118,7 @@ export class TaskManager {
     return task;
   }
 
-  // Called inside the scheduler's transaction. Dispatch only after commit.
+  // Called inside the timer or event transaction. Dispatch only after commit.
   enqueueScheduled(
     title: string,
     body: string,

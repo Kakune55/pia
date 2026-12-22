@@ -75,7 +75,7 @@ export class Inbox {
         if (unknown.changes) this.notify("上次有回复未能确认送达。可用 /outbox 查看并按需补发。");
         if (reports.changes)
           this.notify(
-            "上次汇报任务或定时检查时服务中断了。请用 /tasks 或 /schedules 核对后续安排。",
+            "上次处理后台汇报、定时检查或外部事件时服务中断了。请核实执行情况，不要重复操作。",
           );
       })();
     } catch (error) {

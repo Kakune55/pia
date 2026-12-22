@@ -4,6 +4,8 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments } from "./attachments";
+import { eventTools } from "./event-tools";
+import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
 import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
@@ -38,7 +40,13 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
       await session.prompt(input, { expandPromptTemplates: false, images });
     } else {
       const kind =
-        input[0]?.taskId === 0 ? "terminal" : input.some((r) => r.taskId < 0) ? "check" : "worker";
+        input[0]?.taskId === eventReport
+          ? "event"
+          : input[0]?.taskId === 0
+            ? "terminal"
+            : input.some((r) => r.taskId < 0)
+              ? "check"
+              : "worker";
       await session.sendCustomMessage(
         {
           customType:
@@ -98,6 +106,7 @@ export async function runTelegram(
   signal: AbortSignal,
   tasks?: TaskManager,
   terminal?: Terminal,
+  events?: Events,
 ) {
   const shutdown = new AbortController();
   const closed = AbortSignal.any([signal, shutdown.signal]);
@@ -106,13 +115,23 @@ export async function runTelegram(
   inbox.onOutput = () => output.wake();
   const clock = new Wakeup();
   inbox.schedules.onChange = () => clock.wake();
+  if (events) events.onChange = () => clock.wake();
   async function schedule() {
     while (!closed.aborted) {
-      if (inbox.schedules.fire()) {
+      const fired = inbox.schedules.fire();
+      if (events?.fire() || fired) {
         input.wake();
         output.wake();
       }
-      await clock.wait(inbox.schedules.delay());
+      const timer = inbox.schedules.delay();
+      const eventDelay = events?.delay();
+      await clock.wait(
+        timer === undefined
+          ? eventDelay
+          : eventDelay === undefined
+            ? timer
+            : Math.min(timer, eventDelay),
+      );
     }
   }
   let typing: AbortController | undefined;
@@ -210,6 +229,7 @@ export async function runTelegram(
         : `reports ${reports
             .map(({ taskId, body }) => {
               if (taskId > 0) return `task ${taskId}`;
+              if (taskId === eventReport) return `event ${JSON.parse(body).id}`;
               if (taskId < 0) return `schedule ${-taskId}`;
               try {
                 const id = JSON.parse(body).id;
@@ -270,9 +290,11 @@ export async function runTelegram(
               : (reply ??
                   (reports[0]?.taskId === 0
                     ? "后台命令汇报失败，请用 /jobs 查看状态。"
-                    : reports.some((r) => r.taskId < 0)
-                      ? "定时检查或后台汇报未正常完成，请核实执行情况。"
-                      : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
+                    : reports[0]?.taskId === eventReport
+                      ? "外部事件处理失败，请核对执行情况。"
+                      : reports.some((r) => r.taskId < 0)
+                        ? "定时检查或后台汇报未正常完成，请核实执行情况。"
+                        : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
           );
       console.info(`pia: ${source} -> ${ids?.length ? `outbox ${ids.join(",")}` : "no reply"}`);
       output.wake();
@@ -331,6 +353,7 @@ export async function runTelegram(
   } finally {
     shutdown.abort();
     inbox.schedules.onChange = undefined;
+    if (events) events.onChange = undefined;
     inbox.onOutput = undefined;
     await Promise.allSettled([...loops, tasks?.close(), terminal?.close()]);
     unsubscribe();
@@ -354,6 +377,7 @@ export async function serve(home: string, signal: AbortSignal) {
       join(sessions, `telegram-${bot.id}-${owner}`),
     );
     const tasks = new TaskManager(home, inbox);
+    const events = new Events(inbox, tasks);
     const terminal = new Terminal(inbox, cwd);
     const runtime = await openRuntime({
       home,
@@ -362,6 +386,7 @@ export async function serve(home: string, signal: AbortSignal) {
       extensions: [
         assistantTools(tasks),
         scheduleTools(inbox.schedules),
+        eventTools(events),
         terminalTools(terminal),
         deliveryTools(inbox, cwd),
       ],
@@ -375,17 +400,30 @@ export async function serve(home: string, signal: AbortSignal) {
         `pia: Telegram polling started, model ${session.model.provider}/${session.model.id}`,
       );
       let stopAdmin: (() => Promise<void>) | undefined;
+      let webhook: ReturnType<typeof startWebhook> | undefined;
+      if (process.env.PIA_EVENT_PORT !== "0") {
+        try {
+          webhook = startWebhook(
+            events,
+            Number(process.env.PIA_EVENT_PORT ?? 8791),
+            process.env.PIA_EVENT_HOST ?? "127.0.0.1",
+          );
+          console.info(`pia: Webhook listening ${events.endpoint}`);
+        } catch {
+          console.warn("pia: Webhook unavailable; check PIA_EVENT_HOST and PIA_EVENT_PORT");
+        }
+      }
       try {
-        stopAdmin = startAdmin(home, session, inbox, tasks, terminal);
+        stopAdmin = startAdmin(home, session, inbox, tasks, terminal, events);
       } catch {
         console.warn(
           "pia: local status socket unavailable; check run/ permissions and path length",
         );
       }
       try {
-        await runTelegram(api, owner, session, inbox, signal, tasks, terminal);
+        await runTelegram(api, owner, session, inbox, signal, tasks, terminal, events);
       } finally {
-        await stopAdmin?.();
+        await Promise.allSettled([stopAdmin?.(), webhook?.stop(true)]);
       }
     } finally {
       await runtime.dispose();

@@ -123,6 +123,35 @@ Telegram 主助理的 `bash` 复用 Pi 本地进程执行接口。300 毫秒内�
 
 重启后，排队任务自动继续，等待中的任务保留原问题。正在运行的任务标为 `interrupted`，请先核实已执行的操作，再要求主助理继续。已取消的任务不能恢复。`/tasks`、`/cancel 编号` 由宿主处理，不依赖模型判断；自然语言委派、补充和汇报效果取决于模型。
 
+### 外部事件
+
+在绑定私聊里说「创建 `build.failed` Webhook，收到事件后让 Worker 只读分析失败原因，把结论发给我」。主助理可创建、查看、撤销入口、轮换令牌及查询最近 20 条记录。入口名以小写字母开头，最长 64 个字符，可包含小写字母、数字、点、下划线、短横线。每个入口绑定一种动作：
+
+- `notify`：把预设标题和原始 JSON 直接发到绑定私聊，不调用模型。
+- `assistant`：单独唤醒主助理，按预设规则判断是否需要通知。正在对话时先排队。
+- `worker`：按规则创建后台任务，与其他任务共用两个 Worker 槽位。
+- `event_wait`：例如「任务 #3 已暂停，收到 `build.done` 后在原任务里继续核验」。仅可绑定已等待或完成的任务。首次接收后入口即用完。若原任务已变化、取消或会话丢失，停止续做并通知。
+
+本机脚本可直接使用 Unix 套接字，无需共享令牌。只需本机触发时，创建入口时说明「仅本地，不启用 Webhook」。
+
+```sh
+pia events
+pia emit build.failed '{"build":42,"status":"failed"}' build-42-failed
+pia event-history
+```
+
+Webhook 默认监听 `127.0.0.1:8791`，只提供 `POST /events/入口名`。每个入口独立生成令牌，宿主将包含 `Authorization: Bearer …` 的文件单独发到绑定私聊，模型工具返回值不含密钥。令牌文件在 Telegram 留有副本，妥善保管，泄漏时要求 pia 轮换。示例中 `header.txt` 为该文件，建议权限 `600`：
+
+```sh
+curl --fail-with-body -H @header.txt -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: build-42-failed' \
+  --data '{"build":42,"status":"failed"}' http://127.0.0.1:8791/events/build.failed
+```
+
+在服务环境设置 `PIA_EVENT_PORT=0` 可关闭 HTTP，`pia emit` 仍可用。可用 `PIA_EVENT_HOST`、`PIA_EVENT_PORT` 调整监听地址和端口，重启后用 `pia status` 核实。跨机器建议通过受限的 HTTPS 反向代理或私有隧道转发，避免在不可信网络上明文传输。持有令牌即可触发既定任务。事件数据可能进入模型、任务历史或 Telegram，不要附带密钥。规则管理工具只在用户对话轮次允许写入；模型对正文的判断仍依赖提示词，执行环境有账户权限。
+
+每条 JSON 最多 16 KiB，每个入口每分钟最多接收 30 条，队列积压时返回 `429`。同一入口按首条起 2 秒合并，每批最多 10 条、32 KiB 原始数据。`202` 表示已持久化，不代表执行完成。可选的 `Idempotency-Key`（CLI 最后一个参数，1–128 个非空格可打印 ASCII 字符）在同一入口内去重，重试返回 `200` 和原编号。每次分发清理超过 7 天的非待处理记录及去重键。分发与下游入队在同一事务完成；重启继续分发未处理事件，不自动重跑已中断的操作。撤销入口会取消尚未分发的事件。
+
 ## 专用 LXC 部署（Debian / systemd）
 
 以下安装方式复用容器内 root 的 Bun 和 `~/.pia`，不创建新账户。**仅适用于愿意把整个容器交给 Agent 使用的环境**。避免挂载宿主敏感目录、容器管理套接字或共享凭据。普通账户也可以直接按上面的方式运行 `bun run pia serve`。
@@ -155,10 +184,12 @@ pia jobs         # 后台命令状态
 pia schedules    # 定时安排
 pia runs         # 定时 Worker 触发记录
 pia outbox       # 提醒回执和投递异常编号
+pia events       # 入口规则和 Webhook 地址，不含令牌
+pia event-history # 最近事件、分发批次和任务编号
 pia logs -f      # 跟踪 systemd 的 pia 服务日志；省略 -f 看最近 80 条
 ```
 
-状态查询通过 `$PIA_HOME/run/admin.sock` 联系正在运行的实例。接口只读，目录权限 `700`，套接字权限 `600`，不监听网络端口。查询不调用模型，也不会打开第二份任务数据库。`doctor` 不读取密钥内容，不主动联网验证模型或 Telegram；无法连接服务时返回非零退出码。任务、命令标题和定时安排可能含私人信息。
+状态查询通过 `$PIA_HOME/run/admin.sock` 联系正在运行的实例。目录权限 `700`，套接字权限 `600`，仅本机可用。除 `pia emit` 提交事件外，管理命令只读。查询不调用模型，也不会打开第二份任务数据库。`doctor` 不读取密钥内容，不主动联网验证模型或 Telegram；无法连接服务时返回非零退出码。任务、命令标题和定时安排可能含私人信息。
 
 查一次对话时，在 `pia logs` 中从 `Telegram input` 找到 `update`，跟随会话、工具和 `task`、`job`、`schedule` 编号，再用 `reports` 和 `outbox` 编号关联回复与 Telegram 回执。宿主追踪日志省略消息正文、命令参数和工具输出。日志留存由 systemd 管理，扩展自行打印的内容不受此约束。
 

@@ -1,11 +1,21 @@
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
 import type { TaskManager } from "./tasks";
 import type { Terminal } from "./terminal";
 
-export const queries = ["status", "tasks", "jobs", "schedules", "runs", "outbox"];
+export const queries = [
+  "status",
+  "tasks",
+  "jobs",
+  "schedules",
+  "runs",
+  "outbox",
+  "events",
+  "event-history",
+];
 const socket = (home: string) => join(home, "run", "admin.sock");
 
 // Read through the owning process. Opening Inbox from another process would
@@ -16,6 +26,7 @@ export function startAdmin(
   inbox: Inbox,
   tasks: TaskManager,
   terminal: Terminal,
+  events?: Events,
 ) {
   const dir = join(home, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -31,10 +42,12 @@ export function startAdmin(
   const server = Bun.serve({
     unix,
     development: false,
-    maxRequestBodySize: 1024,
+    maxRequestBodySize: eventLimit,
     fetch(request) {
-      if (request.method !== "GET") return new Response(null, { status: 405 });
       const path = new URL(request.url).pathname;
+      if (events && path.startsWith("/events/") && request.method === "POST")
+        return events.handle(request, true);
+      if (request.method !== "GET") return new Response(null, { status: 405 });
       switch (path) {
         case "/status": {
           const counts = inbox.db
@@ -55,6 +68,7 @@ export function startAdmin(
               `模型 ${session.model?.provider}/${session.model?.id}`,
               `运行中 Worker ${counts?.workers} · 命令 ${counts?.jobs} · 定时安排 ${counts?.scheduled}`,
               `待投递 ${counts?.pending} · 异常 ${counts?.issues}`,
+              `Webhook ${events?.endpoint ?? "未监听"}`,
             ].join("\n"),
           );
         }
@@ -68,6 +82,10 @@ export function startAdmin(
           return new Response(inbox.schedules.runs());
         case "/outbox":
           return new Response(inbox.schedules.history());
+        case "/events":
+          return Response.json(events?.list() ?? []);
+        case "/event-history":
+          return Response.json(events?.history() ?? []);
         default:
           return new Response(null, { status: 404 });
       }
@@ -75,6 +93,21 @@ export function startAdmin(
   });
   chmodSync(unix, 0o600);
   return () => server.stop(true);
+}
+
+export async function emit(home: string, name: string, body: string, key?: string) {
+  if (!eventName.test(name) || Buffer.byteLength(body) > eventLimit)
+    throw Error("事件名无效或内容超过 16 KiB。");
+  const response = await fetch(`http://localhost/events/${name}`, {
+    unix: socket(home),
+    method: "POST",
+    body,
+    headers: { "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw Error(`事件提交失败（HTTP ${response.status}）。`);
+  return response.text();
 }
 
 export async function inspect(home: string, query: string) {

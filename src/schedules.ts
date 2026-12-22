@@ -274,6 +274,8 @@ export class Schedules {
   }
 
   cancel(id: number) {
+    if (!Number.isSafeInteger(id) || id <= 0 || id === Number.MAX_SAFE_INTEGER)
+      return "无效的定时安排编号。";
     return this.db.transaction(() => {
       const removed = this.db.run("DELETE FROM schedules WHERE id=?", [id]);
       this.onChange?.();
