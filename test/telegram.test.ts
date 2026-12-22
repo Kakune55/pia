@@ -340,6 +340,40 @@ test("network loss retries only reminders across restarts without delaying other
   expect(inbox.schedules.fire(50000)).toBe(false);
 });
 
+test("a rate limit survives restart, holds later messages and records only confirmed receipts", () => {
+  inbox.notify("first");
+  const item = inbox.nextOutput(100);
+  if (!item) throw Error("missing message");
+  inbox.rateLimited(item.id, 120, 100);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  inbox.notify("second");
+  expect(inbox.nextOutput(120099)).toBeNull();
+  expect(inbox.retryDelay(119100)).toBe(1000);
+  expect(inbox.connectionStatus(119100)).toContain("发送限流剩余 1 秒");
+  expect(inbox.nextOutput(120100)).toEqual(item);
+  inbox.delivery(item.id, "sent", 415);
+  expect(inbox.nextOutput(120100)?.body).toBe("second");
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.receipts()).toBe("发件箱 #1 → Telegram #415");
+  expect(inbox.schedules.history()).toContain("#2 未确认送达");
+});
+
+test("malformed success responses cannot acknowledge a message, bind a bot or advance polling", async () => {
+  const api = new Telegram("42:offline", async () => Response.json({ ok: true, result: {} }));
+  const signal = new AbortController().signal;
+  await expect(api.send(owner, "test")).rejects.toMatchObject({
+    code: 0,
+    reason: "missing receipt",
+  });
+  await expect(api.sendDocument(owner, "test.txt", Buffer.from("test"))).rejects.toMatchObject({
+    code: 0,
+  });
+  await expect(api.me(signal)).rejects.toMatchObject({ code: 0 });
+  await expect(api.poll(0, signal)).rejects.toMatchObject({ code: 0 });
+});
+
 test("old failed messages can be inspected and resent only by the owner without reusing IDs", () => {
   inbox.close();
   const db = new Database(file);

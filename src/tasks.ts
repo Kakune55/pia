@@ -23,7 +23,7 @@ interface Task extends Request {
 interface Run {
   done: Promise<void>;
   session?: AgentSession;
-  decision?: Decision;
+  submitted?: boolean;
   stopped: boolean;
 }
 type WorkerOptions = Pick<Parameters<typeof openRuntime>[0], "model" | "tools" | "extensions">;
@@ -175,7 +175,7 @@ export class TaskManager {
       })();
       return "已补充";
     }
-    if (task.state !== "running" || !run?.session?.isStreaming || run.stopped || run.decision)
+    if (task.state !== "running" || !run?.session?.isStreaming || run.stopped || run.submitted)
       throw Error("当前无法插入指令，请核对任务状态");
     const result = await run.session.steer(message);
     if (result === "queued") this.history.record(id, "supplement", message);
@@ -258,15 +258,19 @@ export class TaskManager {
     const file = manager.getSessionFile();
     if (!file) throw Error("Worker requires a persistent session");
     const tools = workerTools(
-      () => run.stopped || !!run.decision,
+      () => run.stopped || !!run.submitted,
       (body) =>
         this.db.transaction(() => {
           this.history.record(task.id, "message", body);
           this.report(task.id, "message", body);
         })(),
       (decision) => {
+        if (run.stopped || run.submitted) throw Error("任务已停止。");
         if (run.session?.pendingMessageCount) throw Error("有新的补充指令，请先处理再提交。");
-        run.decision = decision;
+        // Commit the terminal tool's result and notification before Pi can
+        // acknowledge the tool call. Session teardown may be interrupted.
+        this.settle(task.id, decision.state, decision.detail);
+        run.submitted = true;
       },
     );
     const runtime = await openRuntime({
@@ -288,9 +292,8 @@ export class TaskManager {
       run.session = session;
       console.info(`pia: task ${task.id} -> worker ${session.sessionId}`);
       await session.prompt(this.get(task.id).input, { expandPromptTemplates: false });
-      if (run.stopped) return;
-      if (run.decision) this.settle(task.id, run.decision.state, run.decision.detail);
-      else this.settle(task.id, "interrupted", "Worker 未明确提交结果，请核查后决定是否继续。");
+      if (!run.stopped && !run.submitted)
+        this.settle(task.id, "interrupted", "Worker 未明确提交结果，请核查后决定是否继续。");
     } finally {
       await runtime.dispose();
     }

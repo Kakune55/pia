@@ -22,6 +22,8 @@ export class Inbox {
   readonly db: Database;
   readonly schedules: Schedules;
   onOutput?: () => void;
+  lastPoll?: number;
+  pollFailures = 0;
 
   constructor(
     file: string,
@@ -37,6 +39,8 @@ export class Inbox {
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
         CREATE TABLE IF NOT EXISTS payloads (message INTEGER PRIMARY KEY, entities TEXT, name TEXT, data BLOB);
+        CREATE TABLE IF NOT EXISTS receipts (message INTEGER PRIMARY KEY,telegram INTEGER NOT NULL,sent INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS receipts_sent ON receipts(sent,message);
         CREATE TABLE IF NOT EXISTS reminder_delivery (
           message INTEGER PRIMARY KEY, schedule INTEGER NOT NULL, due INTEGER NOT NULL,
           retries INTEGER NOT NULL DEFAULT 0, retryAt INTEGER NOT NULL DEFAULT 0
@@ -64,7 +68,9 @@ export class Inbox {
           DROP TABLE old_outbox;`),
         )();
       }
-      db.run("INSERT OR IGNORE INTO channel VALUES (?,0)", [owner]);
+      if (!db.query("SELECT 1 FROM pragma_table_info('channel') WHERE name='sendAfter'").get())
+        db.exec("ALTER TABLE channel ADD COLUMN sendAfter INTEGER NOT NULL DEFAULT 0");
+      db.run("INSERT OR IGNORE INTO channel(owner,offset) VALUES (?,0)", [owner]);
       this.schedules = new Schedules(this);
       db.transaction(() => {
         const interrupted = db.run("UPDATE inbox SET state='interrupted' WHERE state='running'");
@@ -213,6 +219,27 @@ export class Inbox {
         : "当前空闲。";
   }
 
+  connectionStatus(now = Date.now()) {
+    const last =
+      this.lastPoll === undefined
+        ? "等待首次成功响应"
+        : `上次成功响应距今 ${Math.max(0, Math.floor((now - this.lastPoll) / 1000))} 秒`;
+    const { sendAfter } = this.db
+      .query<{ sendAfter: number }, []>("SELECT sendAfter FROM channel")
+      .get() ?? { sendAfter: 0 };
+    return `Telegram 轮询：${last}${this.pollFailures ? ` · 连续失败 ${this.pollFailures} 次，正在重试` : ""}${sendAfter > now ? ` · 发送限流剩余 ${Math.ceil((sendAfter - now) / 1000)} 秒` : ""}`;
+  }
+
+  receipts() {
+    return this.db
+      .query<{ message: number; telegram: number }, []>(
+        "SELECT message,telegram FROM receipts ORDER BY sent DESC,message DESC LIMIT 10",
+      )
+      .all()
+      .map((r) => `发件箱 #${r.message} → Telegram #${r.telegram}`)
+      .join("\n");
+  }
+
   nextBatch(now = Date.now()) {
     const rows = this.db
       .query<Input, []>("SELECT * FROM inbox WHERE state='pending' ORDER BY id LIMIT 16")
@@ -222,10 +249,9 @@ export class Inbox {
     const delay = batchDelay(first.received, rows.at(-1)?.received ?? first.received, now);
     if (delay > 0) return { delay };
     const last = rows.at(-1) ?? first;
-    if (rows.length > 1)
-      console.info(
-        `pia: updates ${rows.map((r) => r.id).join(",")} grouped into update ${first.id}`,
-      );
+    console.info(
+      `pia: updates ${rows.map((r) => r.id).join(",")} -> update ${first.id} count=${rows.length} waitMs=${Math.max(0, now - first.received)}`,
+    );
     this.db.run("UPDATE inbox SET state='running' WHERE state='pending' AND id<=?", [last.id]);
     const attachments: Attachment[] = rows.flatMap((row) =>
       row.attachment ? [JSON.parse(row.attachment)] : [],
@@ -354,7 +380,7 @@ export class Inbox {
       .query<Output, [number]>(
         `UPDATE outbox SET state='sending' WHERE id=(
         SELECT id FROM outbox LEFT JOIN reminder_delivery ON message=id
-        WHERE state='pending' AND coalesce(retryAt,0)<=? ORDER BY id LIMIT 1
+        WHERE state='pending' AND coalesce(retryAt,0)<=?1 AND (SELECT sendAfter FROM channel)<=?1 ORDER BY id LIMIT 1
       ) RETURNING id,body`,
       )
       .get(now);
@@ -363,10 +389,22 @@ export class Inbox {
   retryDelay(now = Date.now()) {
     const row = this.db
       .query<{ retryAt: number }, []>(
-        "SELECT retryAt FROM reminder_delivery JOIN outbox ON message=id WHERE state='pending' ORDER BY retryAt LIMIT 1",
+        `SELECT max(coalesce(retryAt,0),(SELECT sendAfter FROM channel)) AS retryAt
+         FROM outbox LEFT JOIN reminder_delivery ON message=id WHERE state='pending' ORDER BY retryAt LIMIT 1`,
       )
       .get();
     return row ? Math.max(1, Math.min(60000, row.retryAt - now)) : undefined;
+  }
+
+  // A 429 is an explicit refusal, not an ambiguous transport failure.
+  // Persist the whole private chat's cooldown alongside requeueing the message.
+  rateLimited(id: number, seconds: number, now = Date.now()) {
+    this.db.transaction(() => {
+      this.db.run("UPDATE channel SET sendAfter=max(sendAfter,?)", [
+        now + Math.max(1, Math.min(seconds, 604800)) * 1000,
+      ]);
+      this.db.run("UPDATE outbox SET state='pending' WHERE id=? AND state='sending'", [id]);
+    })();
   }
 
   // A late duplicate reminder is preferable to a missed one. Never repeat
@@ -385,9 +423,19 @@ export class Inbox {
     })();
   }
 
-  delivery(id: number, state: "sent" | "pending" | "unknown" | "failed") {
+  delivery(id: number, state: "sent" | "pending" | "unknown" | "failed", telegramId?: number) {
     if (state === "sent") {
       this.db.transaction(() => {
+        if (telegramId !== undefined) {
+          this.db.run("INSERT INTO receipts(message,telegram,sent) VALUES(?,?,?)", [
+            id,
+            telegramId,
+            Date.now(),
+          ]);
+          this.db.run(
+            "DELETE FROM receipts WHERE message IN (SELECT message FROM receipts ORDER BY sent DESC,message DESC LIMIT -1 OFFSET 1000)",
+          );
+        }
         this.db.run("DELETE FROM payloads WHERE message=?", [id]);
         this.db.run("DELETE FROM outbox WHERE id=?", [id]);
       })();

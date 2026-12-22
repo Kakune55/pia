@@ -75,6 +75,7 @@ export async function telegramRead<T>(
   operation: "getMe" | "poll",
   signal: AbortSignal,
   read: () => Promise<T>,
+  onRetry?: () => void,
 ) {
   let backoff = 1;
   while (!signal.aborted) {
@@ -88,10 +89,11 @@ export async function telegramRead<T>(
       )
         throw error;
       const seconds = error.retryAfter ?? backoff;
+      onRetry?.();
       console.warn(
         `pia: Telegram ${operation} failed (${error.reason ?? error.code}), retry in ${seconds}s`,
       );
-      await pause(seconds * 1000, undefined, { signal }).catch(() => {});
+      await pause(Math.min(seconds, 604800) * 1000, undefined, { signal }).catch(() => {});
       backoff = Math.min(30, backoff * 2);
     }
   }
@@ -200,8 +202,20 @@ export async function runTelegram(
 
   async function receive() {
     while (!closed.aborted) {
-      const updates = await telegramRead("poll", closed, () => api.poll(inbox.offset, closed));
-      if (closed.aborted || !updates?.length) continue;
+      const updates = await telegramRead(
+        "poll",
+        closed,
+        () => api.poll(inbox.offset, closed),
+        () => {
+          inbox.pollFailures++;
+        },
+      );
+      if (closed.aborted || !updates) continue;
+      if (inbox.pollFailures)
+        console.info(`pia: Telegram polling recovered after ${inbox.pollFailures} failures`);
+      inbox.pollFailures = 0;
+      inbox.lastPoll = Date.now();
+      if (!updates.length) continue;
       const minId = inbox.offset;
       const cancel = inbox.accept(updates, Date.now(), tasks, terminal);
       if (cancel) cancelTurn();
@@ -239,6 +253,7 @@ export async function runTelegram(
             })
             .join(",")}`;
       console.info(`pia: ${source} -> session ${session.sessionId}`);
+      const started = performance.now();
       cancelled = false;
       userTurn = !!user;
       let reply: string | undefined;
@@ -296,7 +311,9 @@ export async function runTelegram(
                         ? "定时检查或后台汇报未正常完成，请核实执行情况。"
                         : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
           );
-      console.info(`pia: ${source} -> ${ids?.length ? `outbox ${ids.join(",")}` : "no reply"}`);
+      console.info(
+        `pia: ${source} -> ${ids?.length ? `outbox ${ids.join(",")}` : "no reply"} turnMs=${Math.round(performance.now() - started)}`,
+      );
       output.wake();
     }
   }
@@ -309,28 +326,32 @@ export async function runTelegram(
         continue;
       }
       try {
+        const started = performance.now();
         const payload = inbox.payload(next.id);
         let sent: { message_id: number };
         if (payload?.name && payload.data) {
           if (!api.sendDocument) throw new TelegramError(400);
-          sent = await api.sendDocument(owner, payload.name, payload.data);
+          sent = await api.sendDocument(owner, payload.name, payload.data, closed);
         } else
           sent = await api.send(
             owner,
             next.body,
             payload?.entities ? JSON.parse(payload.entities) : undefined,
+            closed,
           );
-        inbox.delivery(next.id, "sent");
-        console.info(`pia: outbox ${next.id} -> Telegram message ${sent.message_id} delivered`);
+        inbox.delivery(next.id, "sent", sent.message_id);
+        console.info(
+          `pia: outbox ${next.id} -> Telegram message ${sent.message_id} delivered sendMs=${Math.round(performance.now() - started)}`,
+        );
       } catch (error) {
         if (!(error instanceof TelegramError)) throw error;
         if (error.code === 429) {
-          inbox.delivery(next.id, "pending");
-          await pause((error.retryAfter ?? 5) * 1000, undefined, { signal: closed }).catch(
-            () => {},
-          );
+          inbox.rateLimited(next.id, error.retryAfter ?? 5);
+          console.warn(`pia: outbox ${next.id} rate limited; delivery deferred`);
           continue;
         }
+        // Leave the in-flight record for restart recovery if shutdown interrupted I/O.
+        if (closed.aborted) return;
         if ((!error.code || error.code >= 500) && inbox.retryReminder(next.id)) {
           console.warn(`pia: reminder ${next.id} retry scheduled (${error.reason ?? error.code})`);
           continue;

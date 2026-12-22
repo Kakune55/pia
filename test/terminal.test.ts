@@ -129,69 +129,81 @@ test("blocked Telegram Bash never enters the job queue", async () => {
   }
 });
 
-test("Telegram Bash returns before exit, answers another message, then reports completion", async () => {
-  const main = fauxProvider({ tokensPerSecond: 100000 });
-  const runtime = await openRuntime({
-    role: "assistant",
-    home: dir,
-    manager: localSession(dir),
-    model: main.getModel(),
-    extensions: [
-      (pi) => pi.registerProvider(main.provider),
-      scheduleTools(inbox.schedules),
-      terminalTools(terminal),
-    ],
-  });
-  const controller = new AbortController();
-  let report = "";
-  const sent: string[] = [];
-  try {
-    await runtime.session.bindExtensions({});
-    main.setResponses([
-      reply(
-        fauxToolCall("bash", {
-          command: "until test -f release; do sleep .05; done; printf finished",
-          title: "wait",
-          timeout: 3,
-        }),
-        { stopReason: "toolUse" },
-      ),
-      () => {
-        inbox.accept([message(2, "are you there?")], 0);
-        return reply("started");
-      },
-      reply("still here"),
-      (ctx) => {
-        report = JSON.stringify(ctx.messages.at(-1));
-        return reply("done");
-      },
-    ]);
-    inbox.accept([message(1, "run")], 0);
-    await runTelegram(
-      {
-        poll: async (_, signal) =>
-          new Promise<never>((_, reject) =>
-            signal.addEventListener("abort", () => reject(Error("closed"))),
-          ),
-        async send(_, text) {
-          sent.push(text);
-          if (sent.length === 2) writeFileSync(join(dir, "release"), "");
-          if (sent.length === 3) controller.abort();
-          return { message_id: sent.length };
+const longRun = process.env.PIA_LONG_TEST === "1";
+test(
+  "Telegram Bash returns before exit, answers another message, then reports completion",
+  async () => {
+    const main = fauxProvider({ tokensPerSecond: 100000 });
+    const runtime = await openRuntime({
+      role: "assistant",
+      home: dir,
+      manager: localSession(dir),
+      model: main.getModel(),
+      extensions: [
+        (pi) => pi.registerProvider(main.provider),
+        scheduleTools(inbox.schedules),
+        terminalTools(terminal),
+      ],
+    });
+    const controller = new AbortController();
+    let report = "";
+    const sent: string[] = [];
+    try {
+      await runtime.session.bindExtensions({});
+      main.setResponses([
+        reply(
+          fauxToolCall("bash", {
+            command: longRun
+              ? "printf partial; sleep 120; printf finished"
+              : "printf partial; until test -f release; do sleep .05; done; printf finished",
+            title: "wait",
+            timeout: longRun ? 130 : 3,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        () => {
+          inbox.accept([message(2, "are you there?")], 0);
+          return reply("started");
         },
-      },
-      42,
-      runtime.session,
-      inbox,
-      AbortSignal.any([controller.signal, AbortSignal.timeout(4300)]),
-      undefined,
-      terminal,
-    );
-    expect(sent).toEqual(["started", "still here", "done"]);
-    expect(report).toContain("[pia:terminal]");
-    expect(report).toContain("finished");
-    expect(terminal.read(1).state).toBe("completed");
-  } finally {
-    await runtime.dispose();
-  }
-});
+        reply("still here"),
+        (ctx) => {
+          report = JSON.stringify(ctx.messages.at(-1));
+          return reply("done");
+        },
+      ]);
+      inbox.accept([message(1, "run")], 0);
+      await runTelegram(
+        {
+          poll: async (_, signal) =>
+            new Promise<never>((_, reject) =>
+              signal.addEventListener("abort", () => reject(Error("closed"))),
+            ),
+          async send(_, text) {
+            sent.push(text);
+            if (sent.length === 2) {
+              expect(terminal.read(1)).toMatchObject({ state: "running", output: "partial" });
+              if (!longRun) writeFileSync(join(dir, "release"), "");
+            }
+            if (sent.length === 3) controller.abort();
+            return { message_id: sent.length };
+          },
+        },
+        42,
+        runtime.session,
+        inbox,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(longRun ? 135000 : 4300)]),
+        undefined,
+        terminal,
+      );
+      expect(sent).toEqual(["started", "still here", "done"]);
+      expect(report).toContain("[pia:terminal]");
+      expect(report).toContain("finished");
+      expect(terminal.read(1).state).toBe("completed");
+      if (longRun) expect(terminal.read(1).elapsedSeconds).toBeGreaterThanOrEqual(120);
+      expect(inbox.claimReports()).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  },
+  longRun ? 140000 : 5000,
+);

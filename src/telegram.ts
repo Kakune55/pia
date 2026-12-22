@@ -99,8 +99,17 @@ export class Telegram {
         error_code?: number;
         parameters?: { retry_after?: number };
       };
-      if (!response.ok || !data.ok) {
-        throw new TelegramError(data.error_code ?? response.status, data.parameters?.retry_after);
+      if (!response.ok || data.ok !== true) {
+        const code = data.error_code;
+        const retry = data.parameters?.retry_after;
+        throw new TelegramError(
+          typeof code === "number" && Number.isInteger(code) && code >= 400 && code < 600
+            ? code
+            : response.ok
+              ? 0
+              : response.status,
+          typeof retry === "number" && Number.isSafeInteger(retry) && retry > 0 ? retry : undefined,
+        );
       }
       return data.result;
     } catch (error) {
@@ -115,20 +124,29 @@ export class Telegram {
     }
   }
 
-  me(signal: AbortSignal) {
-    return this.call<{ id: number }>("getMe", {}, signal);
+  async me(signal: AbortSignal) {
+    const bot = await this.call<{ id: number }>("getMe", {}, signal);
+    if (!Number.isSafeInteger(bot?.id) || bot.id <= 0)
+      throw new TelegramError(0, undefined, "invalid response");
+    return bot;
   }
 
   typing(chatId: number, signal: AbortSignal) {
     return this.call<boolean>("sendChatAction", { chat_id: chatId, action: "typing" }, signal);
   }
 
-  poll(offset: number, signal: AbortSignal) {
-    return this.call<Update[]>(
+  async poll(offset: number, signal: AbortSignal) {
+    const updates = await this.call<Update[]>(
       "getUpdates",
       { offset, timeout: 25, allowed_updates: ["message"] },
       signal,
     );
+    if (
+      !Array.isArray(updates) ||
+      updates.some((u) => !Number.isSafeInteger(u?.update_id) || u.update_id < 0)
+    )
+      throw new TelegramError(0, undefined, "invalid response");
+    return updates;
   }
 
   async download(fileId: string, limit: number, signal: AbortSignal) {
@@ -166,24 +184,35 @@ export class Telegram {
     }
   }
 
-  async send(chatId: number, text: string, entities?: Entity[]) {
+  private async sendWithReceipt(
+    method: "sendMessage" | "sendDocument",
+    body: object,
+    signal?: AbortSignal,
+  ) {
+    const sent = await this.call<{ message_id: number }>(method, body, signal);
+    if (!Number.isSafeInteger(sent?.message_id) || sent.message_id < 0)
+      throw new TelegramError(0, undefined, "missing receipt");
+    return sent;
+  }
+
+  async send(chatId: number, text: string, entities?: Entity[], signal?: AbortSignal) {
     const payload = {
       chat_id: chatId,
       text,
       link_preview_options: { is_disabled: true },
     };
     try {
-      return await this.call<{ message_id: number }>("sendMessage", { ...payload, entities });
+      return await this.sendWithReceipt("sendMessage", { ...payload, entities }, signal);
     } catch (error) {
       if (!entities?.length || !(error instanceof TelegramError) || error.code !== 400) throw error;
-      return this.call<{ message_id: number }>("sendMessage", payload);
+      return this.sendWithReceipt("sendMessage", payload, signal);
     }
   }
 
-  sendDocument(chatId: number, name: string, data: Uint8Array) {
+  sendDocument(chatId: number, name: string, data: Uint8Array, signal?: AbortSignal) {
     const form = new FormData();
     form.set("chat_id", String(chatId));
     form.set("document", new Blob([new Uint8Array(data)]), name);
-    return this.call<{ message_id: number }>("sendDocument", form);
+    return this.sendWithReceipt("sendDocument", form, signal);
   }
 }

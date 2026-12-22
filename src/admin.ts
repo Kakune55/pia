@@ -65,6 +65,7 @@ export function startAdmin(
             [
               `pia · PID ${process.pid} · 运行 ${Math.floor(process.uptime())} 秒 · 服务时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
               `Telegram 主会话 ${session.sessionId} · ${inbox.status()}`,
+              inbox.connectionStatus(),
               `模型 ${session.model?.provider}/${session.model?.id}`,
               `运行中 Worker ${counts?.workers} · 命令 ${counts?.jobs} · 定时安排 ${counts?.scheduled}`,
               `待投递 ${counts?.pending} · 异常 ${counts?.issues}`,
@@ -81,7 +82,9 @@ export function startAdmin(
         case "/runs":
           return new Response(inbox.schedules.runs());
         case "/outbox":
-          return new Response(inbox.schedules.history());
+          return new Response(
+            [inbox.schedules.history(), inbox.receipts()].filter(Boolean).join("\n"),
+          );
         case "/events":
           return Response.json(events?.list() ?? []);
         case "/event-history":

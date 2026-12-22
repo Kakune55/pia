@@ -18,7 +18,7 @@ import { shellRisk } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { runTelegram } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
-import { Telegram } from "../src/telegram";
+import { Telegram, TelegramError } from "../src/telegram";
 
 let home: string;
 const active = new Set<AgentSessionRuntime>();
@@ -267,6 +267,76 @@ test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", 
     inbox.close();
   }
 }, 10000);
+
+test("polling reconnects at the durable cursor while queued delivery stays available", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  const { session, faux } = await open("assistant", localSession(home));
+  inbox.accept([tg(4, "/status")]);
+  const offsets: number[] = [];
+  const sent: string[] = [];
+  const controller = new AbortController();
+  try {
+    await runTelegram(
+      {
+        async poll(offset, signal) {
+          offsets.push(offset);
+          if (offsets.length === 1) throw new TelegramError(0, 0, "ECONNRESET");
+          if (offsets.length === 2) {
+            expect(inbox.connectionStatus()).toContain("连续失败 1 次");
+            return [tg(4, "replay"), tg(6, "/status")];
+          }
+          return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          );
+        },
+        async send(_, text) {
+          sent.push(text);
+          if (sent.length === 2) controller.abort();
+          return { message_id: 100 + sent.length };
+        },
+      },
+      42,
+      session,
+      inbox,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+    );
+    expect(offsets).toEqual([5, 5, 7]);
+    expect(inbox.pollFailures).toBe(0);
+    expect(inbox.lastPoll).toBeDefined();
+    expect(sent).toEqual(["当前空闲。", "当前空闲。"]);
+    expect(inbox.receipts()).toContain("Telegram #102");
+    expect(faux.state.callCount).toBe(0);
+  } finally {
+    inbox.close();
+  }
+});
+
+test("shutdown cancels a stalled Telegram upload and preserves it for explicit recovery", async () => {
+  const file = join(home, "upload.sqlite");
+  let inbox = new Inbox(file, 42);
+  const { session } = await open("assistant", localSession(home));
+  const controller = new AbortController();
+  const id = inbox.document("sample.txt", Buffer.from("sample"));
+  const api = new Telegram(
+    "42:offline",
+    async (url, options) =>
+      new Promise<Response>((_, reject) => {
+        options.signal?.addEventListener("abort", () => reject(Error("closed")));
+        if (url.endsWith("/sendDocument")) controller.abort();
+      }),
+  );
+  try {
+    await runTelegram(api, 42, session, inbox, controller.signal);
+    inbox.close();
+    inbox = new Inbox(file, 42);
+    expect(inbox.nextOutput()?.body).toContain("未能确认");
+    expect(inbox.nextOutput()).toBeNull();
+    expect(inbox.schedules.history()).toContain(`#${id} 未确认送达`);
+    expect(inbox.payload(id)?.name).toBe("sample.txt");
+  } finally {
+    inbox.close();
+  }
+});
 
 test("busy Telegram user turn consumes a correction exactly once before replying", async () => {
   const inbox = new Inbox(":memory:", 42);
