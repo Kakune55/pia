@@ -50,7 +50,7 @@ export function startAdmin(
             .get();
           return new Response(
             [
-              `pia · PID ${process.pid} · 运行 ${Math.floor(process.uptime())} 秒`,
+              `pia · PID ${process.pid} · 运行 ${Math.floor(process.uptime())} 秒 · 服务时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
               `Telegram 主会话 ${session.sessionId} · ${inbox.status()}`,
               `模型 ${session.model?.provider}/${session.model?.id}`,
               `运行中 Worker ${counts?.workers} · 命令 ${counts?.jobs} · 定时安排 ${counts?.scheduled}`,
@@ -90,7 +90,7 @@ export async function inspect(home: string, query: string) {
 
 export async function doctor(home: string) {
   const lines = [
-    `Bun ${Bun.version} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+    `Bun ${Bun.version} · 终端时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
     `数据目录 ${home}`,
   ];
   for (const tool of ["bash", "rg", "fd", "journalctl"])

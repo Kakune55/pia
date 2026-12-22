@@ -32,6 +32,8 @@ test("owner-only local queries observe live state without claiming, stopping or 
     expect((await fetch("http://localhost/stop", { unix })).status).toBe(404);
     const report = await doctor(home);
     expect(report.ok).toBe(true);
+    expect(report.text).toContain("服务时区");
+    expect(report.text).toContain("终端时区");
     expect(report.text).toContain("正在处理");
     expect(report.text).toContain("待投递 1");
     expect(report.text).not.toContain("private");
