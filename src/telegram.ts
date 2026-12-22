@@ -1,0 +1,85 @@
+export interface Update {
+  update_id: number;
+  message?: {
+    message_id: number;
+    chat: { id: number; type: string };
+    from?: { id: number; is_bot: boolean };
+    text?: string;
+    reply_to_message?: { message_id: number };
+  };
+}
+
+export function telegramConfig(env: Record<string, string | undefined>) {
+  const token = env.PIA_TELEGRAM_TOKEN ?? "";
+  const owner = env.PIA_TELEGRAM_OWNER ?? "";
+  if (!/^[1-9]\d*:[A-Za-z0-9_-]+$/.test(token)) {
+    throw new Error("Set PIA_TELEGRAM_TOKEN to a BotFather token.");
+  }
+  if (!/^[1-9]\d*$/.test(owner) || !Number.isSafeInteger(Number(owner))) {
+    throw new Error("Set PIA_TELEGRAM_OWNER to your numeric Telegram user ID.");
+  }
+  return { token, owner: Number(owner) };
+}
+
+export class TelegramError extends Error {
+  constructor(
+    readonly code: number,
+    readonly retryAfter?: number,
+  ) {
+    super(code ? `Telegram API error ${code}` : "Telegram transport failure");
+  }
+}
+
+export class Telegram {
+  constructor(
+    private readonly token: string,
+    private readonly request: (url: string, options: RequestInit) => Promise<Response> = fetch,
+  ) {}
+
+  private async call<T>(method: string, body: object, signal?: AbortSignal): Promise<T> {
+    // Fetch errors can contain the token-bearing URL. Never propagate them to logs.
+    const timeout = AbortSignal.timeout(method === "getUpdates" ? 40000 : 15000);
+    try {
+      const response = await this.request(`https://api.telegram.org/bot${this.token}/${method}`, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const data = (await response.json()) as {
+        ok: boolean;
+        result: T;
+        error_code?: number;
+        parameters?: { retry_after?: number };
+      };
+      if (!response.ok || !data.ok) {
+        throw new TelegramError(data.error_code ?? response.status, data.parameters?.retry_after);
+      }
+      return data.result;
+    } catch (error) {
+      if (error instanceof TelegramError) throw error;
+      throw new TelegramError(0);
+    }
+  }
+
+  me(signal: AbortSignal) {
+    return this.call<{ id: number }>("getMe", {}, signal);
+  }
+
+  poll(offset: number, signal: AbortSignal) {
+    return this.call<Update[]>(
+      "getUpdates",
+      { offset, timeout: 25, allowed_updates: ["message"] },
+      signal,
+    );
+  }
+
+  send(chatId: number, text: string) {
+    return this.call<{ message_id: number }>("sendMessage", {
+      chat_id: chatId,
+      text,
+      link_preview_options: { is_disabled: true },
+    });
+  }
+}

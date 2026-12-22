@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { type AgentSessionRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { Inbox } from "../src/inbox";
+import { runTelegram } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
+import { Telegram } from "../src/telegram";
 
 let home: string;
 const active = new Set<AgentSessionRuntime>();
@@ -37,6 +40,102 @@ async function open(role: "assistant" | "worker", manager: SessionManager) {
   await runtime.session.bindExtensions({});
   return { runtime, session: runtime.session, faux };
 }
+
+function tg(id: number, text: string) {
+  return {
+    update_id: id,
+    message: {
+      message_id: id,
+      chat: { id: 42, type: "private" },
+      from: { id: 42, is_bot: false },
+      text,
+    },
+  };
+}
+
+test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  const { session, faux } = await open("assistant", localSession(home));
+  const controller = new AbortController();
+  const calls: unknown[] = [];
+  faux.setResponses([reply("answer")]);
+  const api = new Telegram("42:offline", async (url, options) => {
+    const body = JSON.parse(String(options.body));
+    calls.push(body);
+    if (url.endsWith("/sendMessage")) {
+      controller.abort();
+      return Response.json({ ok: true, result: { message_id: 33 } });
+    }
+    if (!body.offset) return Response.json({ ok: true, result: [tg(1, "first"), tg(2, "second")] });
+    return new Promise<Response>((_, reject) =>
+      options.signal?.addEventListener("abort", () => reject(Error("shutdown"))),
+    );
+  });
+  try {
+    await runTelegram(
+      api,
+      42,
+      session,
+      inbox,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(8500)]),
+    );
+    expect(calls).toHaveLength(3);
+    expect(calls[1]).toMatchObject({ offset: 3 });
+    expect(calls[2]).toMatchObject({ chat_id: 42, text: "answer" });
+    expect(faux.state.callCount).toBe(1);
+    const text = JSON.stringify(session.messages.find((m) => m.role === "user"));
+    expect(text).toContain("first");
+    expect(text).toContain("second");
+  } finally {
+    inbox.close();
+  }
+}, 10000);
+
+test("Telegram stop and status bypass the busy Pi turn", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  inbox.accept([tg(1, "work")], 0);
+  const { session, faux } = await open("assistant", localSession(home));
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  faux.setResponses([
+    async () => {
+      entered.resolve();
+      await release.promise;
+      return reply("late");
+    },
+  ]);
+  const api = {
+    async poll(offset: number, signal: AbortSignal) {
+      await entered.promise;
+      if (offset === 2) return [tg(2, "/status"), tg(3, "/stop")];
+      return new Promise<never>((_, reject) =>
+        signal.addEventListener("abort", () => reject(Error("shutdown"))),
+      );
+    },
+    async send(_chat: number, body: string) {
+      sent.push(body);
+      if (sent.length === 2) {
+        release.resolve();
+        await session.waitForIdle();
+        expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+        controller.abort();
+      }
+      return { message_id: sent.length };
+    },
+  };
+  try {
+    await runTelegram(api, 42, session, inbox, controller.signal);
+    expect(sent[0]).toContain("正在处理");
+    expect(sent[1]).toContain("停止");
+    expect(sent).toHaveLength(2);
+    expect(session.isStreaming).toBe(false);
+  } finally {
+    release.resolve();
+    inbox.close();
+  }
+});
 
 test("project settings, prompt and extensions do not override pia", async () => {
   const { cwd } = prepareHome(home);

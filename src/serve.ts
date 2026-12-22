@@ -1,0 +1,180 @@
+import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { Inbox } from "./inbox";
+import { openRuntime, prepareHome } from "./session";
+import { Telegram, TelegramError, telegramConfig } from "./telegram";
+
+// One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
+class Wakeup {
+  private resume?: () => void;
+
+  wake() {
+    this.resume?.();
+  }
+
+  wait(delay?: number) {
+    return new Promise<void>((resolve) => {
+      const timer = delay === undefined ? undefined : setTimeout(() => this.wake(), delay);
+      this.resume = () => {
+        clearTimeout(timer);
+        this.resume = undefined;
+        resolve();
+      };
+    });
+  }
+}
+
+async function answer(session: AgentSession, text: string) {
+  try {
+    await session.prompt(text, { expandPromptTemplates: false });
+    const last = session.messages.at(-1);
+    if (last?.role === "assistant" && last.stopReason === "stop") {
+      return session.getLastAssistantText()?.trim() || "这次没有生成文字回复。";
+    }
+  } catch {
+    // Provider and tool errors may include credentials or the original prompt.
+  }
+  return undefined;
+}
+
+export async function runTelegram(
+  api: Pick<Telegram, "poll" | "send">,
+  owner: number,
+  session: AgentSession,
+  inbox: Inbox,
+  signal: AbortSignal,
+) {
+  const shutdown = new AbortController();
+  const closed = AbortSignal.any([signal, shutdown.signal]);
+  const input = new Wakeup();
+  const output = new Wakeup();
+  let cancelled = false;
+  function cancelTurn() {
+    cancelled = true;
+    void session.abort().catch(() => console.error("pia: abort failed"));
+  }
+  const stop = () => {
+    input.wake();
+    output.wake();
+    cancelTurn();
+  };
+  closed.addEventListener("abort", stop, { once: true });
+
+  async function receive() {
+    let backoff = 1;
+    while (!closed.aborted) {
+      try {
+        const updates = await api.poll(inbox.offset, closed);
+        backoff = 1;
+        if (closed.aborted || !updates.length) continue;
+        const cancel = inbox.accept(updates);
+        if (cancel) cancelTurn();
+        input.wake();
+        output.wake();
+      } catch (error) {
+        if (closed.aborted) return;
+        if (
+          !(error instanceof TelegramError) ||
+          (error.code && error.code < 500 && error.code !== 429)
+        )
+          throw error;
+        const seconds = error.retryAfter ?? backoff;
+        console.warn(`pia: Telegram poll failed (${error.code}), retry in ${seconds}s`);
+        await pause(seconds * 1000, undefined, { signal: closed }).catch(() => {});
+        backoff = Math.min(30, backoff * 2);
+      }
+    }
+  }
+
+  async function respond() {
+    while (!closed.aborted) {
+      const batch = inbox.nextBatch();
+      if (!batch || "delay" in batch) {
+        await input.wait(batch?.delay);
+        continue;
+      }
+      console.info(`pia: update ${batch.id} -> session ${session.sessionId}`);
+      cancelled = false;
+      const reply = await answer(session, batch.text);
+      if (closed.aborted) return;
+      if (cancelled) {
+        console.info(`pia: update ${batch.id} cancelled`);
+        continue;
+      }
+      if (!reply) console.error(`pia: update ${batch.id} assistant turn failed`);
+      inbox.finish(batch.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。");
+      output.wake();
+    }
+  }
+
+  async function deliver() {
+    while (!closed.aborted) {
+      const next = inbox.nextOutput();
+      if (!next) {
+        await output.wait();
+        continue;
+      }
+      try {
+        const sent = await api.send(owner, next.body);
+        inbox.delivery(next.id, "sent");
+        console.info(`pia: Telegram message ${sent.message_id} delivered`);
+      } catch (error) {
+        if (!(error instanceof TelegramError)) throw error;
+        if (error.code === 429) {
+          inbox.delivery(next.id, "pending");
+          await pause((error.retryAfter ?? 5) * 1000, undefined, { signal: closed }).catch(
+            () => {},
+          );
+          continue;
+        }
+        // No delivery receipt: resending blindly could post a duplicate.
+        inbox.delivery(next.id, error.code && error.code < 500 ? "failed" : "unknown");
+        console.error(`pia: outbox ${next.id} delivery failed (${error.code})`);
+        if (error.code === 401 || error.code === 403) throw error;
+      }
+    }
+  }
+
+  const loops = [receive(), respond(), deliver()];
+  try {
+    await Promise.all(loops);
+  } finally {
+    shutdown.abort();
+    await Promise.allSettled(loops);
+  }
+}
+
+export async function serve(home: string, signal: AbortSignal) {
+  const { token, owner } = telegramConfig(process.env);
+  delete process.env.PIA_TELEGRAM_TOKEN;
+  const api = new Telegram(token);
+  const bot = await api.me(signal);
+  const { cwd, sessions } = prepareHome(home);
+  const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner);
+  try {
+    process.chdir(cwd);
+    const manager = SessionManager.continueRecent(
+      cwd,
+      join(sessions, `telegram-${bot.id}-${owner}`),
+    );
+    const runtime = await openRuntime({ home, role: "assistant", manager });
+    try {
+      const session = runtime.session;
+      await session.bindExtensions({});
+      if (!session.model)
+        throw Error("No model available. Run bun run pia and configure /login and /model.");
+      session.subscribe((event) => {
+        if (event.type === "tool_execution_start") console.info(`pia: tool ${event.toolName}`);
+      });
+      console.info(
+        `pia: Telegram polling started, model ${session.model.provider}/${session.model.id}`,
+      );
+      await runTelegram(api, owner, session, inbox, signal);
+    } finally {
+      await runtime.dispose();
+    }
+  } finally {
+    inbox.close();
+  }
+}
