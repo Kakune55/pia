@@ -1,3 +1,12 @@
+type RemoteFile = { file_id: string; file_size?: number };
+export interface Attachment {
+  messageId: number;
+  fileId: string;
+  name?: string;
+  size?: number;
+  photo: boolean;
+}
+
 export interface Update {
   update_id: number;
   message?: {
@@ -5,7 +14,16 @@ export interface Update {
     chat: { id: number; type: string };
     from?: { id: number; is_bot: boolean };
     text?: string;
-    reply_to_message?: { message_id: number };
+    photo?: (RemoteFile & { width: number; height: number })[];
+    document?: RemoteFile & { file_name?: string };
+    caption?: string;
+    quote?: { text: string };
+    reply_to_message?: {
+      message_id: number;
+      text?: string;
+      caption?: string;
+      document?: { file_name?: string };
+    };
   };
 }
 
@@ -105,6 +123,41 @@ export class Telegram {
       { offset, timeout: 25, allowed_updates: ["message"] },
       signal,
     );
+  }
+
+  async download(fileId: string, limit: number, signal: AbortSignal) {
+    const info = await this.call<{ file_path?: string; file_size?: number }>(
+      "getFile",
+      { file_id: fileId },
+      signal,
+    );
+    const path = info.file_path;
+    if (!path?.split("/").every((s) => /^[a-zA-Z0-9_.-]+$/.test(s) && s !== "." && s !== ".."))
+      throw new TelegramError(0);
+    if ((info.file_size ?? 0) > limit) throw new TelegramError(413);
+    try {
+      const response = await this.request(
+        `https://api.telegram.org/file/bot${this.token}/${path}`,
+        {
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+          ...(this.proxy ? { proxy: this.proxy } : {}),
+        },
+      );
+      if (!response.ok || !response.body) throw new TelegramError(response.status);
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      for await (const chunk of response.body) {
+        length += chunk.length;
+        if (length > limit) throw new TelegramError(413);
+        chunks.push(chunk);
+      }
+      if (info.file_size !== undefined && length !== info.file_size) throw new TelegramError(0);
+      return Buffer.concat(chunks, length);
+    } catch (error) {
+      if (error instanceof TelegramError) throw error;
+      throw new TelegramError(0);
+    }
   }
 
   send(chatId: number, text: string) {

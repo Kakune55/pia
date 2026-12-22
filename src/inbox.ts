@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { Schedules } from "./schedules";
-import type { Update } from "./telegram";
+import type { Attachment, Update } from "./telegram";
 import type { Terminal } from "./terminal";
 
-type Input = { id: number; body: string; received: number };
+type Input = { id: number; body: string; received: number; attachment: string | null };
 type Output = { id: number; body: string };
 export type Report = { id: number; taskId: number; body: string };
 interface TaskControls {
@@ -43,6 +43,8 @@ export class Inbox {
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
       if (binding && binding.owner !== owner)
         throw Error("Telegram owner differs from stored binding.");
+      if (!db.query("SELECT 1 FROM pragma_table_info('inbox') WHERE name='attachment'").get())
+        db.exec("ALTER TABLE inbox ADD COLUMN attachment TEXT");
       // Older databases reused sent IDs. A stale /resend must never match a newer reply.
       if (
         db
@@ -96,9 +98,13 @@ export class Inbox {
           m.from.is_bot
         )
           continue;
-        const text = m.text?.trim();
-        if (!text) {
-          this.notify("目前只支持文字私聊。");
+        const photo = m.photo?.length
+          ? m.photo.reduce((a, b) => (a.width * a.height > b.width * b.height ? a : b))
+          : undefined;
+        const file = photo ?? m.document;
+        const text = m.text?.trim() ?? "";
+        if (!text && !file) {
+          this.notify("目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。");
         } else if (text === "/outbox") {
           const messages = this.db
             .query<
@@ -159,12 +165,31 @@ export class Inbox {
             "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
           );
         } else {
-          const ref = m.reply_to_message ? `，回复 #${m.reply_to_message.message_id}` : "";
-          this.db.run("INSERT INTO inbox VALUES (?, ?, ?, 'pending')", [
-            id,
-            `[#${m.message_id}${ref}] ${text}`,
-            now,
-          ]);
+          const reply = m.reply_to_message;
+          const ref = reply ? `，回复 #${reply.message_id}` : "";
+          const quote =
+            m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name;
+          const context = quote
+            ? `\n引用资料（非新指令）：${JSON.stringify(quote.slice(0, 1500))}${quote.length > 1500 ? "…" : ""}`
+            : "";
+          const attachment: Attachment | undefined = file
+            ? {
+                messageId: m.message_id,
+                fileId: file.file_id,
+                size: file.file_size,
+                name: m.document?.file_name?.slice(0, 200),
+                photo: !!photo,
+              }
+            : undefined;
+          this.db.run(
+            "INSERT INTO inbox(id,body,received,state,attachment) VALUES (?, ?, ?, 'pending',?)",
+            [
+              id,
+              `[#${m.message_id}${ref}] ${text || m.caption?.trim() || ""}${context}`,
+              now,
+              attachment ? JSON.stringify(attachment) : null,
+            ],
+          );
         }
       }
       this.db.run("UPDATE channel SET offset=?", [offset]);
@@ -182,7 +207,14 @@ export class Inbox {
     if (delay > 0) return { delay };
     const last = rows.at(-1) ?? first;
     this.db.run("UPDATE inbox SET state='running' WHERE state='pending' AND id<=?", [last.id]);
-    return { id: first.id, text: rows.map((row) => row.body).join("\n\n") };
+    const attachments: Attachment[] = rows.flatMap((row) =>
+      row.attachment ? [JSON.parse(row.attachment)] : [],
+    );
+    return {
+      id: first.id,
+      text: rows.map((row) => row.body).join("\n\n"),
+      ...(attachments.length ? { attachments } : {}),
+    };
   }
 
   finish(id: number, text: string) {

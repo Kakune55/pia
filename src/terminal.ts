@@ -1,6 +1,7 @@
 import { createLocalBashOperations, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Inbox } from "./inbox";
+import { localTime } from "./schedules";
 
 type State = "running" | "completed" | "failed" | "cancelled" | "timeout" | "interrupted";
 interface Job {
@@ -10,6 +11,8 @@ interface Job {
   output: string;
   truncated: number;
   exitCode: number | null;
+  started: number | null;
+  ended: number | null;
 }
 interface Run {
   controller: AbortController;
@@ -19,6 +22,12 @@ interface Run {
   background: boolean;
 }
 const limit = 32 * 1024;
+function elapsed({ started, ended, state }: Pick<Job, "started" | "ended" | "state">) {
+  const until = ended ?? (state === "running" ? Date.now() : null);
+  return started === null || until === null
+    ? null
+    : Math.max(0, Math.floor((until - started) / 1000));
+}
 const labels: Record<State, string> = {
   running: "运行中",
   completed: "完成",
@@ -47,6 +56,11 @@ export class Terminal {
       background INTEGER NOT NULL DEFAULT 0
     )`);
     this.db.transaction(() => {
+      if (!this.db.query("SELECT 1 FROM pragma_table_info('jobs') WHERE name='started'").get()) {
+        this.db.exec(
+          "ALTER TABLE jobs ADD COLUMN started INTEGER; ALTER TABLE jobs ADD COLUMN ended INTEGER",
+        );
+      }
       const lost = this.db
         .query<{ id: number }, []>(
           "UPDATE jobs SET state='interrupted' WHERE state='running' RETURNING id",
@@ -58,12 +72,18 @@ export class Terminal {
 
   read(id: number) {
     const row = this.db
-      .query<Job, [number]>("SELECT id,title,state,exitCode,output,truncated FROM jobs WHERE id=?")
+      .query<Job, [number]>(
+        "SELECT id,title,state,exitCode,output,truncated,started,ended FROM jobs WHERE id=?",
+      )
       .get(id);
     if (!row) throw Error("未找到命令，请用 terminal_list 核对编号。");
     const run = this.active.get(id);
+    const { started, ended, ...job } = row;
     return {
-      ...row,
+      ...job,
+      startedAt: started === null ? null : localTime(started),
+      endedAt: ended === null ? null : localTime(ended),
+      elapsedSeconds: elapsed(row),
       output: run ? run.tail.toString() : row.output,
       truncated: run?.truncated ?? Boolean(row.truncated),
     };
@@ -72,17 +92,18 @@ export class Terminal {
   summary() {
     const jobs = this.db
       .query<
-        Pick<Job, "id" | "state" | "title" | "exitCode">,
+        Pick<Job, "id" | "state" | "title" | "exitCode" | "started" | "ended">,
         []
-      >(`SELECT id,state,title,exitCode FROM jobs
+      >(`SELECT id,state,title,exitCode,started,ended FROM jobs
       WHERE background=1 OR state IN ('running','interrupted') ORDER BY state='running' DESC,id DESC LIMIT 20`)
       .all();
     return (
       jobs
-        .map(
-          (j) =>
-            `#${j.id} ${labels[j.state]}${j.exitCode === null ? "" : ` (${j.exitCode})`} · ${j.title}`,
-        )
+        .map((j) => {
+          const seconds = elapsed(j);
+          const status = labels[j.state] + (j.exitCode === null ? "" : ` (${j.exitCode})`);
+          return `#${j.id} ${status}${seconds === null ? "" : ` · ${seconds} 秒`} · ${j.title}`;
+        })
         .join("\n") || "暂无后台命令。"
     );
   }
@@ -119,9 +140,10 @@ export class Terminal {
     if (this.active.size >= 4)
       throw Error("最多同时运行 4 条命令，请等待完成或先停止不需要的命令。");
     const title = args.title?.trim() || "Shell 命令";
+    const started = Date.now();
     const { lastInsertRowid } = this.db.run(
-      "INSERT INTO jobs(request,title,state) VALUES (?,?,'running')",
-      [key, title],
+      "INSERT INTO jobs(request,title,state,started) VALUES (?,?,'running',?)",
+      [key, title, started],
     );
     const id = Number(lastInsertRowid);
     const run: Run = {
@@ -168,11 +190,12 @@ export class Terminal {
       }
       this.active.delete(id);
       this.db.transaction(() => {
-        this.db.run("UPDATE jobs SET state=?,exitCode=?,output=?,truncated=? WHERE id=?", [
+        this.db.run("UPDATE jobs SET state=?,exitCode=?,output=?,truncated=?,ended=? WHERE id=?", [
           state,
           code,
           run.tail.toString().replaceAll("\0", "�"),
           Number(run.truncated),
+          Date.now(),
           id,
         ]);
         if (run.background || state === "interrupted") this.report(id);
@@ -183,7 +206,8 @@ export class Terminal {
       if (run.background) this.onReport?.();
     })();
     await Promise.race([ready.promise, run.done]);
-    if (run.background) return { id, title, state: "running", background: true };
+    if (run.background)
+      return { id, title, state: "running", background: true, startedAt: localTime(started) };
     return this.read(id);
   }
 

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { prepareAttachments } from "../src/attachments";
 import { Inbox } from "../src/inbox";
 import { Telegram, telegramConfig, type Update } from "../src/telegram";
 
@@ -228,6 +229,54 @@ test("old failed messages can be inspected and resent only by the owner without 
   inbox.notify("new");
   expect(inbox.nextOutput()?.id).toBeGreaterThan(8);
   expect(inbox.nextBatch()).toBeUndefined();
+});
+
+test("oversized batches fail before fetching and text-only models receive file paths", async () => {
+  const small = { messageId: 1, fileId: "a", photo: true, size: 12 };
+  let downloads = 0;
+  const api = {
+    async download() {
+      downloads++;
+      return Buffer.from("ffd8ff", "hex");
+    },
+  };
+  const signal = new AbortController().signal;
+  await expect(
+    prepareAttachments(api, dir, [small, { ...small, size: 20 * 1024 * 1024 }], true, signal),
+  ).rejects.toThrow("413");
+  expect(downloads).toBe(0);
+  const result = await prepareAttachments(api, dir, [small], false, signal);
+  expect(result.images).toEqual([]);
+  expect(result.notes).toContain("1.jpeg");
+  expect(result.notes).toContain("未附加视觉输入");
+});
+
+test("Telegram downloads use the proxy, bound streaming size and hide token-bearing URLs", async () => {
+  let path = "documents/file_1.txt";
+  const signal = new AbortController().signal;
+  const paths: string[] = [];
+  const api = new Telegram(
+    "42:fake",
+    async (url, options) => {
+      expect(options.proxy).toBe("http://proxy:3128");
+      expect(options.redirect).toBe("error");
+      if (url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: path } });
+      paths.push(url);
+      if (path === "fail") throw Error(url);
+      return new Response("hello");
+    },
+    "http://proxy:3128",
+  );
+  expect((await api.download("x", 5, signal)).toString()).toBe("hello");
+  expect(paths[0]).toBe("https://api.telegram.org/file/bot42:fake/documents/file_1.txt");
+  await expect(api.download("x", 4, signal)).rejects.toThrow("413");
+  path = "../other";
+  await expect(api.download("x", 5, signal)).rejects.toThrow("transport failure");
+  expect(paths.length).toBe(2);
+  path = "fail";
+  await expect(api.download("x", 5, signal)).rejects.toThrow(
+    /^Telegram transport failure: check DNS, TLS and PIA_TELEGRAM_PROXY$/,
+  );
 });
 
 test("Bot API uses long polling and keeps token-bearing URLs out of failures", async () => {

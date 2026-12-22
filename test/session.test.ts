@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
@@ -26,8 +34,11 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function open(role: "assistant" | "worker", manager: SessionManager) {
-  const faux = fauxProvider({ tokensPerSecond: 100000 });
+async function open(role: "assistant" | "worker", manager: SessionManager, vision = false) {
+  const faux = fauxProvider({
+    tokensPerSecond: 100000,
+    models: vision ? [{ id: "vision", input: ["text", "image"] }] : undefined,
+  });
   const runtime = await openRuntime({
     home,
     role,
@@ -52,6 +63,165 @@ function tg(id: number, text: string) {
     },
   };
 }
+
+test("queued Telegram photos, documents and selected quotes reach the same Pi turn after restart", async () => {
+  const db = join(home, "test.sqlite");
+  let inbox = new Inbox(db, 42);
+  const { session, faux } = await open("assistant", localSession(home), true);
+  const photo = tg(1, "");
+  const document = tg(2, "");
+  inbox.accept(
+    [
+      {
+        update_id: 0,
+        message: {
+          ...photo.message,
+          from: { id: 7, is_bot: false },
+          document: { file_id: "foreign" },
+        },
+      },
+      {
+        ...photo,
+        message: {
+          ...photo.message,
+          caption: "看这张",
+          photo: [
+            { file_id: "large", width: 100, height: 90 },
+            { file_id: "tiny", width: 10, height: 10 },
+          ],
+        },
+      },
+      {
+        ...document,
+        message: {
+          ...document.message,
+          document: { file_id: "doc", file_name: "../../AGENTS.md" },
+          caption: "/stop",
+        },
+      },
+      {
+        update_id: 3,
+        message: {
+          ...tg(3, "对照一下").message,
+          reply_to_message: { message_id: 7, text: "not selected" },
+          quote: { text: "selected quote" },
+        },
+      },
+    ],
+    0,
+  );
+  inbox.close();
+  inbox = new Inbox(db, 42);
+  const controller = new AbortController();
+  const ids: string[] = [];
+  let context = "";
+  faux.setResponses([
+    (ctx) => {
+      context = JSON.stringify(ctx.messages.at(-1));
+      return reply("ok");
+    },
+  ]);
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  try {
+    await runTelegram(
+      {
+        poll: async (_, signal) =>
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          ),
+        async download(id) {
+          ids.push(id);
+          return id === "large" ? png : Buffer.from("doc content");
+        },
+        async send() {
+          controller.abort();
+          return { message_id: 4 };
+        },
+      },
+      42,
+      session,
+      inbox,
+      controller.signal,
+    );
+    expect(ids).toEqual(["large", "doc"]);
+    expect(context).toContain("image/png");
+    expect(context).toContain(png.toString("base64"));
+    expect(context).toContain("看这张");
+    expect(context).toContain("selected quote");
+    expect(context).not.toContain("not selected");
+    expect(context).toContain("对照一下");
+    expect(context).toContain("/stop");
+    const uploads = join(home, "workspace", "uploads");
+    const saved = join(uploads, readdirSync(uploads)[0] ?? "", "2.md");
+    expect(readFileSync(saved, "utf8")).toBe("doc content");
+    expect(statSync(saved).mode & 0o777).toBe(0o600);
+    expect(context).toContain(saved);
+  } finally {
+    inbox.close();
+  }
+});
+
+test("download failure does not run a partial instruction, /stop interrupts a download", async () => {
+  const { session, faux } = await open("assistant", localSession(home));
+  for (const stop of [false, true]) {
+    const inbox = new Inbox(":memory:", 42);
+    inbox.accept(
+      [
+        {
+          update_id: 1,
+          message: { ...tg(1, "").message, caption: "do this", document: { file_id: "doc" } },
+        },
+      ],
+      0,
+    );
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    let response = "";
+    let aborted = false;
+    try {
+      await runTelegram(
+        {
+          async poll(offset, signal) {
+            if (stop && offset === 2) {
+              await entered.promise;
+              return [tg(2, "/stop")];
+            }
+            return new Promise<never>((_, reject) =>
+              signal.addEventListener("abort", () => reject(Error("closed"))),
+            );
+          },
+          async download(_, __, signal) {
+            if (!stop) throw Error("private error");
+            entered.resolve();
+            return new Promise<never>((_, reject) =>
+              signal.addEventListener("abort", () => {
+                aborted = true;
+                reject(Error("aborted"));
+              }),
+            );
+          },
+          async send(_, body) {
+            response = body;
+            controller.abort();
+            return { message_id: 3 };
+          },
+        },
+        42,
+        session,
+        inbox,
+        controller.signal,
+      );
+      expect(aborted).toBe(stop);
+      expect(response).toContain(stop ? "请求停止" : "附件下载或保存失败");
+      expect(faux.state.callCount).toBe(0);
+    } finally {
+      inbox.close();
+    }
+  }
+});
 
 test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", async () => {
   const inbox = new Inbox(":memory:", 42);

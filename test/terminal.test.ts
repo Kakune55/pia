@@ -61,6 +61,9 @@ test("busy command offers partial output, owner controls and cancellation exactl
   const result = await terminal.start("b", { command: "printf started; sleep 30", title: "slow" });
   expect(result).toMatchObject({ background: true, id: 1 });
   expect(terminal.read(1).output).toBe("started");
+  expect(terminal.read(1).startedAt).toContain("GMT");
+  expect(terminal.read(1).endedAt).toBeNull();
+  expect(terminal.read(1).elapsedSeconds).toBeGreaterThanOrEqual(0);
   inbox.accept(
     [message(1, "/kill 1", 7), message(2, "/jobs"), message(3, "/stop")],
     0,
@@ -72,6 +75,7 @@ test("busy command offers partial output, owner controls and cancellation exactl
   inbox.accept([message(4, "/kill 1")], 0, undefined, terminal);
   await event.promise;
   expect(terminal.read(1).state).toBe("cancelled");
+  expect(terminal.read(1).endedAt).toContain("GMT");
   expect(inbox.claimReports().map((r) => JSON.parse(r.body).state)).toEqual(["cancelled"]);
   inbox.finishReports("");
   expect(inbox.claimReports()).toEqual([]);

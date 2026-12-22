@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { prepareAttachments } from "./attachments";
 import { Inbox, type Report } from "./inbox";
 import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
@@ -29,10 +31,10 @@ class Wakeup {
   }
 }
 
-async function answer(session: AgentSession, input: string | Report[]) {
+async function answer(session: AgentSession, input: string | Report[], images?: ImageContent[]) {
   try {
     if (typeof input === "string") {
-      await session.prompt(input, { expandPromptTemplates: false });
+      await session.prompt(input, { expandPromptTemplates: false, images });
     } else {
       const kind =
         input[0]?.taskId === 0 ? "terminal" : input.some((r) => r.taskId < 0) ? "check" : "worker";
@@ -57,7 +59,7 @@ async function answer(session: AgentSession, input: string | Report[]) {
 }
 
 export async function runTelegram(
-  api: Pick<Telegram, "poll" | "send"> & Partial<Pick<Telegram, "typing">>,
+  api: Pick<Telegram, "poll" | "send"> & Partial<Pick<Telegram, "typing" | "download">>,
   owner: number,
   session: AgentSession,
   inbox: Inbox,
@@ -95,7 +97,9 @@ export async function runTelegram(
     typing = undefined;
   }
   let cancelled = false;
+  let download: AbortController | undefined;
   function cancelTurn() {
+    download?.abort();
     stopTyping();
     cancelled = true;
     void session.abort().catch(() => console.error("pia: abort failed"));
@@ -145,13 +149,35 @@ export async function runTelegram(
         await input.wait(batch?.delay);
         continue;
       }
-      const user = batch?.id !== undefined ? batch : undefined;
+      const user = batch && "id" in batch ? batch : undefined;
       const source = user
         ? `update ${user.id}`
         : `reports ${reports.map((r) => r.taskId).join(",")}`;
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       cancelled = false;
-      const reply = await answer(session, user?.text ?? reports);
+      let reply: string | undefined;
+      if (user?.attachments) {
+        download = new AbortController();
+        try {
+          if (!api.download) throw Error("Missing Telegram download transport");
+          const media = await prepareAttachments(
+            { download: api.download.bind(api) },
+            session.sessionManager.getCwd(),
+            user.attachments,
+            !!session.model?.input.includes("image"),
+            download.signal,
+          );
+          if (!cancelled && !closed.aborted)
+            reply = await answer(session, `${user.text}\n\n${media.notes}`, media.images);
+        } catch (error) {
+          reply =
+            error instanceof TelegramError && error.code === 413
+              ? "这批附件超过 20 MiB，未执行本批请求。请拆分或压缩后重发。"
+              : "附件下载或保存失败，未执行本批请求。请重新发送附件和说明。";
+        } finally {
+          download = undefined;
+        }
+      } else reply = await answer(session, user?.text ?? reports);
       stopTyping();
       if (closed.aborted) return;
       if (cancelled) {
