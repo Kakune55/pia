@@ -120,6 +120,12 @@ Worker 完成后，宿主可以给 Assistant 送入这样的事件：
 
 Pi 的 `agent_end` 后仍可能发生自动恢复或处理排队消息。观察 `agent_settled` 判断 Pi 是否还会自动继续；业务上是完成、等待还是失败，要结合 Worker 的结果判断。
 
+### 首轮 SDK 实验（Bun 1.5.0 / Pi 1.11.0）
+
+见 [会话集成测试](test/session.test.ts)。`createAgentSessionRuntime` 配合服务工厂，可以让本地 TUI 和无界面的 Worker 共用创建逻辑。原生 TUI 还读取进程级 `PI_CODING_AGENT_DIR`，本地入口显式指向 pia 的数据目录。已在隔离的伪终端验证启动和 `/quit`，尚未验证远程连接常驻实例。
+
+用 `sendCustomMessage` 配合 `{ triggerTurn: true, deliverAs: "followUp" }` 可在主会话空闲时唤醒它，忙碌时排队。`customType` 和 `details` 保存在 Pi 历史中，但 Pi 发送给模型的是 `user` 角色和正文。给正文加来源标记便于模型理解，授权只依据宿主验证过的渠道输入。测试中的结果由测试代码转交，实际任务调度、去重和持久投递仍由后续宿主实现。
+
 ## 3. 任务记录与恢复
 
 建议先保留一份薄的任务记录。会话正文和工具历史由 Pi 保存，任务记录只存定位和协调工作需要的信息。
