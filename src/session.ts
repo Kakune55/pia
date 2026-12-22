@@ -24,10 +24,11 @@ interface SessionOptions {
   role: "assistant" | "worker";
   manager: SessionManager;
   model?: CreateAgentSessionOptions["model"];
+  tools?: string[];
   extensions?: ExtensionFactory[];
 }
 
-export function openRuntime({ home, role, manager, model, extensions }: SessionOptions) {
+export function openRuntime({ home, role, manager, model, tools, extensions }: SessionOptions) {
   const systemPrompt = readFileSync(new URL(`../prompts/${role}.md`, import.meta.url), "utf8");
   const contextFiles = role === "assistant" ? ["AGENTS.md", "MEMORY.md"] : [];
   return createAgentSessionRuntime(
@@ -59,6 +60,7 @@ export function openRuntime({ home, role, manager, model, extensions }: SessionO
           sessionManager,
           sessionStartEvent,
           model,
+          tools,
         });
         return { ...result, services, diagnostics: services.diagnostics };
       } catch (error) {
