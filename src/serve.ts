@@ -62,7 +62,29 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
     }
     const last = session.messages.at(-1);
     if (last?.role === "assistant" && last.stopReason === "stop") {
-      return session.getLastAssistantText()?.trim() || "这次没有生成文字回复。";
+      const text = session.getLastAssistantText()?.trim();
+      // Some providers emit a broken tool call as a successful plain text reply.
+      // Never interpret it as a call or replay a turn that may have changed state.
+      if (
+        text &&
+        /^(?:<tool_call>|<function=[\w.-]+>)[\s\S]*<\/(?:function|tool_call)>$/i.test(text)
+      ) {
+        console.warn("pia: malformed tool call in assistant text");
+        return typeof input === "string"
+          ? "这次工具调用格式异常，没能确认结果。继续前请先核对进度。"
+          : undefined;
+      }
+      return text || "这次没有生成文字回复。";
+    }
+    if (typeof input === "string" && last?.role === "assistant" && last.stopReason === "error") {
+      const reason = last.errorMessage ?? "";
+      // Match provider diagnostics locally. Their contents must never reach chat or logs.
+      const advice = "部分操作可能已执行，继续前请先核对进度。";
+      if (/^\s*429\b|rate_limit_exceeded/i.test(reason))
+        return `模型服务限流，请稍后再试。${advice}`;
+      if (/^\s*401\b/.test(reason)) return `模型认证失败，请检查登录配置。${advice}`;
+      if (/^\s*5\d\d\b|ETIMEDOUT|ECONNRESET|fetch failed|timed out/i.test(reason))
+        return `暂时无法连接模型服务。${advice}`;
     }
   } catch {
     // Provider and tool errors may include credentials or the original prompt.
@@ -298,7 +320,10 @@ export async function runTelegram(
       }
       if (!reply) console.error(`pia: ${source} assistant turn failed`);
       const ids = user
-        ? inbox.finish(user.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。")
+        ? inbox.finish(
+            user.id,
+            reply ?? "这次执行没有正常完成。部分操作可能已执行，继续前请先核对进度。",
+          )
         : inbox.finishReports(
             reply === "[silent]"
               ? ""

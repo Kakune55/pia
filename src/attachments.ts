@@ -42,7 +42,19 @@ export async function snapshotExport(cwd: string, path: string) {
 }
 
 export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
-  return (pi) =>
+  return (pi) => {
+    pi.registerTool({
+      name: "delivery_status",
+      label: "核对发送回执",
+      description:
+        "只查 send_file 实际返回的发件箱编号，不能猜相邻编号或使用 Telegram 消息编号。只查询，不补发。",
+      parameters: Type.Object({
+        id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+      }),
+      async execute(_, { id }) {
+        return { content: [{ type: "text", text: inbox.deliveryStatus(id) }], details: { id } };
+      },
+    });
     pi.registerTool({
       name: "send_file",
       label: "发送文件",
@@ -55,12 +67,16 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
         const id = inbox.document(basename(args.name), data);
         return {
           content: [
-            { type: "text", text: `文件已加入发件箱 #${id}，等待 Telegram 回执。无需再次发送。` },
+            {
+              type: "text",
+              text: `文件已加入发件箱 #${id}，等待 Telegram 回执。无需再次发送。用户追问时可用 delivery_status 核对。`,
+            },
           ],
           details: { id },
         };
       },
     });
+  };
 }
 
 function imageType(data: Buffer) {

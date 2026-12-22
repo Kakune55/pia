@@ -156,6 +156,33 @@ test("calendar weekdays use the configured IANA zone across weekends and DST", (
   }
 });
 
+test("rescheduling preserves the reminder on invalid input and fires only at the new time", () => {
+  const { id } = inbox.schedules.create(
+    { kind: "reminder", body: "tea", afterSeconds: 10, everyMinutes: 5 },
+    "a",
+    0,
+  );
+  expect(() => inbox.schedules.rescheduleReminder(id, { at: "invalid" }, 0)).toThrow();
+  expect(inbox.schedules.delay(0)).toBe(10000);
+  const updated = inbox.schedules.rescheduleReminder(id, { afterSeconds: 20 }, 0);
+  expect(updated).toMatchObject({ id, body: "tea", due: 20000, period: 0 });
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  inbox.schedules.fire(10000);
+  expect(inbox.nextOutput()).toBeNull();
+  inbox.schedules.fire(20000);
+  expect(inbox.nextOutput()?.body).toEndWith("\ntea");
+  expect(inbox.schedules.delay(20000)).toBeUndefined();
+  expect(() => inbox.schedules.rescheduleReminder(id, { afterSeconds: 5 }, 20000)).toThrow();
+  const check = inbox.schedules.create(
+    { kind: "check", body: "disk", afterSeconds: 5 },
+    "b",
+    20000,
+  );
+  expect(() => inbox.schedules.rescheduleReminder(check.id, { afterSeconds: 30 }, 20000)).toThrow();
+  expect(inbox.schedules.delay(20000)).toBe(5000);
+});
+
 test("reminders survive restart, coalesce missed intervals and advance atomically", () => {
   const plan = { kind: "reminder" as const, afterSeconds: 10, body: "tea", everyMinutes: 5 };
   const created = inbox.schedules.create(plan, "a", 0);
@@ -338,6 +365,30 @@ test("network loss retries only reminders across restarts without delaying other
   expect(inbox.schedules.history()).toContain("Telegram 已确认接收");
   expect(inbox.schedules.history()).toContain("#2 未确认送达");
   expect(inbox.schedules.fire(50000)).toBe(false);
+});
+
+test("file status distinguishes Telegram acceptance, pending delivery and missing evidence", () => {
+  const id = inbox.document("private.txt", Buffer.from("sample"));
+  expect(inbox.deliveryStatus(id)).toBe("等待发送。");
+  expect(inbox.nextOutput()?.id).toBe(id);
+  expect(inbox.deliveryStatus(id)).toBe("正在发送。");
+  inbox.delivery(id, "unknown");
+  expect(inbox.deliveryStatus(id)).toBe("未确认送达。");
+  const second = inbox.document("other.txt", Buffer.from("sample"));
+  expect(inbox.nextOutput()?.id).toBe(second);
+  inbox.delivery(second, "sent", 482);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.deliveryStatus(second)).toContain(
+    "（文件）：Telegram 已确认接收（消息 #482），不能确认用户已读或下载。",
+  );
+  const [text] = inbox.notify("test");
+  expect(inbox.nextOutput()?.id).toBe(text);
+  if (!text) throw Error("missing text");
+  inbox.delivery(text, "sent", 483);
+  expect(inbox.deliveryStatus(text)).toContain("文本消息");
+  expect(inbox.deliveryStatus(482)).toContain("无法判断");
+  expect(inbox.nextOutput()).toBeNull();
 });
 
 test("a rate limit survives restart, holds later messages and records only confirmed receipts", () => {

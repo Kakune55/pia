@@ -445,6 +445,58 @@ test("a Pi tool delivers a file to the bound owner, followed by a formatted repl
   }
 });
 
+for (const [error, expected] of [
+  ["429 client rate limit exceeded", "模型服务限流"],
+  ["401 unauthorized", "模型认证失败"],
+  ["fetch failed", "暂时无法连接模型服务"],
+  ["markup", "工具调用格式异常"],
+] as const) {
+  test(`Telegram reports ${expected} without disclosing model errors or replaying actions`, async () => {
+    const inbox = new Inbox(":memory:", 42);
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
+    const { session, faux } = await open("assistant", localSession(home));
+    const stop = new AbortController();
+    const sent: string[] = [];
+    faux.setResponses([
+      reply(fauxToolCall("write", { path: "sample.txt", content: "done" }), {
+        stopReason: "toolUse",
+      }),
+      error === "markup"
+        ? reply("\n<function=schedule_list>\n</function>\n</function>\n</tool_call>")
+        : reply("", { stopReason: "error", errorMessage: `${error} private-provider-detail` }),
+    ]);
+    inbox.accept([tg(1, "work")], 0);
+    try {
+      await runTelegram(
+        {
+          poll: async (_, signal) =>
+            new Promise<never>((_, reject) =>
+              signal.addEventListener("abort", () => reject(Error("closed"))),
+            ),
+          async send(_, text) {
+            sent.push(text);
+            stop.abort();
+            return { message_id: 1 };
+          },
+        },
+        42,
+        session,
+        inbox,
+        AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
+      );
+      expect(readFileSync(join(home, "workspace", "sample.txt"), "utf8")).toBe("done");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(expected);
+      expect(sent[0]).toContain("核对进度");
+      expect(sent[0]).not.toContain("private-provider-detail");
+      expect(sent[0]).not.toContain("<function");
+      expect(faux.state.callCount).toBe(2);
+    } finally {
+      inbox.close();
+    }
+  });
+}
+
 test("Telegram stop and status bypass the busy Pi turn", async () => {
   const inbox = new Inbox(":memory:", 42);
   inbox.accept([tg(1, "work")], 0);

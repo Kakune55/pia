@@ -133,6 +133,19 @@ export class Schedules {
     return saved;
   }
 
+  rescheduleReminder(id: number, plan: Timing, now = Date.now()) {
+    const { due, period, cron, timezone } = timing(plan, now);
+    const saved = this.db
+      .query<Schedule, [number, number, string | null, string | null, number]>(
+        `UPDATE schedules SET due=?,period=?,cron=?,timezone=?
+       WHERE id=? AND kind='reminder' RETURNING *`,
+      )
+      .get(due, period, cron, timezone, id);
+    if (!saved) throw Error("没有该编号的待触发提醒。请核对安排和投递记录。");
+    this.onChange?.();
+    return saved;
+  }
+
   list() {
     return (
       this.db
@@ -364,8 +377,11 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
     pi.on("tool_call", (event) => {
       if (legacyCheck && !allowed.has(event.toolName))
         return { block: true, reason: "定时检查只允许使用只读工具。" };
-      if (background && event.toolName === "schedule_create")
-        return { block: true, reason: "只能在用户对话轮次创建新安排。" };
+      if (
+        background &&
+        ["schedule_create", "reminder_reschedule", "schedule_cancel"].includes(event.toolName)
+      )
+        return { block: true, reason: "只能在用户对话轮次创建、修改或取消安排。" };
     });
     pi.registerTool({
       name: "system_status",
@@ -408,6 +424,19 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
         const manager = ctx.sessionManager;
         const saved = plans.create(args, `${manager.getSessionId()}:${manager.getLeafId()}:${id}`);
         return { ...result(describe(saved)), details: { id: saved.id } };
+      },
+    });
+    pi.registerTool({
+      name: "reminder_reschedule",
+      label: "修改提醒时间",
+      description:
+        "按原安排编号修改 reminder 的完整时间规则，保留编号与正文。先 schedule_list 核对。重复提醒须传完整重复规则。无需取消或新建。",
+      parameters: Type.Object({
+        id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        ...timingSchema,
+      }),
+      async execute(_, args) {
+        return result(describe(plans.rescheduleReminder(args.id, args)));
       },
     });
     pi.registerTool({

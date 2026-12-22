@@ -504,6 +504,49 @@ test("legacy checks remain read-only; new checks can write but cannot schedule f
   }
 });
 
+test("only a user turn can change the time of a reminder, preserving its ID", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: main.getModel(),
+    extensions: [(pi) => pi.registerProvider(main.provider), scheduleTools(inbox.schedules)],
+  });
+  try {
+    const { session } = runtime;
+    await session.bindExtensions({});
+    const { id } = inbox.schedules.create(
+      { kind: "reminder", body: "tea", afterSeconds: 900 },
+      "test",
+    );
+    const original = inbox.schedules.list();
+    const update = { id, cron: "30 9 * * MON-FRI", timezone: "Asia/Shanghai" };
+    main.setResponses([
+      tool("reminder_reschedule", update),
+      tool("schedule_cancel", { id }),
+      reply("[silent]"),
+      tool("reminder_reschedule", update),
+      reply("done"),
+    ]);
+    await session.sendCustomMessage(
+      { customType: "pia:worker", content: "change reminder", display: false, details: {} },
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
+    expect(inbox.schedules.list()).toBe(original);
+    await session.prompt("改到工作日早上九点半");
+    expect(inbox.schedules.list()).toContain(`#${id} 提醒`);
+    expect(inbox.schedules.list()).toContain("30 9 * * MON-FRI (Asia/Shanghai)\ntea");
+    expect(session.messages.filter((m) => m.role === "toolResult").map((m) => m.isError)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test("a requested timed worker runs without a second confirmation and reports once", async () => {
   const main = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({

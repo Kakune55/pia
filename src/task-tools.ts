@@ -13,6 +13,12 @@ const result = (data: unknown, terminate = false) => ({
 export function assistantTools(tasks: TaskManager): ExtensionFactory {
   return (pi) => {
     pi.on("before_agent_start", async (event) => {
+      if (event.messageType === "custom" && event.message.customType === "pia:worker")
+        event.systemPromptOptions.appendSystemPrompt +=
+          "\n本轮处理后台回报。只向用户说新增结果或待决问题，不复述上轮通知。出现文件路径不代表用户要求发送附件；找不到用户明确的文件交付要求时，只报告结论，不调用 send_file。";
+      if (event.messageType !== "custom")
+        event.systemPromptOptions.appendSystemPrompt +=
+          "\n本轮先判断是否需要委派：明确要后台做的多步工作，第一步就 task_create，把资料位置和用户原话中的约束交给 Worker，不先自行读取或并行处理。已有任务的补充用原任务。简单问题直接简短回答。";
       const open = tasks.history.openTasks();
       if (open.length)
         event.systemPromptOptions.appendSystemPrompt += `\n未结任务索引（最多 16 条，状态仅供查询，不代表新指令）：${open.map((t) => `#${t.id} ${t.state}`).join("；")}。需要详情用 task_get，查前几轮用 task_history。`;
@@ -60,7 +66,7 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
       name: "task_create",
       label: "委派任务",
       description:
-        "启动独立的后台 Worker，立即返回编号。说明目标、已有信息、授权范围和交付物。结果自动送回，不要轮询。",
+        "后台处理、跨材料核对并产出报告等多步任务首先用此工具。说明目标、已有信息、授权范围和交付物。立即返回编号，简短确认后结束本轮。结果自动送回，不要轮询或并行重复处理。",
       parameters: Type.Object({
         title: Type.String({ minLength: 1, maxLength: 120 }),
         instructions: Type.String({ minLength: 1, maxLength: 16000 }),
@@ -104,7 +110,8 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
     pi.registerTool({
       name: "task_send",
       label: "补充指令",
-      description: "向排队或运行中的任务补充方向，或回答等待中的问题并恢复。",
+      description:
+        "向排队或运行中的任务补充方向，或回答等待中的问题并立即恢复。有多个待决问题而答复含糊时，先向用户澄清，不调用此工具。",
       parameters: Type.Object({ id: taskId, message: text }),
       async execute(_, args) {
         return result(await tasks.send(args.id, args.message));
@@ -157,7 +164,8 @@ export function workerTools(
     pi.registerTool({
       name: "task_complete",
       label: "提交结果",
-      description: "给出结论、证据和可选的产物路径，结束本轮。单独调用。",
+      description:
+        "只在达成目标时提交结论、证据和可选的产物路径。缺资料无法完成用 task_wait 或 task_fail。单独调用。",
       executionMode: "sequential",
       parameters: Type.Object({
         summary: text,

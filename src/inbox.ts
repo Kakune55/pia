@@ -70,6 +70,8 @@ export class Inbox {
       }
       if (!db.query("SELECT 1 FROM pragma_table_info('channel') WHERE name='sendAfter'").get())
         db.exec("ALTER TABLE channel ADD COLUMN sendAfter INTEGER NOT NULL DEFAULT 0");
+      if (!db.query("SELECT 1 FROM pragma_table_info('receipts') WHERE name='document'").get())
+        db.exec("ALTER TABLE receipts ADD COLUMN document INTEGER");
       db.run("INSERT OR IGNORE INTO channel(owner,offset) VALUES (?,0)", [owner]);
       this.schedules = new Schedules(this);
       db.transaction(() => {
@@ -228,6 +230,34 @@ export class Inbox {
       .query<{ sendAfter: number }, []>("SELECT sendAfter FROM channel")
       .get() ?? { sendAfter: 0 };
     return `Telegram 轮询：${last}${this.pollFailures ? ` · 连续失败 ${this.pollFailures} 次，正在重试` : ""}${sendAfter > now ? ` · 发送限流剩余 ${Math.ceil((sendAfter - now) / 1000)} 秒` : ""}`;
+  }
+
+  deliveryStatus(id: number) {
+    const receipt = this.db
+      .query<{ telegram: number; document: number | null }, [number]>(
+        "SELECT telegram,document FROM receipts WHERE message=?",
+      )
+      .get(id);
+    if (receipt) {
+      const kind =
+        receipt.document === null ? "消息类型未知" : receipt.document ? "文件" : "文本消息";
+      return `发件箱 #${id}（${kind}）：Telegram 已确认接收（消息 #${receipt.telegram}），不能确认用户已读或下载。已确认的消息不能用 /resend 补发。`;
+    }
+    const row = this.db
+      .query<{ state: string }, [number]>("SELECT state FROM outbox WHERE id=?")
+      .get(id);
+    switch (row?.state) {
+      case "pending":
+        return "等待发送。";
+      case "sending":
+        return "正在发送。";
+      case "failed":
+        return "发送失败。";
+      case "unknown":
+        return "未确认送达。";
+      default:
+        return "没有可查记录，可能已过保留期，无法判断是否送达。";
+    }
   }
 
   receipts() {
@@ -427,11 +457,11 @@ export class Inbox {
     if (state === "sent") {
       this.db.transaction(() => {
         if (telegramId !== undefined) {
-          this.db.run("INSERT INTO receipts(message,telegram,sent) VALUES(?,?,?)", [
-            id,
-            telegramId,
-            Date.now(),
-          ]);
+          this.db.run(
+            `INSERT INTO receipts(message,telegram,sent,document)
+            VALUES(?1,?2,?3,EXISTS(SELECT 1 FROM payloads WHERE message=?1 AND name IS NOT NULL))`,
+            [id, telegramId, Date.now()],
+          );
           this.db.run(
             "DELETE FROM receipts WHERE message IN (SELECT message FROM receipts ORDER BY sent DESC,message DESC LIMIT -1 OFFSET 1000)",
           );
