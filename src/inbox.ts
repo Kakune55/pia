@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { Schedules } from "./schedules";
 import type { Update } from "./telegram";
+import type { Terminal } from "./terminal";
 
 type Input = { id: number; body: string; received: number };
 type Output = { id: number; body: string };
@@ -31,13 +32,32 @@ export class Inbox {
         BEGIN EXCLUSIVE;
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
-        CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, body TEXT, state TEXT);
+        CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
+        CREATE TABLE IF NOT EXISTS reminder_delivery (
+          message INTEGER PRIMARY KEY, schedule INTEGER NOT NULL, due INTEGER NOT NULL,
+          retries INTEGER NOT NULL DEFAULT 0, retryAt INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, taskId INTEGER, body TEXT, state TEXT);
         COMMIT;
       `);
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
       if (binding && binding.owner !== owner)
         throw Error("Telegram owner differs from stored binding.");
+      // Older databases reused sent IDs. A stale /resend must never match a newer reply.
+      if (
+        db
+          .query(
+            "SELECT 1 FROM sqlite_master WHERE name='outbox' AND sql NOT LIKE '%AUTOINCREMENT%'",
+          )
+          .get()
+      ) {
+        db.transaction(() =>
+          db.exec(`ALTER TABLE outbox RENAME TO old_outbox;
+          CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
+          INSERT INTO outbox SELECT id,body,state FROM old_outbox;
+          DROP TABLE old_outbox;`),
+        )();
+      }
       db.run("INSERT OR IGNORE INTO channel VALUES (?,0)", [owner]);
       this.schedules = new Schedules(this);
       db.transaction(() => {
@@ -46,7 +66,7 @@ export class Inbox {
         const unknown = db.run("UPDATE outbox SET state='unknown' WHERE state='sending'");
         if (interrupted.changes)
           this.notify("上次处理消息时服务中断了。为避免重复操作，我没有自动重做，请核对后再继续。");
-        if (unknown.changes) this.notify("上次有回复未能确认送达。可以向我询问上次的结果。");
+        if (unknown.changes) this.notify("上次有回复未能确认送达。可用 /outbox 查看并按需补发。");
         if (reports.changes)
           this.notify(
             "上次汇报任务或定时检查时服务中断了。请用 /tasks 或 /schedules 核对后续安排。",
@@ -62,7 +82,7 @@ export class Inbox {
     return this.db.query<{ offset: number }, []>("SELECT offset FROM channel").get()?.offset ?? 0;
   }
 
-  accept(updates: Update[], now = Date.now(), tasks?: TaskControls) {
+  accept(updates: Update[], now = Date.now(), tasks?: TaskControls, terminal?: Terminal) {
     return this.db.transaction(() => {
       let stop = false;
       let offset = this.offset;
@@ -79,10 +99,35 @@ export class Inbox {
         const text = m.text?.trim();
         if (!text) {
           this.notify("目前只支持文字私聊。");
+        } else if (text === "/outbox") {
+          const messages = this.db
+            .query<
+              { id: number; state: string; preview: string },
+              []
+            >(`SELECT id,state,substr(body,1,80) AS preview
+            FROM outbox WHERE state IN ('failed','unknown') ORDER BY id DESC LIMIT 15`)
+            .all();
+          this.notify(
+            messages.length
+              ? `最近未确认或失败的消息，补发可能重复。用 /resend 编号 补发原文。\n${messages.map((m) => `#${m.id} ${m.state === "unknown" ? "未确认" : "失败"} · ${m.preview}`).join("\n")}`
+              : "没有未确认或失败的消息。",
+          );
+        } else if (/^\/resend [1-9]\d*$/.test(text)) {
+          const id = Number(text.slice(8));
+          const { changes } = this.db.run(
+            "UPDATE outbox SET state='pending' WHERE id=? AND state IN ('failed','unknown')",
+            [id],
+          );
+          if (!changes)
+            this.notify("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
         } else if (text === "/schedules") {
           this.notify(this.schedules.list());
         } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
           this.notify(this.schedules.cancel(Number(text.split(" ")[1])));
+        } else if (text === "/jobs" && terminal) {
+          this.notify(terminal.summary());
+        } else if (/^\/kill [1-9]\d*$/.test(text) && terminal) {
+          this.notify(terminal.stop(Number(text.slice(6))));
         } else if (text === "/tasks" && tasks) {
           this.notify(tasks.summary());
         } else if (/^\/cancel \d+$/.test(text) && tasks) {
@@ -92,7 +137,7 @@ export class Inbox {
           this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
           this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
           this.notify(
-            "已清空待处理消息并请求停止主会话。后台任务请用 /tasks 查看、/cancel 编号 停止。",
+            "已清空待处理消息并请求停止主会话。后台任务用 /tasks 查看、/cancel 编号 停止；后台命令用 /jobs 查看、/kill 编号 停止。",
           );
         } else if (text === "/status") {
           const state = this.db
@@ -111,7 +156,7 @@ export class Inbox {
           );
         } else if (text === "/start" || text === "/help") {
           this.notify(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/schedules 查看定时安排\n/unschedule 2 取消定时安排 #2",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
           );
         } else {
           const ref = m.reply_to_message ? `，回复 #${m.reply_to_message.message_id}` : "";
@@ -156,7 +201,7 @@ export class Inbox {
     return this.db
       .query<Report, []>(`UPDATE reports SET state='running'
       WHERE id IN (SELECT id FROM reports WHERE state='pending'
-        AND (taskId<0)=(SELECT taskId<0 FROM reports WHERE state='pending' ORDER BY id LIMIT 1)
+        AND sign(taskId)=(SELECT sign(taskId) FROM reports WHERE state='pending' ORDER BY id LIMIT 1)
         ORDER BY id LIMIT 8)
       RETURNING id,taskId,body`)
       .all()
@@ -170,30 +215,70 @@ export class Inbox {
     })();
   }
 
-  notify(text: string) {
+  notify(text: string, reminder?: { id: number; due: number }) {
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + 4000, text.length);
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
       const chunk = text.slice(start, end);
-      if (chunk.trim())
-        this.db.run("INSERT INTO outbox(body,state) VALUES (?, 'pending')", [chunk]);
+      if (chunk.trim()) {
+        const { lastInsertRowid } = this.db.run(
+          "INSERT INTO outbox(body,state) VALUES (?, 'pending')",
+          [chunk],
+        );
+        if (reminder)
+          this.db.run("INSERT INTO reminder_delivery(message,schedule,due) VALUES (?,?,?)", [
+            lastInsertRowid,
+            reminder.id,
+            reminder.due,
+          ]);
+      }
       start = end;
     }
   }
 
-  nextOutput() {
+  nextOutput(now = Date.now()) {
     return this.db
-      .query<Output, []>(
+      .query<Output, [number]>(
         `UPDATE outbox SET state='sending' WHERE id=(
-        SELECT id FROM outbox WHERE state='pending' ORDER BY id LIMIT 1
+        SELECT id FROM outbox LEFT JOIN reminder_delivery ON message=id
+        WHERE state='pending' AND coalesce(retryAt,0)<=? ORDER BY id LIMIT 1
       ) RETURNING id,body`,
       )
+      .get(now);
+  }
+
+  retryDelay(now = Date.now()) {
+    const row = this.db
+      .query<{ retryAt: number }, []>(
+        "SELECT retryAt FROM reminder_delivery JOIN outbox ON message=id WHERE state='pending' ORDER BY retryAt LIMIT 1",
+      )
       .get();
+    return row ? Math.max(1, Math.min(60000, row.retryAt - now)) : undefined;
+  }
+
+  // A late duplicate reminder is preferable to a missed one. Never repeat
+  // the underlying task or apply this policy to ordinary chat replies.
+  retryReminder(id: number, now = Date.now()) {
+    return this.db.transaction(() => {
+      const retry = this.db.run(
+        `UPDATE reminder_delivery SET retries=retries+1,
+        retryAt=?+CASE retries WHEN 0 THEN 5000 ELSE 30000 END
+        WHERE message=? AND retries<2 AND EXISTS(SELECT 1 FROM outbox WHERE id=? AND state='sending')`,
+        [now, id, id],
+      );
+      if (!retry.changes) return false;
+      this.delivery(id, "pending");
+      return true;
+    })();
   }
 
   delivery(id: number, state: "sent" | "pending" | "unknown" | "failed") {
-    if (state === "sent") this.db.run("DELETE FROM outbox WHERE id=?", [id]);
-    else this.db.run("UPDATE outbox SET state=? WHERE id=?", [state, id]);
+    if (state === "sent") {
+      this.db.run("DELETE FROM outbox WHERE id=?", [id]);
+      this.db.run(`DELETE FROM reminder_delivery WHERE message IN
+        (SELECT message FROM reminder_delivery LEFT JOIN outbox ON id=message
+        WHERE id IS NULL ORDER BY message DESC LIMIT -1 OFFSET 50)`);
+    } else this.db.run("UPDATE outbox SET state=? WHERE id=?", [state, id]);
   }
 
   close() {

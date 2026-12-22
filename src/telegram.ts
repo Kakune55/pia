@@ -29,6 +29,7 @@ export class TelegramError extends Error {
   constructor(
     readonly code: number,
     readonly retryAfter?: number,
+    readonly reason?: string,
   ) {
     super(
       code
@@ -50,7 +51,15 @@ export class Telegram {
 
   private async call<T>(method: string, body: object, signal?: AbortSignal): Promise<T> {
     // Fetch errors can contain the token-bearing URL. Never propagate them to logs.
-    const timeout = AbortSignal.timeout(method === "getUpdates" ? 40000 : 15000);
+    const timeout = AbortSignal.timeout(
+      method === "getUpdates"
+        ? 40000
+        : method === "sendMessage"
+          ? 30000
+          : method === "sendChatAction"
+            ? 3500
+            : 15000,
+    );
     try {
       const response = await this.request(`https://api.telegram.org/bot${this.token}/${method}`, {
         method: "POST",
@@ -72,7 +81,13 @@ export class Telegram {
       return data.result;
     } catch (error) {
       if (error instanceof TelegramError) throw error;
-      throw new TelegramError(0);
+      const code = error instanceof Error && "code" in error ? String(error.code) : "";
+      const reason = timeout.aborted
+        ? "timeout"
+        : ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN"].includes(code)
+          ? code
+          : "transport";
+      throw new TelegramError(0, undefined, reason);
     }
   }
 

@@ -84,6 +84,43 @@ export class Schedules {
     );
   }
 
+  history() {
+    const rows = this.db
+      .query<
+        { message: number; schedule: number; due: number; retries: number; state: string },
+        []
+      >(`SELECT message,schedule,due,retries,coalesce(state,'sent') AS state
+      FROM reminder_delivery LEFT JOIN outbox ON message=id ORDER BY message DESC LIMIT 10`)
+      .all();
+    const states: Record<string, string> = {
+      sent: "Telegram 已确认接收（不代表已读）",
+      pending: "等待发送",
+      sending: "发送中",
+      failed: "发送失败",
+      unknown: "未确认送达",
+    };
+    const issues = this.db
+      .query<{ id: number; state: string }, []>(
+        "SELECT id,state FROM outbox WHERE state IN ('unknown','failed') ORDER BY id DESC LIMIT 10",
+      )
+      .all();
+    return (
+      [
+        rows
+          .map(
+            (r) =>
+              `提醒 #${r.schedule} · ${localTime(r.due)} · 消息 #${r.message} ${states[r.state]}，安排重试 ${r.retries} 次`,
+          )
+          .join("\n"),
+        issues.length
+          ? `投递异常（含普通回复）：${issues.map((r) => `#${r.id} ${states[r.state]}`).join("，")}。用 /outbox 核对原文摘要。`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n") || "暂无提醒投递记录。"
+    );
+  }
+
   cancel(id: number) {
     return this.db.transaction(() => {
       const removed = this.db.run("DELETE FROM schedules WHERE id=?", [id]);
@@ -105,7 +142,7 @@ export class Schedules {
     this.db.transaction(() => {
       for (const s of due) {
         if (s.kind === "reminder")
-          this.inbox.notify(`⏰ 提醒 #${s.id} · ${localTime(s.due)}\n${s.body}`);
+          this.inbox.notify(`⏰ 提醒 #${s.id} · ${localTime(s.due)}\n${s.body}`, s);
         else if (
           !this.db
             .query("SELECT 1 FROM reports WHERE taskId=? AND state IN ('running','pending')")
@@ -181,10 +218,11 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
     pi.registerTool({
       name: "schedule_list",
       label: "查看定时安排",
-      description: "列出所有尚未到期或重复的提醒和检查。",
+      description:
+        "列出未来安排、最近提醒投递状态和异常消息编号。询问漏提醒、没收到回复时用它核实。",
       parameters: Type.Object({}),
       async execute() {
-        return result(plans.list());
+        return result(`${plans.list()}\n\n${plans.history()}`);
       },
     });
     pi.registerTool({

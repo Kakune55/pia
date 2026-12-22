@@ -7,6 +7,7 @@ import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
 import { Telegram, TelegramError, telegramConfig } from "./telegram";
+import { Terminal, terminalTools } from "./terminal";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
 class Wakeup {
@@ -33,13 +34,13 @@ async function answer(session: AgentSession, input: string | Report[]) {
     if (typeof input === "string") {
       await session.prompt(input, { expandPromptTemplates: false });
     } else {
+      const kind =
+        input[0]?.taskId === 0 ? "terminal" : input.some((r) => r.taskId < 0) ? "check" : "worker";
       await session.sendCustomMessage(
         {
-          customType: input.some((r) => r.taskId < 0) ? "pia:scheduled" : "pia:worker",
+          customType: kind === "check" ? "pia:scheduled" : `pia:${kind}`,
           display: false,
-          content: input
-            .map((report) => `[pia:${report.taskId < 0 ? "check" : "worker"}] ${report.body}`)
-            .join("\n"),
+          content: input.map((report) => `[pia:${kind}] ${report.body}`).join("\n"),
           details: input.map(({ id, taskId }) => ({ id, taskId })),
         },
         { triggerTurn: true, deliverAs: "followUp" },
@@ -62,6 +63,7 @@ export async function runTelegram(
   inbox: Inbox,
   signal: AbortSignal,
   tasks?: TaskManager,
+  terminal?: Terminal,
 ) {
   const shutdown = new AbortController();
   const closed = AbortSignal.any([signal, shutdown.signal]);
@@ -113,7 +115,7 @@ export async function runTelegram(
         const updates = await api.poll(inbox.offset, closed);
         backoff = 1;
         if (closed.aborted || !updates.length) continue;
-        const cancel = inbox.accept(updates, Date.now(), tasks);
+        const cancel = inbox.accept(updates, Date.now(), tasks, terminal);
         if (cancel) cancelTurn();
         input.wake();
         output.wake();
@@ -125,7 +127,9 @@ export async function runTelegram(
         )
           throw error;
         const seconds = error.retryAfter ?? backoff;
-        console.warn(`pia: Telegram poll failed (${error.code}), retry in ${seconds}s`);
+        console.warn(
+          `pia: Telegram poll failed (${error.reason ?? error.code}), retry in ${seconds}s`,
+        );
         await pause(seconds * 1000, undefined, { signal: closed }).catch(() => {});
         backoff = Math.min(30, backoff * 2);
       }
@@ -161,9 +165,11 @@ export async function runTelegram(
           reply === "[silent]"
             ? ""
             : (reply ??
-                (reports.some((r) => r.taskId < 0)
-                  ? "定时检查或后台汇报未正常完成，请核实执行情况。"
-                  : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
+                (reports[0]?.taskId === 0
+                  ? "后台命令汇报失败，请用 /jobs 查看状态。"
+                  : reports.some((r) => r.taskId < 0)
+                    ? "定时检查或后台汇报未正常完成，请核实执行情况。"
+                    : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
         );
       output.wake();
     }
@@ -173,7 +179,7 @@ export async function runTelegram(
     while (!closed.aborted) {
       const next = inbox.nextOutput();
       if (!next) {
-        await output.wait();
+        await output.wait(inbox.retryDelay());
         continue;
       }
       try {
@@ -189,22 +195,27 @@ export async function runTelegram(
           );
           continue;
         }
-        // No delivery receipt: resending blindly could post a duplicate.
+        if ((!error.code || error.code >= 500) && inbox.retryReminder(next.id)) {
+          console.warn(`pia: reminder ${next.id} retry scheduled (${error.reason ?? error.code})`);
+          continue;
+        }
+        // Ordinary replies are only resent on explicit request.
         inbox.delivery(next.id, error.code && error.code < 500 ? "failed" : "unknown");
-        console.error(`pia: outbox ${next.id} delivery failed (${error.code})`);
+        console.error(`pia: outbox ${next.id} delivery failed (${error.reason ?? error.code})`);
         if (error.code === 401 || error.code === 403) throw error;
       }
     }
   }
 
   if (!closed.aborted) tasks?.start(() => input.wake());
+  if (terminal) terminal.onReport = () => input.wake();
   const loops = [receive(), schedule(), respond(), deliver()];
   try {
     await Promise.all(loops);
   } finally {
     shutdown.abort();
     inbox.schedules.onChange = undefined;
-    await Promise.allSettled([...loops, tasks?.close()]);
+    await Promise.allSettled([...loops, tasks?.close(), terminal?.close()]);
   }
 }
 
@@ -223,11 +234,12 @@ export async function serve(home: string, signal: AbortSignal) {
       join(sessions, `telegram-${bot.id}-${owner}`),
     );
     const tasks = new TaskManager(home, inbox);
+    const terminal = new Terminal(inbox, cwd);
     const runtime = await openRuntime({
       home,
       role: "assistant",
       manager,
-      extensions: [assistantTools(tasks), scheduleTools(inbox.schedules)],
+      extensions: [assistantTools(tasks), scheduleTools(inbox.schedules), terminalTools(terminal)],
     });
     try {
       const session = runtime.session;
@@ -240,7 +252,7 @@ export async function serve(home: string, signal: AbortSignal) {
       console.info(
         `pia: Telegram polling started, model ${session.model.provider}/${session.model.id}`,
       );
-      await runTelegram(api, owner, session, inbox, signal, tasks);
+      await runTelegram(api, owner, session, inbox, signal, tasks, terminal);
     } finally {
       await runtime.dispose();
     }

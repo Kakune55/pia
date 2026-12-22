@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { Inbox } from "../src/inbox";
+import { scheduleTools } from "../src/schedules";
+import { runTelegram } from "../src/serve";
+import { localSession, openRuntime } from "../src/session";
+import { Terminal, terminalTools } from "../src/terminal";
+
+let dir: string;
+let inbox: Inbox;
+let terminal: Terminal;
+let event: PromiseWithResolvers<void>;
+const original = process.env.PI_CODING_AGENT_DIR;
+function setup() {
+  inbox = new Inbox(join(dir, "test.sqlite"), 42);
+  terminal = new Terminal(inbox, dir);
+  event = Promise.withResolvers<void>();
+  terminal.onReport = () => event.resolve();
+}
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "pia-terminal-"));
+  process.env.PI_CODING_AGENT_DIR = dir;
+  setup();
+});
+afterEach(async () => {
+  await terminal.close();
+  inbox.close();
+  rmSync(dir, { recursive: true, force: true });
+  if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = original;
+});
+function message(id: number, text: string, owner = 42) {
+  return {
+    update_id: id,
+    message: {
+      message_id: id,
+      from: { id: owner, is_bot: false },
+      chat: { id: owner, type: "private" },
+      text,
+    },
+  };
+}
+
+test("short commands return once, keep a bounded tail and do not repeat side effects", async () => {
+  const args = {
+    command: "printf x >> marker; head -c 90000 /dev/zero | tr '\\0' z; printf err >&2; exit 7",
+  };
+  const result = await terminal.start("a", args);
+  expect(result).toMatchObject({ state: "failed", exitCode: 7, truncated: true });
+  expect(terminal.read(1).output.length).toBe(32768);
+  expect(terminal.read(1).output.endsWith("err")).toBe(true);
+  expect(await terminal.start("a", args)).toEqual(result);
+  expect(readFileSync(join(dir, "marker"), "utf8")).toBe("x");
+  expect(inbox.claimReports()).toEqual([]);
+});
+
+test("busy command offers partial output, owner controls and cancellation exactly once", async () => {
+  const result = await terminal.start("b", { command: "printf started; sleep 30", title: "slow" });
+  expect(result).toMatchObject({ background: true, id: 1 });
+  expect(terminal.read(1).output).toBe("started");
+  inbox.accept(
+    [message(1, "/kill 1", 7), message(2, "/jobs"), message(3, "/stop")],
+    0,
+    undefined,
+    terminal,
+  );
+  expect(inbox.nextOutput()?.body).toContain("slow");
+  expect(terminal.read(1).state).toBe("running");
+  inbox.accept([message(4, "/kill 1")], 0, undefined, terminal);
+  await event.promise;
+  expect(terminal.read(1).state).toBe("cancelled");
+  expect(inbox.claimReports().map((r) => JSON.parse(r.body).state)).toEqual(["cancelled"]);
+  inbox.finishReports("");
+  expect(inbox.claimReports()).toEqual([]);
+});
+
+test("timeouts and service shutdown persist distinct outcomes; stale jobs never relaunch", async () => {
+  await terminal.start("a", { command: "sleep 30", timeout: 1 });
+  await event.promise;
+  expect(terminal.read(1).state).toBe("timeout");
+  await terminal.start("b", { command: "sleep 30" });
+  await terminal.close();
+  inbox.db.run("INSERT INTO jobs(request,title,state) VALUES ('c','lost','running')");
+  inbox.close();
+  setup();
+  expect(inbox.claimReports().map((r) => JSON.parse(r.body).state)).toEqual([
+    "timeout",
+    "interrupted",
+    "interrupted",
+  ]);
+  expect(terminal.stop(3)).toContain("已结束");
+  expect(await terminal.start("c", { command: "exit 2" })).toMatchObject({ state: "interrupted" });
+});
+
+test("Telegram Bash returns before exit, answers another message, then reports completion", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    role: "assistant",
+    home: dir,
+    manager: localSession(dir),
+    model: main.getModel(),
+    extensions: [
+      (pi) => pi.registerProvider(main.provider),
+      scheduleTools(inbox.schedules),
+      terminalTools(terminal),
+    ],
+  });
+  const controller = new AbortController();
+  let report = "";
+  const sent: string[] = [];
+  try {
+    await runtime.session.bindExtensions({});
+    main.setResponses([
+      reply(
+        fauxToolCall("bash", {
+          command: "until test -f release; do sleep .05; done; printf finished",
+          title: "wait",
+          timeout: 3,
+        }),
+        { stopReason: "toolUse" },
+      ),
+      () => {
+        inbox.accept([message(2, "are you there?")], 0);
+        return reply("started");
+      },
+      reply("still here"),
+      (ctx) => {
+        report = JSON.stringify(ctx.messages.at(-1));
+        return reply("done");
+      },
+    ]);
+    inbox.accept([message(1, "run")], 0);
+    await runTelegram(
+      {
+        poll: async (_, signal) =>
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          ),
+        async send(_, text) {
+          sent.push(text);
+          if (sent.length === 2) writeFileSync(join(dir, "release"), "");
+          if (sent.length === 3) controller.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(4300)]),
+      undefined,
+      terminal,
+    );
+    expect(sent).toEqual(["started", "still here", "done"]);
+    expect(report).toContain("[pia:terminal]");
+    expect(report).toContain("finished");
+    expect(terminal.read(1).state).toBe("completed");
+  } finally {
+    await runtime.dispose();
+  }
+});

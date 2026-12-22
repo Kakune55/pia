@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -172,6 +173,61 @@ test("restores unsent replies, splits emoji safely and avoids re-sending uncerta
   inbox = new Inbox(file, owner);
   expect(inbox.nextOutput()?.body).toContain("未能确认");
   expect(inbox.nextOutput()).toBeNull();
+});
+
+test("network loss retries only reminders across restarts without delaying other messages", () => {
+  inbox.schedules.create({ kind: "reminder", body: "tea", afterSeconds: 1 }, "tea", 0);
+  inbox.schedules.fire(1000);
+  const reminder = inbox.nextOutput(1000);
+  if (!reminder) throw Error("missing reminder");
+  expect(inbox.retryReminder(reminder.id, 1000)).toBe(true);
+  expect(inbox.retryDelay(1000)).toBe(5000);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  inbox.notify("hello");
+  const ordinary = inbox.nextOutput(2000);
+  if (!ordinary) throw Error("missing reply");
+  expect(ordinary.body).toBe("hello");
+  expect(inbox.retryReminder(ordinary.id, 2000)).toBe(false);
+  inbox.delivery(ordinary.id, "unknown");
+  expect(inbox.nextOutput(5999)).toBeNull();
+  expect(inbox.nextOutput(6000)).toEqual(reminder);
+  expect(inbox.retryReminder(reminder.id, 6000)).toBe(true);
+  expect(inbox.nextOutput(35999)).toBeNull();
+  expect(inbox.nextOutput(36000)).toEqual(reminder);
+  expect(inbox.retryReminder(reminder.id, 36000)).toBe(false);
+  inbox.delivery(reminder.id, "unknown");
+  expect(inbox.schedules.history()).toContain("消息 #1 未确认送达");
+  expect(inbox.retryDelay()).toBeUndefined();
+  inbox.accept([message(1, "/resend 1")]);
+  expect(inbox.nextOutput()).toEqual(reminder);
+  inbox.delivery(reminder.id, "sent");
+  expect(inbox.schedules.history()).toContain("Telegram 已确认接收");
+  expect(inbox.schedules.history()).toContain("#2 未确认送达");
+  expect(inbox.schedules.fire(50000)).toBe(false);
+});
+
+test("old failed messages can be inspected and resent only by the owner without reusing IDs", () => {
+  inbox.close();
+  const db = new Database(file);
+  db.exec(`DROP TABLE outbox;
+    CREATE TABLE outbox(id INTEGER PRIMARY KEY,body TEXT,state TEXT);
+    INSERT INTO outbox VALUES(7,'old reply','unknown')`);
+  db.close();
+  inbox = new Inbox(file, owner);
+  inbox.accept([
+    message(1, "/resend 7", { from: { id: 8, is_bot: false } }),
+    message(2, "/outbox"),
+  ]);
+  const preview = inbox.nextOutput();
+  expect(preview?.body).toContain("#7 未确认 · old reply");
+  inbox.delivery(preview?.id ?? 0, "sent");
+  inbox.accept([message(3, "/resend 7")]);
+  expect(inbox.nextOutput()).toEqual({ id: 7, body: "old reply" });
+  inbox.delivery(7, "sent");
+  inbox.notify("new");
+  expect(inbox.nextOutput()?.id).toBeGreaterThan(8);
+  expect(inbox.nextBatch()).toBeUndefined();
 });
 
 test("Bot API uses long polling and keeps token-bearing URLs out of failures", async () => {
