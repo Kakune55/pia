@@ -42,7 +42,18 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("exports reject paths and links; a retry uses the original bytes after restart", async () => {
+test("delivery accepts regular paths and rejects links and pia credentials", async () => {
+  const cwd = join(dir, "workspace");
+  mkdirSync(cwd);
+  writeFileSync(join(dir, "report"), "report data");
+  writeFileSync(join(dir, "auth.json"), "private");
+  symlinkSync(dir, join(cwd, "alias"));
+  expect((await snapshotExport(cwd, "../report")).toString()).toBe("report data");
+  for (const path of ["../auth.json", "alias/auth.json", join(dir, "auth.json")])
+    await expect(snapshotExport(cwd, path)).rejects.toThrow("凭据");
+});
+
+test("exports reject links; a retry uses the original bytes after restart", async () => {
   const out = join(dir, "exports");
   mkdirSync(out);
   const secret = join(dir, "private");
@@ -182,7 +193,23 @@ test("schedule controls are owner only, checks coalesce and cancellation preserv
   expect(inbox.claimReports().map((r) => r.body)).toEqual(["worker"]);
 });
 
-test("worker reports stay separate from restricted checks and interrupted checks are not replayed", () => {
+test("old read-only checks and new scoped checks never share a turn after restart", () => {
+  inbox.db.run(
+    `INSERT INTO schedules(request,kind,body,due,period) VALUES ('old','check','legacy',1000,0)`,
+  );
+  inbox.schedules.create({ kind: "check", body: "new check", afterSeconds: 1 }, "new", 0);
+  inbox.schedules.fire(1000);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  for (const scoped of [false, true]) {
+    const batch = inbox.claimReports();
+    expect(batch).toHaveLength(1);
+    expect(JSON.parse(batch[0]?.body ?? "{}").scoped).toBe(scoped);
+    inbox.finishReports("");
+  }
+});
+
+test("worker reports stay separate from checks and interrupted checks are not replayed", () => {
   inbox.schedules.create({ kind: "check", body: "disk", afterSeconds: 2 }, "check", 0);
   inbox.schedules.fire(2000);
   inbox.report(1, "done");

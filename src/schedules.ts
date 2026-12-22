@@ -13,7 +13,7 @@ interface Plan extends Timing {
 }
 interface Schedule {
   id: number;
-  kind: Plan["kind"];
+  kind: Plan["kind"] | "scoped";
   body: string;
   due: number;
   period: number;
@@ -42,7 +42,9 @@ function describe(s: Schedule) {
         : "新建后台任务"
       : s.kind === "reminder"
         ? "提醒"
-        : "检查";
+        : s.kind === "check"
+          ? "旧版只读检查"
+          : "检查";
   return `#${s.id} ${label}${s.approval ? "（未启用，待本人确认）" : ""} · ${localTime(s.due)}${repeat}\n${s.body}`;
 }
 
@@ -96,48 +98,39 @@ export class Schedules {
     const task = target === undefined ? undefined : this.tasks?.get(target);
     if (task && (!["completed", "waiting"].includes(task.state) || !task.file))
       throw Error("只能定时续做已完成或等待回答的任务。中断或失败需先核查。");
-    const approval = kind === "worker" ? crypto.randomUUID().slice(0, 8) : null;
-    const expires = approval ? Math.min(due, now + 24 * 3600000) : null;
-    const description = this.db.transaction(() => {
-      const { lastInsertRowid } = this.db.run(
-        `INSERT INTO schedules(request,kind,body,due,period,cron,timezone,target,generation,approval,expires)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    // Preserve the original restrictions of pre-upgrade checks and pending approvals.
+    const saved = this.db
+      .query<
+        Schedule,
         [
-          key,
-          kind,
-          body,
-          due,
-          period,
-          cron,
-          timezone,
-          target ?? null,
-          task?.generation ?? null,
-          approval,
-          expires,
-        ],
-      );
-      const id = Number(lastInsertRowid);
-      const description = describe({
-        id,
-        kind,
+          string,
+          string,
+          string,
+          number,
+          number,
+          string | null,
+          string | null,
+          number | null,
+          number | null,
+        ]
+      >(
+        `INSERT INTO schedules(request,kind,body,due,period,cron,timezone,target,generation)
+       VALUES (?,?,?,?,?,?,?,?,?) RETURNING *`,
+      )
+      .get(
+        key,
+        kind === "check" ? "scoped" : kind,
         body,
         due,
         period,
         cron,
         timezone,
-        target: target ?? null,
-        generation: task?.generation ?? null,
-        approval,
-        expires,
-      });
-      if (approval && expires !== null)
-        this.inbox.notify(
-          `定时 Worker 授权请求 · 可使用当前账户的文件和 Shell 权限\n${description}${task ? `\n原任务：${task.title}，工作目录：${task.cwd}` : ""}\n\n${period || cron ? "确认后将周期执行，直到取消。" : "仅执行一次。"}\n确认截止：${localTime(expires)}\n确认启用：/approve ${id} ${approval}\n拒绝：/unschedule ${id}`,
-        );
-      return description;
-    })();
+        target ?? null,
+        task?.generation ?? null,
+      );
+    if (!saved) throw Error("定时安排保存失败。");
     this.onChange?.();
-    return description;
+    return describe(saved);
   }
 
   list() {
@@ -317,7 +310,12 @@ export class Schedules {
         )
           this.inbox.report(
             -s.id,
-            JSON.stringify({ id: s.id, scheduled: localTime(s.due), check: s.body }),
+            JSON.stringify({
+              id: s.id,
+              scheduled: localTime(s.due),
+              check: s.body,
+              scoped: s.kind === "scoped",
+            }),
           );
         if (s.cron && s.timezone) {
           try {
@@ -341,7 +339,8 @@ export class Schedules {
 const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 export function scheduleTools(plans: Schedules): ExtensionFactory {
   return (pi) => {
-    let checking = false;
+    let legacyCheck = false;
+    let background = false;
     const allowed = new Set([
       "read",
       "task_get",
@@ -353,14 +352,17 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
       "system_status",
     ]);
     pi.on("before_agent_start", async (event) => {
-      checking = event.messageType === "custom" && event.message.customType === "pia:scheduled";
-      if (checking)
+      background = event.messageType === "custom";
+      legacyCheck = event.messageType === "custom" && event.message.customType === "pia:scheduled";
+      if (legacyCheck)
         event.systemPromptOptions.appendSystemPrompt +=
           "\n本轮为定时检查，仅允许 read、task_get、task_list、task_search、task_history、schedule_list、schedule_runs、system_status。禁止访问凭据或与检查无关的私人资料。";
     });
     pi.on("tool_call", (event) => {
-      if (checking && !allowed.has(event.toolName))
+      if (legacyCheck && !allowed.has(event.toolName))
         return { block: true, reason: "定时检查只允许使用只读工具。" };
+      if (background && event.toolName === "schedule_create")
+        return { block: true, reason: "只能在用户对话轮次创建新安排。" };
     });
     pi.registerTool({
       name: "system_status",
@@ -387,7 +389,7 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
       name: "schedule_create",
       label: "创建定时安排",
       description:
-        "reminder 到点发正文；check 做只读检查；worker 提交定时后台任务，必须由用户在私聊确认才启用。at、afterSeconds、cron 三选一；固定间隔用 everyMinutes。",
+        "用户明确要求时创建，立即启用。reminder 到点发正文；check 按用户指定范围检查并按条件汇报；worker 定时执行后台任务。at、afterSeconds、cron 三选一；固定间隔用 everyMinutes。",
       parameters: Type.Object({
         kind: Type.Union([Type.Literal("reminder"), Type.Literal("check"), Type.Literal("worker")]),
         body: Type.String({ minLength: 1, maxLength: 1000 }),

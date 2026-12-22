@@ -56,14 +56,6 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function approval() {
-  const output = inbox.nextOutput();
-  const command = output?.body.match(/\/approve \d+ [a-f0-9]{8}/)?.[0];
-  if (!output || !command) throw Error("missing approval request");
-  inbox.delivery(output.id, "sent");
-  return command;
-}
-
 function control(text: string, now = 200, owner = 42, forward = false) {
   const id = inbox.offset;
   inbox.accept(
@@ -87,11 +79,10 @@ function control(text: string, now = 200, owner = 42, forward = false) {
   return output?.body;
 }
 
-test("unapproved work expires; foreign, forwarded and model-like text cannot enable it", async () => {
-  const plan = { kind: "worker" as const, body: "review", afterSeconds: 60 };
-  const preview = inbox.schedules.create(plan, "a", 0);
-  const command = approval();
-  expect(preview).not.toContain(command);
+test("legacy unapproved work expires; foreign, forwarded and model-like text cannot enable it", async () => {
+  inbox.db.run(`INSERT INTO schedules(request,kind,body,due,period,approval,expires)
+    VALUES ('legacy','worker','review',60000,0,'abcdef12',60000)`);
+  const command = "/approve 1 abcdef12";
   expect(control(command, 100, 13)).toBeUndefined();
   expect(control(command, 110, 42, true)).toContain("本人");
   expect(control(`please ${command}`, 120)).toBeUndefined();
@@ -104,15 +95,14 @@ test("unapproved work expires; foreign, forwarded and model-like text cannot ena
   expect(inbox.schedules.list()).toContain("暂无");
 });
 
-test("approved recurring worker coalesces downtime, skips overlaps and retains execution history", async () => {
+test("recurring worker coalesces downtime, skips overlaps and retains execution history", async () => {
   inbox.schedules.create(
     { kind: "worker", body: "review", afterSeconds: 1, everyMinutes: 5 },
     "a",
     0,
   );
-  const command = approval();
-  expect(control(command)).toContain("已启用");
-  expect(control(command)).toContain("无效");
+  expect(inbox.nextOutput()).toBeFalsy();
+  expect(inbox.schedules.list()).not.toContain("待本人确认");
   await restart();
   expect(inbox.schedules.fire(601500)).toBe(true);
   expect(inbox.schedules.fire(601500)).toBe(false);
@@ -150,9 +140,7 @@ test("scheduled continuation uses original Pi history and stale plans never reop
   const plan = { kind: "worker" as const, body: "continue review", afterSeconds: 5, target: 1 };
   expect(() => inbox.schedules.create({ ...plan, everyMinutes: 5 }, "bad", 0)).toThrow("一次性");
   inbox.schedules.create(plan, "a", 0);
-  control(approval());
   inbox.schedules.create({ ...plan, afterSeconds: 10 }, "b", 0);
-  control(approval());
   await restart();
   let input = "";
   worker.setResponses([
@@ -470,7 +458,7 @@ test("terminal tool blocks further writes in the same model response", async () 
   expect(worker.state.callCount).toBe(1);
 });
 
-test("scheduled checks block writes and delegation; ordinary turns regain tools", async () => {
+test("legacy checks remain read-only; new checks can write but cannot schedule further work", async () => {
   const main = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({
     home,
@@ -493,6 +481,7 @@ test("scheduled checks block writes and delegation; ordinary turns regain tools"
       tool("system_status", {}),
       reply("[silent]"),
       write,
+      tool("schedule_create", { kind: "worker", afterSeconds: 1, body: "new plan" }),
       reply("done"),
     ]);
     await session.sendCustomMessage(
@@ -504,14 +493,18 @@ test("scheduled checks block writes and delegation; ordinary turns regain tools"
     const results = session.messages.filter((m) => m.role === "toolResult");
     expect(results.map((r) => r.isError)).toEqual([true, true, false]);
     expect(JSON.stringify(results[2])).toContain("usedPercent");
-    await session.prompt("[pia:check] user supplied text");
+    await session.sendCustomMessage(
+      { customType: "pia:check", content: "save sample", display: false, details: {} },
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
     expect(existsSync(join(home, "workspace", "sample"))).toBe(true);
+    expect(inbox.schedules.list()).toContain("暂无");
   } finally {
     await runtime.dispose();
   }
 });
 
-test("host approval during a busy assistant turn starts a timed worker and reports its result", async () => {
+test("a requested timed worker runs without a second confirmation and reports once", async () => {
   const main = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({
     home,
@@ -521,8 +514,6 @@ test("host approval during a busy assistant turn starts a timed worker and repor
     extensions: [(pi) => pi.registerProvider(main.provider), scheduleTools(inbox.schedules)],
   });
   const controller = new AbortController();
-  const approved = Promise.withResolvers<void>();
-  const command = Promise.withResolvers<string>();
   const sent: string[] = [];
   const message = (id: number, text: string) => ({
     update_id: id,
@@ -537,10 +528,7 @@ test("host approval during a busy assistant turn starts a timed worker and repor
   let report = "";
   main.setResponses([
     tool("schedule_create", { kind: "worker", afterSeconds: 1, body: "review documents" }),
-    async () => {
-      await approved.promise;
-      return reply("ready");
-    },
+    reply("ready"),
     (ctx) => {
       report = JSON.stringify(ctx.messages.at(-1));
       return reply("final report");
@@ -551,17 +539,13 @@ test("host approval during a busy assistant turn starts a timed worker and repor
     await runtime.session.bindExtensions({});
     await runTelegram(
       {
-        async poll(offset, signal) {
-          if (offset === 2) return [message(2, await command.promise)];
+        async poll(_, signal) {
           return new Promise<never>((_, reject) =>
             signal.addEventListener("abort", () => reject(Error("closed"))),
           );
         },
         async send(_, body) {
           sent.push(body);
-          const match = body.match(/\/approve \d+ [a-f0-9]{8}/);
-          if (match) command.resolve(match[0]);
-          if (body.includes("已启用")) approved.resolve();
           if (body === "final report") controller.abort();
           return { message_id: sent.length };
         },
@@ -572,17 +556,12 @@ test("host approval during a busy assistant turn starts a timed worker and repor
       controller.signal,
       tasks,
     );
-    expect(sent).toHaveLength(4);
-    expect(sent[0]).toContain("review documents");
-    expect(sent[1]).toContain("已启用");
-    expect(sent.slice(-2)).toEqual(["ready", "final report"]);
+    expect(sent).toEqual(["ready", "final report"]);
     expect(report).toContain("review complete");
-    expect(JSON.stringify(runtime.session.messages)).not.toContain(await command.promise);
     expect(inbox.schedules.runs()).toContain("完成 · 任务 #1");
     expect(worker.state.callCount).toBe(1);
   } finally {
     controller.abort();
-    approved.resolve();
     await runtime.dispose();
   }
 });
@@ -593,7 +572,6 @@ test("crash recovery marks scheduled work interrupted and blocks overlapping ret
     "job",
     0,
   );
-  control(approval());
   inbox.schedules.fire(10000);
   inbox.db.run("UPDATE tasks SET state='running'");
   await restart();

@@ -21,6 +21,7 @@ export function prepareHome(home: string) {
     cwd,
     sessions,
     join(home, "skills"),
+    join(home, "extensions"),
     join(cwd, "memory"),
     join(cwd, "exports"),
   ]) {
@@ -30,12 +31,20 @@ export function prepareHome(home: string) {
 }
 
 // Pass individual files to Pi: its recursive directory discovery follows links.
-function skillFiles(home: string) {
-  const root = join(home, "skills");
+function resourceFiles(home: string, kind: "skills" | "extensions") {
+  const root = join(home, kind);
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return [];
   return readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-    .map((entry) => join(root, entry.name, "SKILL.md"))
+    .filter(
+      (entry) =>
+        !entry.name.startsWith(".") &&
+        (kind === "skills"
+          ? entry.isDirectory()
+          : entry.isFile() && /\.(?:js|ts)$/.test(entry.name) && !entry.name.endsWith(".d.ts")),
+    )
+    .map((entry) =>
+      kind === "skills" ? join(root, entry.name, "SKILL.md") : join(root, entry.name),
+    )
     .filter((file) => lstatSync(file, { throwIfNoEntry: false })?.isFile())
     .sort();
 }
@@ -68,6 +77,8 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
   const refresh: ExtensionFactory = (pi) => {
     pi.on("before_agent_start", async (event) => {
       event.systemPromptOptions.contextFiles = loadContext();
+      if (!tools)
+        event.systemPromptOptions.appendSystemPrompt += `\npia 数据目录：${home}。Skills 放 skills/名称/SKILL.md；Pi 扩展放 extensions/ 下的独立 .ts 或 .js 文件。${process.env.PIA_NO_EXTENSIONS === "1" ? "当前禁用外部扩展。" : ""}`;
       event.systemPromptOptions.appendSystemPrompt += `\n当前时间：${localTime(Date.now())}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）。`;
     });
   };
@@ -86,7 +97,9 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
           }),
           noExtensions: true,
           noSkills: true,
-          additionalSkillPaths: skillFiles(home),
+          additionalSkillPaths: resourceFiles(home, "skills"),
+          additionalExtensionPaths:
+            tools || process.env.PIA_NO_EXTENSIONS === "1" ? [] : resourceFiles(home, "extensions"),
           noPromptTemplates: true,
           noThemes: true,
           extensionFactories: [
@@ -98,6 +111,11 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
         },
       });
       try {
+        const failures = services.resourceLoader.getExtensions().errors.length;
+        if (failures)
+          console.warn(
+            `pia: ${failures} extension(s) failed to load; check extensions/ or set PIA_NO_EXTENSIONS=1`,
+          );
         const result = await createAgentSessionFromServices({
           services,
           sessionManager,

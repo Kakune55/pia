@@ -1,27 +1,24 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rm, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { credentialPath } from "./guard";
 import type { Inbox } from "./inbox";
 import { type Attachment, type Telegram, TelegramError } from "./telegram";
 
 const batchLimit = 20 * 1024 * 1024;
 const visionLimit = 8 * 1024 * 1024;
 
-export async function snapshotExport(cwd: string, name: string) {
-  if (
-    !name.trim() ||
-    name.startsWith(".") ||
-    /[/\\\p{Cc}\p{Cf}]/u.test(name) ||
-    Buffer.byteLength(name) > 200
-  )
-    throw Error("只允许 exports 目录下的普通文件名。");
-  const dir = join(cwd, "exports");
-  if (!(await lstat(dir)).isDirectory()) throw Error("exports 必须是普通目录。");
+export async function snapshotExport(cwd: string, path: string) {
+  const name = basename(path);
+  if (!name.trim() || /[\\\p{Cc}\p{Cf}]/u.test(path) || Buffer.byteLength(name) > 200)
+    throw Error("文件名无效。");
+  const filePath = resolve(cwd, path.includes("/") ? path : `exports/${path}`);
+  if (credentialPath(dirname(cwd), filePath)) throw Error("不能发送 pia 凭据配置。");
   const file = await open(
-    join(dir, name),
+    filePath,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
@@ -50,12 +47,12 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
       name: "send_file",
       label: "发送文件",
       description:
-        "仅在用户要求交付文件时使用。先在工作目录 exports/ 中准备好文件，再传入文件名（无目录）。最多 20 MiB。只发给已绑定的 Telegram 用户，不得发送凭据或无关私人信息。",
-      parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 200 }) }),
+        "仅按用户要求发送普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 20 MiB。只发给绑定用户，禁止发送凭据或无关私人信息。",
+      parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 4096 }) }),
       async execute(_, args, signal) {
         const data = await snapshotExport(cwd, args.name);
         signal?.throwIfAborted();
-        const id = inbox.document(args.name, data);
+        const id = inbox.document(basename(args.name), data);
         return {
           content: [
             { type: "text", text: `文件已加入发件箱 #${id}，等待 Telegram 回执。无需再次发送。` },

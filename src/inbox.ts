@@ -269,7 +269,7 @@ export class Inbox {
       .query<Report, []>(`UPDATE reports SET state='running'
       WHERE id IN (SELECT id FROM reports WHERE state='pending'
         AND sign(taskId)=(SELECT sign(taskId) FROM reports WHERE state='pending' ORDER BY id LIMIT 1)
-        ORDER BY id LIMIT 8)
+        ORDER BY id LIMIT CASE WHEN (SELECT taskId FROM reports WHERE state='pending' ORDER BY id LIMIT 1)<0 THEN 1 ELSE 8 END)
       RETURNING id,taskId,body`)
       .all()
       .sort((a, b) => a.id - b.id);

@@ -40,7 +40,10 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
         input[0]?.taskId === 0 ? "terminal" : input.some((r) => r.taskId < 0) ? "check" : "worker";
       await session.sendCustomMessage(
         {
-          customType: kind === "check" ? "pia:scheduled" : `pia:${kind}`,
+          customType:
+            kind === "check" && !JSON.parse(input[0]?.body ?? "{}").scoped
+              ? "pia:scheduled"
+              : `pia:${kind}`,
           display: false,
           content: input.map((report) => `[pia:${kind}] ${report.body}`).join("\n"),
           details: input.map(({ id, taskId }) => ({ id, taskId })),

@@ -18,6 +18,14 @@ function canonical(path: string) {
   }
 }
 
+export function credentialPath(home: string, path: string) {
+  const real = canonical(path);
+  return sensitive.some((name) => {
+    const file = join(home, name);
+    return path === file || real === canonical(file);
+  });
+}
+
 // Catch common destructive commands before dispatch. This deliberately only
 // inspects literal arguments; an unrestricted shell is not a security boundary.
 export function shellRisk(command: string, cwd: string, home: string) {
@@ -61,12 +69,6 @@ export function shellRisk(command: string, cwd: string, home: string) {
         return "直接访问 pia 凭据配置";
     }
     if (
-      /^(?:shutdown|reboot|poweroff|halt)$/.test(name) ||
-      (name === "systemctl" &&
-        words.some((w) => /^(?:poweroff|halt|reboot|kexec|soft-reboot)$/.test(w)))
-    )
-      return "关闭或重启系统";
-    if (
       /^(?:mkfs(?:\.\w+)?|wipefs|blkdiscard|mkswap)$/.test(name) ||
       (name === "dd" && words.some((w) => w.startsWith("of=/dev/") && w !== "of=/dev/null"))
     )
@@ -83,13 +85,6 @@ export function shellRisk(command: string, cwd: string, home: string) {
 }
 
 export function guard(home: string): ExtensionFactory {
-  const protectedFiles = new Set(
-    sensitive.flatMap((name) => {
-      const file = join(home, name);
-      return [file, canonical(file)];
-    }),
-  );
-  const skills = join(home, "skills");
   return (pi) => {
     pi.on("tool_call", (event, ctx) => {
       const { command, path }: Record<string, unknown> = event.input;
@@ -104,10 +99,7 @@ export function guard(home: string): ExtensionFactory {
         } catch {
           return { block: true, reason: "无法确认文件路径。" };
         }
-        const paths = [file, canonical(file)];
-        if (paths.some((p) => protectedFiles.has(p))) risk = "直接访问 pia 凭据配置";
-        if (event.toolName !== "read" && paths.some((p) => p.startsWith(`${skills}/`)))
-          risk = "修改用户管理的 Skills";
+        if (credentialPath(home, file)) risk = "直接访问 pia 凭据配置";
       }
       if (risk)
         return {

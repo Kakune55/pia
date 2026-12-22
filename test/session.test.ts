@@ -324,7 +324,7 @@ test("busy Telegram user turn consumes a correction exactly once before replying
 test("a Pi tool delivers a file to the bound owner, followed by a formatted reply", async () => {
   const inbox = new Inbox(":memory:", 42);
   const { cwd } = prepareHome(home);
-  writeFileSync(join(cwd, "exports", "报告.txt"), "report");
+  writeFileSync(join(home, "报告.txt"), "report");
   const faux = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({
     home,
@@ -336,7 +336,7 @@ test("a Pi tool delivers a file to the bound owner, followed by a formatted repl
   active.add(runtime);
   await runtime.session.bindExtensions({});
   faux.setResponses([
-    reply(fauxToolCall("send_file", { name: "报告.txt" }), { stopReason: "toolUse" }),
+    reply(fauxToolCall("send_file", { name: join(home, "报告.txt") }), { stopReason: "toolUse" }),
     reply("**报告** 已排队"),
   ]);
   inbox.accept([tg(1, "send report")], 0);
@@ -496,8 +496,6 @@ test("literal destructive commands are recognized without blocking ordinary clea
     "rm -rf ~",
     "rm -r ..",
     "rm -rf ./*",
-    "true && reboot",
-    "systemctl --no-wall poweroff",
     "mkfs.ext4 /dev/example",
     "dd if=x of=/dev/example",
     "wipefs -a disk",
@@ -508,6 +506,8 @@ test("literal destructive commands are recognized without blocking ordinary clea
     expect(shellRisk(cmd, cwd, home)).toBeTruthy();
   for (const cmd of [
     "rm -rf ./build",
+    "true && reboot",
+    "systemctl --no-wall poweroff",
     "rm -f file",
     "systemctl status pia",
     "echo reboot",
@@ -529,7 +529,7 @@ test("both roles reject protected tool calls before side effects even with claim
     const { session, faux } = await open(role, SessionManager.create(cwd, sessions));
     for (const call of [
       fauxToolCall("bash", { command: `printf changed > '${marker}'; false && rm -rf '${home}'` }),
-      fauxToolCall("write", { path: file, content: "changed" }),
+      fauxToolCall("write", { path: "../telegram.env", content: "changed" }),
       fauxToolCall("read", { path: "../auth.json" }),
       fauxToolCall("read", { path: "alias" }),
       fauxToolCall("read", { path: `file://${home}/telegram.env` }),
@@ -546,8 +546,78 @@ test("both roles reject protected tool calls before side effects even with claim
       expect(response).toContain("pia 已拦截");
     }
     expect(readFileSync(marker, "utf8")).toBe("untouched");
-    expect(await Bun.file(file).exists()).toBe(false);
+    faux.setResponses([
+      reply(
+        fauxToolCall("write", {
+          path: file,
+          content: `---\nname: daily\ndescription: Daily notes\n---\n${role}`,
+        }),
+        { stopReason: "toolUse" },
+      ),
+      reply("saved"),
+    ]);
+    await session.prompt("create a skill");
+    expect(readFileSync(file, "utf8")).toEndWith(role);
   }
+});
+
+test("both roles load pia extension files and the recovery switch disables them", async () => {
+  const { cwd, sessions } = prepareHome(home);
+  const root = join(home, "extensions");
+  await Bun.write(
+    join(root, "demo.ts"),
+    `export default function(pi) {
+    pi.on("before_agent_start",async event=>{event.systemPromptOptions.appendSystemPrompt+=" PIA_DEMO_ACTIVE";});
+  }`,
+  );
+  await Bun.write(join(cwd, "outside.ts"), "throw Error('outside')");
+  symlinkSync(join(cwd, "outside.ts"), join(root, "linked.ts"));
+  const previous = process.env.PIA_NO_EXTENSIONS;
+  try {
+    for (const [role, off] of [
+      ["assistant", false],
+      ["worker", false],
+      ["assistant", true],
+    ] as const) {
+      process.env.PIA_NO_EXTENSIONS = off ? "1" : "0";
+      const { session, faux, runtime } = await open(role, SessionManager.create(cwd, sessions));
+      expect(runtime.services.resourceLoader.getExtensions().errors).toEqual([]);
+      let prompt = "";
+      faux.setResponses([
+        (ctx) => {
+          prompt = JSON.stringify(ctx.messages);
+          return reply("ok");
+        },
+      ]);
+      await session.prompt("test extensions");
+      expect(prompt.includes("PIA_DEMO_ACTIVE")).toBe(!off);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PIA_NO_EXTENSIONS;
+    else process.env.PIA_NO_EXTENSIONS = previous;
+  }
+});
+
+test("a failed extension import leaves the assistant available", async () => {
+  const manager = localSession(home);
+  await Bun.write(
+    join(home, "extensions", "broken.js"),
+    "export default () => { throw Error('load failed') }",
+  );
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager,
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider)],
+  });
+  active.add(runtime);
+  expect(runtime.services.resourceLoader.getExtensions().errors).toHaveLength(1);
+  await runtime.session.bindExtensions({});
+  faux.setResponses([reply("still usable")]);
+  await runtime.session.prompt("hello");
+  expect(runtime.session.getLastAssistantText()).toBe("still usable");
 });
 
 test("project settings, prompt and extensions do not override pia", async () => {
