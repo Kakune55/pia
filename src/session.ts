@@ -14,7 +14,7 @@ import { localTime } from "./schedules";
 export function prepareHome(home: string) {
   const cwd = join(home, "workspace");
   const sessions = join(home, "sessions");
-  for (const dir of [home, cwd, sessions, join(cwd, "memory")]) {
+  for (const dir of [home, cwd, sessions, join(cwd, "memory"), join(cwd, "exports")]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   return { cwd, sessions };

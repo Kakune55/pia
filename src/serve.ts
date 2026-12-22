@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
-import { prepareAttachments } from "./attachments";
+import { deliveryTools, prepareAttachments } from "./attachments";
 import { Inbox, type Report } from "./inbox";
 import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
@@ -86,7 +86,8 @@ export async function telegramRead<T>(
 }
 
 export async function runTelegram(
-  api: Pick<Telegram, "poll" | "send"> & Partial<Pick<Telegram, "typing" | "download">>,
+  api: Pick<Telegram, "poll" | "send"> &
+    Partial<Pick<Telegram, "typing" | "download" | "sendDocument">>,
   owner: number,
   session: AgentSession,
   inbox: Inbox,
@@ -98,6 +99,7 @@ export async function runTelegram(
   const closed = AbortSignal.any([signal, shutdown.signal]);
   const input = new Wakeup();
   const output = new Wakeup();
+  inbox.onDocument = () => output.wake();
   const clock = new Wakeup();
   inbox.schedules.onChange = () => clock.wake();
   async function schedule() {
@@ -124,11 +126,27 @@ export async function runTelegram(
     typing = undefined;
   }
   let cancelled = false;
+  let userTurn = false;
+  const steered: NonNullable<ReturnType<Inbox["claimSteering"]>>[] = [];
+  let submitting: Promise<void> | undefined;
+  async function steer(minId: number) {
+    const batch = inbox.claimSteering(minId);
+    if (!batch) return;
+    try {
+      if ((await session.steer(batch.text)) === "queued") {
+        steered.push(batch);
+        console.info(`pia: updates ${batch.first}-${batch.last} queued for current turn`);
+      } else inbox.restoreSteering(batch);
+    } catch {
+      inbox.restoreSteering(batch);
+    }
+  }
   let download: AbortController | undefined;
   function cancelTurn() {
     download?.abort();
     stopTyping();
     cancelled = true;
+    session.clearQueue();
     void session.abort().catch(() => console.error("pia: abort failed"));
   }
   const stop = () => {
@@ -143,8 +161,13 @@ export async function runTelegram(
     while (!closed.aborted) {
       const updates = await telegramRead("poll", closed, () => api.poll(inbox.offset, closed));
       if (closed.aborted || !updates?.length) continue;
+      const minId = inbox.offset;
       const cancel = inbox.accept(updates, Date.now(), tasks, terminal);
       if (cancel) cancelTurn();
+      else if (userTurn && !cancelled && session.isStreaming) {
+        submitting = steer(minId);
+        await submitting;
+      }
       input.wake();
       output.wake();
     }
@@ -165,6 +188,7 @@ export async function runTelegram(
         : `reports ${reports.map((r) => r.taskId).join(",")}`;
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       cancelled = false;
+      userTurn = !!user;
       let reply: string | undefined;
       if (user?.attachments) {
         download = new AbortController();
@@ -188,6 +212,17 @@ export async function runTelegram(
           download = undefined;
         }
       } else reply = await answer(session, user?.text ?? reports);
+      userTurn = false;
+      await submitting;
+      submitting = undefined;
+      // A message may have arrived between the final model response and
+      // Pi settling. Put any unconsumed inputs back in the durable inbox.
+      if (steered.length) {
+        const unused = session.clearQueue().steering;
+        for (const batch of steered.splice(0)) {
+          if (!cancelled && unused.includes(batch.text)) inbox.restoreSteering(batch);
+        }
+      }
       stopTyping();
       if (closed.aborted) return;
       if (cancelled) {
@@ -219,7 +254,17 @@ export async function runTelegram(
         continue;
       }
       try {
-        const sent = await api.send(owner, next.body);
+        const payload = inbox.payload(next.id);
+        let sent: { message_id: number };
+        if (payload?.name && payload.data) {
+          if (!api.sendDocument) throw new TelegramError(400);
+          sent = await api.sendDocument(owner, payload.name, payload.data);
+        } else
+          sent = await api.send(
+            owner,
+            next.body,
+            payload?.entities ? JSON.parse(payload.entities) : undefined,
+          );
         inbox.delivery(next.id, "sent");
         console.info(`pia: Telegram message ${sent.message_id} delivered`);
       } catch (error) {
@@ -237,6 +282,8 @@ export async function runTelegram(
         }
         // Ordinary replies are only resent on explicit request.
         inbox.delivery(next.id, error.code && error.code < 500 ? "failed" : "unknown");
+        if (inbox.payload(next.id)?.name)
+          inbox.notify(`文件 #${next.id} 未确认送达。请先核对，必要时用 /resend ${next.id} 补发。`);
         console.error(`pia: outbox ${next.id} delivery failed (${error.reason ?? error.code})`);
         if (error.code === 401 || error.code === 403) throw error;
       }
@@ -251,6 +298,7 @@ export async function runTelegram(
   } finally {
     shutdown.abort();
     inbox.schedules.onChange = undefined;
+    inbox.onDocument = undefined;
     await Promise.allSettled([...loops, tasks?.close(), terminal?.close()]);
   }
 }
@@ -276,7 +324,12 @@ export async function serve(home: string, signal: AbortSignal) {
       home,
       role: "assistant",
       manager,
-      extensions: [assistantTools(tasks), scheduleTools(inbox.schedules), terminalTools(terminal)],
+      extensions: [
+        assistantTools(tasks),
+        scheduleTools(inbox.schedules),
+        terminalTools(terminal),
+        deliveryTools(inbox, cwd),
+      ],
     });
     try {
       const session = runtime.session;

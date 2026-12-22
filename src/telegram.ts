@@ -1,3 +1,5 @@
+import type { Entity } from "./format";
+
 type RemoteFile = { file_id: string; file_size?: number };
 export interface Attachment {
   messageId: number;
@@ -70,20 +72,23 @@ export class Telegram {
   private async call<T>(method: string, body: object, signal?: AbortSignal): Promise<T> {
     // Fetch errors can contain the token-bearing URL. Never propagate them to logs.
     const timeout = AbortSignal.timeout(
-      method === "getUpdates"
-        ? 40000
-        : method === "sendMessage"
-          ? 30000
-          : method === "sendChatAction"
-            ? 3500
-            : 15000,
+      method === "sendDocument"
+        ? 90000
+        : method === "getUpdates"
+          ? 40000
+          : method === "sendMessage"
+            ? 30000
+            : method === "sendChatAction"
+              ? 3500
+              : 15000,
     );
     try {
       const response = await this.request(`https://api.telegram.org/bot${this.token}/${method}`, {
         method: "POST",
         redirect: "error",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        ...(body instanceof FormData
+          ? { body }
+          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         ...(this.proxy ? { proxy: this.proxy } : {}),
       });
@@ -160,11 +165,24 @@ export class Telegram {
     }
   }
 
-  send(chatId: number, text: string) {
-    return this.call<{ message_id: number }>("sendMessage", {
+  async send(chatId: number, text: string, entities?: Entity[]) {
+    const payload = {
       chat_id: chatId,
       text,
       link_preview_options: { is_disabled: true },
-    });
+    };
+    try {
+      return await this.call<{ message_id: number }>("sendMessage", { ...payload, entities });
+    } catch (error) {
+      if (!entities?.length || !(error instanceof TelegramError) || error.code !== 400) throw error;
+      return this.call<{ message_id: number }>("sendMessage", payload);
+    }
+  }
+
+  sendDocument(chatId: number, name: string, data: Uint8Array) {
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    form.set("document", new Blob([new Uint8Array(data)]), name);
+    return this.call<{ message_id: number }>("sendDocument", form);
   }
 }

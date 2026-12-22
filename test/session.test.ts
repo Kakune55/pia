@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { type AgentSessionRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { deliveryTools } from "../src/attachments";
 import { Inbox } from "../src/inbox";
 import { runTelegram } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
@@ -264,6 +265,113 @@ test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", 
     inbox.close();
   }
 }, 10000);
+
+test("busy Telegram user turn consumes a correction exactly once before replying", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  inbox.accept([tg(1, "summarize")], 0);
+  const { session, faux } = await open("assistant", localSession(home));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const replies: string[] = [];
+  let input = "";
+  faux.setResponses([
+    async () => {
+      entered.resolve();
+      await release.promise;
+      return reply("draft");
+    },
+    (ctx) => {
+      input = JSON.stringify(ctx.messages.at(-1));
+      return reply("revised");
+    },
+  ]);
+  try {
+    await runTelegram(
+      {
+        async poll(offset, signal) {
+          await entered.promise;
+          if (offset === 2) return [tg(2, "only one sentence"), tg(3, "in Chinese")];
+          release.resolve();
+          return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          );
+        },
+        async send(_, body) {
+          replies.push(body);
+          controller.abort();
+          return { message_id: 4 };
+        },
+      },
+      42,
+      session,
+      inbox,
+      controller.signal,
+    );
+    expect(replies).toEqual(["revised"]);
+    expect(input).toContain("only one sentence");
+    expect(input).toContain("in Chinese");
+    expect(inbox.nextBatch(Date.now() + 9000)).toBeUndefined();
+    expect(session.pendingMessageCount).toBe(0);
+  } finally {
+    release.resolve();
+    inbox.close();
+  }
+});
+
+test("a Pi tool delivers a file to the bound owner, followed by a formatted reply", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  const { cwd } = prepareHome(home);
+  writeFileSync(join(cwd, "exports", "报告.txt"), "report");
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider), deliveryTools(inbox, cwd)],
+  });
+  active.add(runtime);
+  await runtime.session.bindExtensions({});
+  faux.setResponses([
+    reply(fauxToolCall("send_file", { name: "报告.txt" }), { stopReason: "toolUse" }),
+    reply("**报告** 已排队"),
+  ]);
+  inbox.accept([tg(1, "send report")], 0);
+  const controller = new AbortController();
+  const sent: unknown[] = [];
+  try {
+    await runTelegram(
+      {
+        async poll(_, signal) {
+          return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          );
+        },
+        async sendDocument(owner, name, data) {
+          sent.push([owner, name, Buffer.from(data).toString()]);
+          return { message_id: 2 };
+        },
+        async send(owner, text, entities) {
+          sent.push([owner, text, entities]);
+          controller.abort();
+          return { message_id: 3 };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      controller.signal,
+    );
+    expect(sent).toEqual([
+      [42, "报告.txt", "report"],
+      [42, "报告 已排队", [{ type: "bold", offset: 0, length: 2 }]],
+    ]);
+    expect(inbox.payload(1)).toBeNull();
+  } finally {
+    inbox.close();
+  }
+});
 
 test("Telegram stop and status bypass the busy Pi turn", async () => {
   const inbox = new Inbox(":memory:", 42);

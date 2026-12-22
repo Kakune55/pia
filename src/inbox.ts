@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { type Entity, formatReply, sliceEntities } from "./format";
 import { Schedules } from "./schedules";
 import type { Attachment, Update } from "./telegram";
 import type { Terminal } from "./terminal";
@@ -19,6 +20,7 @@ export function batchDelay(first: number, last: number, now: number) {
 export class Inbox {
   readonly db: Database;
   readonly schedules: Schedules;
+  onDocument?: () => void;
 
   constructor(
     file: string,
@@ -33,6 +35,7 @@ export class Inbox {
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
+        CREATE TABLE IF NOT EXISTS payloads (message INTEGER PRIMARY KEY, entities TEXT, name TEXT, data BLOB);
         CREATE TABLE IF NOT EXISTS reminder_delivery (
           message INTEGER PRIMARY KEY, schedule INTEGER NOT NULL, due INTEGER NOT NULL,
           retries INTEGER NOT NULL DEFAULT 0, retryAt INTEGER NOT NULL DEFAULT 0
@@ -217,11 +220,31 @@ export class Inbox {
     };
   }
 
+  // Keep steered rows in the same durable turn as the original request. Do
+  // not jump over an attachment or an earlier batch still waiting its turn.
+  claimSteering(minId: number) {
+    const rows = this.db
+      .query<Input, []>("SELECT * FROM inbox WHERE state='pending' ORDER BY id LIMIT 16")
+      .all();
+    const first = rows[0];
+    const last = rows.at(-1);
+    if (!first || !last || first.id < minId || rows.some((row) => row.attachment)) return;
+    this.db.run("UPDATE inbox SET state='running' WHERE state='pending' AND id<=?", [last.id]);
+    return { first: first.id, last: last.id, text: rows.map((row) => row.body).join("\n\n") };
+  }
+
+  restoreSteering(batch: { first: number; last: number }) {
+    this.db.run("UPDATE inbox SET state='pending' WHERE state='running' AND id BETWEEN ? AND ?", [
+      batch.first,
+      batch.last,
+    ]);
+  }
+
   finish(id: number, text: string) {
     this.db.transaction(() => {
       if (!this.db.query("SELECT 1 FROM inbox WHERE id=? AND state='running'").get(id)) return;
       this.db.run("DELETE FROM inbox WHERE state='running'");
-      this.notify(text);
+      this.reply(text);
     })();
   }
 
@@ -243,11 +266,41 @@ export class Inbox {
   finishReports(reply: string) {
     this.db.transaction(() => {
       const { changes } = this.db.run("DELETE FROM reports WHERE state='running'");
-      if (changes && reply) this.notify(reply);
+      if (changes && reply) this.reply(reply);
     })();
   }
 
-  notify(text: string, reminder?: { id: number; due: number }) {
+  private reply(markdown: string) {
+    const { text, entities } = formatReply(markdown);
+    this.notify(text, undefined, entities);
+  }
+
+  document(name: string, data: Uint8Array) {
+    const id = this.db.transaction(() => {
+      const { lastInsertRowid } = this.db.run(
+        "INSERT INTO outbox(body,state) VALUES (?,'pending')",
+        [`文件：${name}`],
+      );
+      this.db.run("INSERT INTO payloads(message,name,data) VALUES (?,?,?)", [
+        lastInsertRowid,
+        name,
+        data,
+      ]);
+      return Number(lastInsertRowid);
+    })();
+    this.onDocument?.();
+    return id;
+  }
+
+  payload(id: number) {
+    return this.db
+      .query<{ name: string | null; data: Uint8Array | null; entities: string | null }, [number]>(
+        "SELECT name,data,entities FROM payloads WHERE message=?",
+      )
+      .get(id);
+  }
+
+  notify(text: string, reminder?: { id: number; due: number }, entities: Entity[] = []) {
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + 4000, text.length);
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
@@ -257,6 +310,12 @@ export class Inbox {
           "INSERT INTO outbox(body,state) VALUES (?, 'pending')",
           [chunk],
         );
+        const spans = sliceEntities(entities, start, end);
+        if (spans.length)
+          this.db.run("INSERT INTO payloads(message,entities) VALUES (?,?)", [
+            lastInsertRowid,
+            JSON.stringify(spans),
+          ]);
         if (reminder)
           this.db.run("INSERT INTO reminder_delivery(message,schedule,due) VALUES (?,?,?)", [
             lastInsertRowid,
@@ -306,7 +365,10 @@ export class Inbox {
 
   delivery(id: number, state: "sent" | "pending" | "unknown" | "failed") {
     if (state === "sent") {
-      this.db.run("DELETE FROM outbox WHERE id=?", [id]);
+      this.db.transaction(() => {
+        this.db.run("DELETE FROM payloads WHERE message=?", [id]);
+        this.db.run("DELETE FROM outbox WHERE id=?", [id]);
+      })();
       this.db.run(`DELETE FROM reminder_delivery WHERE message IN
         (SELECT message FROM reminder_delivery LEFT JOIN outbox ON id=message
         WHERE id IS NULL ORDER BY message DESC LIMIT -1 OFFSET 50)`);

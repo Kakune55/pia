@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prepareAttachments } from "../src/attachments";
+import { prepareAttachments, snapshotExport } from "../src/attachments";
+import { formatReply } from "../src/format";
 import { Inbox } from "../src/inbox";
 import { telegramRead } from "../src/serve";
 import { Telegram, TelegramError, telegramConfig, type Update } from "../src/telegram";
@@ -39,6 +40,80 @@ beforeEach(() => {
 afterEach(() => {
   inbox.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("exports reject paths and links; a retry uses the original bytes after restart", async () => {
+  const out = join(dir, "exports");
+  mkdirSync(out);
+  const secret = join(dir, "private");
+  writeFileSync(secret, "not public");
+  symlinkSync(secret, join(out, "link"));
+  linkSync(secret, join(out, "hard"));
+  for (const name of ["../private", "link", "hard", ".hidden", "sub/file"])
+    await expect(snapshotExport(dir, name)).rejects.toThrow();
+  writeFileSync(join(out, "test.txt"), "original");
+  const id = inbox.document("test.txt", await snapshotExport(dir, "test.txt"));
+  writeFileSync(join(out, "test.txt"), "updated");
+  inbox.nextOutput();
+  inbox.delivery(id, "unknown");
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  inbox.accept([message(1, `/resend ${id}`)]);
+  expect(inbox.nextOutput()?.id).toBe(id);
+  expect(new TextDecoder().decode(inbox.payload(id)?.data ?? undefined)).toBe("original");
+  inbox.delivery(id, "sent");
+  expect(inbox.payload(id)).toBeNull();
+});
+
+test("Markdown formatting keeps UTF-16 ranges, preserves code and ignores raw HTML", () => {
+  const { text, entities } = formatReply(
+    "## 🐈 标题\n\n**重点** 和 `x < y` [资料](https://example.org)\n\n```ts\n**literal**\n```\n<b>raw</b>",
+  );
+  expect(entities.map((e) => [e.type, text.slice(e.offset, e.offset + e.length)])).toEqual([
+    ["bold", "🐈 标题"],
+    ["bold", "重点"],
+    ["code", "x < y"],
+    ["text_link", "资料"],
+    ["pre", "**literal**"],
+  ]);
+  expect(text).toContain("<b>raw</b>");
+  expect(entities[3]?.url).toBe("https://example.org");
+  inbox.accept([message(1, "test")], 0);
+  inbox.nextBatch(5000);
+  inbox.finish(1, `**${"a".repeat(3999)}👍ok**`);
+  expect(JSON.parse(inbox.payload(1)?.entities ?? "[]")[0]).toMatchObject({ length: 3999 });
+  expect(JSON.parse(inbox.payload(2)?.entities ?? "[]")[0]).toMatchObject({ offset: 0, length: 4 });
+});
+
+test("Bot API sends multipart documents and falls back to plain text only for rejected formatting", async () => {
+  const requests: RequestInit[] = [];
+  const api = new Telegram("42:fake", async (_, opts) => {
+    requests.push(opts);
+    if (requests.length === 2)
+      return Response.json({ ok: false, error_code: 400 }, { status: 400 });
+    return Response.json({ ok: true, result: { message_id: 5 } });
+  });
+  await api.sendDocument(owner, "test.txt", Buffer.from("sample"));
+  const body = requests[0]?.body as FormData;
+  expect(body.get("chat_id")).toBe(String(owner));
+  expect(await (body.get("document") as File).text()).toBe("sample");
+  await api.send(owner, "ok", [{ type: "bold", offset: 0, length: 2 }]);
+  expect(JSON.parse(String(requests[1]?.body)).entities).toHaveLength(1);
+  expect(JSON.parse(String(requests[2]?.body)).entities).toBeUndefined();
+});
+
+test("steering never skips attachments and restores an unconsumed late correction", () => {
+  inbox.accept([message(1, "work")], 0);
+  inbox.nextBatch(5000);
+  inbox.accept([message(2, "correction")], 5100);
+  const batch = inbox.claimSteering(2);
+  if (!batch) throw Error("missing steering");
+  inbox.restoreSteering(batch);
+  inbox.finish(1, "done");
+  expect(inbox.nextBatch(11000)).toMatchObject({ text: "[#2] correction" });
+  inbox.accept([message(3, "", { document: { file_id: "file" } }), message(4, "note")]);
+  expect(inbox.claimSteering(3)).toBeUndefined();
+  expect(inbox.claimSteering(4)).toBeUndefined();
 });
 
 test("reminders survive restart, coalesce missed intervals and advance atomically", () => {
