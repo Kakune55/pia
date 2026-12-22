@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { Schedules } from "./schedules";
 import type { Update } from "./telegram";
 
 type Input = { id: number; body: string; received: number };
@@ -16,6 +17,7 @@ export function batchDelay(first: number, last: number, now: number) {
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
   readonly db: Database;
+  readonly schedules: Schedules;
 
   constructor(
     file: string,
@@ -37,6 +39,7 @@ export class Inbox {
       if (binding && binding.owner !== owner)
         throw Error("Telegram owner differs from stored binding.");
       db.run("INSERT OR IGNORE INTO channel VALUES (?,0)", [owner]);
+      this.schedules = new Schedules(this);
       db.transaction(() => {
         const interrupted = db.run("UPDATE inbox SET state='interrupted' WHERE state='running'");
         const reports = db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
@@ -44,7 +47,10 @@ export class Inbox {
         if (interrupted.changes)
           this.notify("上次处理消息时服务中断了。为避免重复操作，我没有自动重做，请核对后再继续。");
         if (unknown.changes) this.notify("上次有回复未能确认送达。可以向我询问上次的结果。");
-        if (reports.changes) this.notify("上次汇报任务时服务中断了。请用 /tasks 查看任务状态。");
+        if (reports.changes)
+          this.notify(
+            "上次汇报任务或定时检查时服务中断了。请用 /tasks 或 /schedules 核对后续安排。",
+          );
       })();
     } catch (error) {
       db.close();
@@ -73,6 +79,10 @@ export class Inbox {
         const text = m.text?.trim();
         if (!text) {
           this.notify("目前只支持文字私聊。");
+        } else if (text === "/schedules") {
+          this.notify(this.schedules.list());
+        } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
+          this.notify(this.schedules.cancel(Number(text.split(" ")[1])));
         } else if (text === "/tasks" && tasks) {
           this.notify(tasks.summary());
         } else if (/^\/cancel \d+$/.test(text) && tasks) {
@@ -99,9 +109,9 @@ export class Inbox {
                 ? "消息等待处理中。"
                 : "当前空闲。",
           );
-        } else if (text === "/start") {
+        } else if (text === "/start" || text === "/help") {
           this.notify(
-            "我是 pia。直接发消息就好。/status 查看主会话，/stop 停止主会话，/tasks 查看任务，/cancel 编号 取消指定任务。",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/schedules 查看定时安排\n/unschedule 2 取消定时安排 #2",
           );
         } else {
           const ref = m.reply_to_message ? `，回复 #${m.reply_to_message.message_id}` : "";
@@ -145,7 +155,9 @@ export class Inbox {
   claimReports() {
     return this.db
       .query<Report, []>(`UPDATE reports SET state='running'
-      WHERE id IN (SELECT id FROM reports WHERE state='pending' ORDER BY id LIMIT 8)
+      WHERE id IN (SELECT id FROM reports WHERE state='pending'
+        AND (taskId<0)=(SELECT taskId<0 FROM reports WHERE state='pending' ORDER BY id LIMIT 1)
+        ORDER BY id LIMIT 8)
       RETURNING id,taskId,body`)
       .all()
       .sort((a, b) => a.id - b.id);
@@ -158,7 +170,7 @@ export class Inbox {
     })();
   }
 
-  private notify(text: string) {
+  notify(text: string) {
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + 4000, text.length);
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;

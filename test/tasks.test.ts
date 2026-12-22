@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
+import { scheduleTools } from "../src/schedules";
 import { runTelegram } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { assistantTools } from "../src/task-tools";
@@ -229,6 +230,117 @@ test("terminal tool blocks further writes in the same model response", async () 
   expect(tasks.get(1).state).toBe("failed");
   expect(existsSync(join(home, "workspace", "unexpected"))).toBe(false);
   expect(worker.state.callCount).toBe(1);
+});
+
+test("scheduled checks block writes and delegation; ordinary turns regain tools", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: main.getModel(),
+    extensions: [
+      (pi) => pi.registerProvider(main.provider),
+      assistantTools(tasks),
+      scheduleTools(inbox.schedules),
+    ],
+  });
+  const { session } = runtime;
+  try {
+    await session.bindExtensions({});
+    const write = tool("write", { path: "sample", content: "ok" });
+    main.setResponses([
+      write,
+      tool("task_create", request),
+      tool("system_status", {}),
+      reply("[silent]"),
+      write,
+      reply("done"),
+    ]);
+    await session.sendCustomMessage(
+      { customType: "pia:scheduled", content: "check", display: false, details: {} },
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
+    expect(existsSync(join(home, "workspace", "sample"))).toBe(false);
+    expect(tasks.list()).toHaveLength(0);
+    const results = session.messages.filter((m) => m.role === "toolResult");
+    expect(results.map((r) => r.isError)).toEqual([true, true, false]);
+    expect(JSON.stringify(results[2])).toContain("usedPercent");
+    await session.prompt("[pia:check] user supplied text");
+    expect(existsSync(join(home, "workspace", "sample"))).toBe(true);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("a timer created during a busy turn wakes delivery; a queued check waits for the assistant", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: main.getModel(),
+    extensions: [(pi) => pi.registerProvider(main.provider), scheduleTools(inbox.schedules)],
+  });
+  const release = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const sent: string[] = [];
+  let check = "";
+  try {
+    await runtime.session.bindExtensions({});
+    main.setResponses([
+      tool("schedule_create", { kind: "reminder", afterSeconds: 1, body: "tea" }),
+      async () => {
+        inbox.schedules.create({ kind: "check", afterSeconds: 1, body: "disk" }, "check", 0);
+        await release.promise;
+        return reply("created");
+      },
+      (ctx) => {
+        check = JSON.stringify(ctx.messages.at(-1));
+        return reply("disk full");
+      },
+    ]);
+    inbox.accept(
+      [
+        {
+          update_id: 1,
+          message: {
+            message_id: 1,
+            from: { id: 42, is_bot: false },
+            chat: { id: 42, type: "private" },
+            text: "tea please",
+          },
+        },
+      ],
+      0,
+    );
+    await runTelegram(
+      {
+        poll: async (_, signal) =>
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("shutdown"))),
+          ),
+        async send(_, body) {
+          sent.push(body);
+          release.resolve();
+          if (sent.length === 3) controller.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      controller.signal,
+    );
+    expect(sent[0]).toContain("tea");
+    expect(sent.slice(1)).toEqual(["created", "disk full"]);
+    expect(check).toContain("[pia:check]");
+    expect(check).toContain("disk");
+    expect(inbox.claimReports()).toEqual([]);
+  } finally {
+    release.resolve();
+    await runtime.dispose();
+  }
 });
 
 test("Telegram user gets an immediate response and a later assistant-authored report", async () => {

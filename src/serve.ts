@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Inbox, type Report } from "./inbox";
+import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
@@ -34,9 +35,11 @@ async function answer(session: AgentSession, input: string | Report[]) {
     } else {
       await session.sendCustomMessage(
         {
-          customType: "pia:worker",
+          customType: input.some((r) => r.taskId < 0) ? "pia:scheduled" : "pia:worker",
           display: false,
-          content: input.map((report) => `[pia:worker] ${report.body}`).join("\n"),
+          content: input
+            .map((report) => `[pia:${report.taskId < 0 ? "check" : "worker"}] ${report.body}`)
+            .join("\n"),
           details: input.map(({ id, taskId }) => ({ id, taskId })),
         },
         { triggerTurn: true, deliverAs: "followUp" },
@@ -53,7 +56,7 @@ async function answer(session: AgentSession, input: string | Report[]) {
 }
 
 export async function runTelegram(
-  api: Pick<Telegram, "poll" | "send">,
+  api: Pick<Telegram, "poll" | "send"> & Partial<Pick<Telegram, "typing">>,
   owner: number,
   session: AgentSession,
   inbox: Inbox,
@@ -64,12 +67,39 @@ export async function runTelegram(
   const closed = AbortSignal.any([signal, shutdown.signal]);
   const input = new Wakeup();
   const output = new Wakeup();
+  const clock = new Wakeup();
+  inbox.schedules.onChange = () => clock.wake();
+  async function schedule() {
+    while (!closed.aborted) {
+      if (inbox.schedules.fire()) {
+        input.wake();
+        output.wake();
+      }
+      await clock.wait(inbox.schedules.delay());
+    }
+  }
+  let typing: AbortController | undefined;
+  function startTyping() {
+    if (!api.typing || typing) return;
+    typing = new AbortController();
+    const signal = typing.signal;
+    const send = () => api.typing?.(owner, signal).catch(() => {});
+    void send();
+    const timer = setInterval(send, 4000);
+    signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+  }
+  function stopTyping() {
+    typing?.abort();
+    typing = undefined;
+  }
   let cancelled = false;
   function cancelTurn() {
+    stopTyping();
     cancelled = true;
     void session.abort().catch(() => console.error("pia: abort failed"));
   }
   const stop = () => {
+    clock.wake();
     input.wake();
     output.wake();
     cancelTurn();
@@ -105,6 +135,7 @@ export async function runTelegram(
   async function respond() {
     while (!closed.aborted) {
       const batch = inbox.nextBatch();
+      if (batch) startTyping();
       const reports = batch ? [] : inbox.claimReports();
       if (!reports.length && (!batch || "delay" in batch)) {
         await input.wait(batch?.delay);
@@ -117,6 +148,7 @@ export async function runTelegram(
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       cancelled = false;
       const reply = await answer(session, user?.text ?? reports);
+      stopTyping();
       if (closed.aborted) return;
       if (cancelled) {
         console.info(`pia: ${source} cancelled`);
@@ -126,7 +158,12 @@ export async function runTelegram(
       if (user) inbox.finish(user.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。");
       else
         inbox.finishReports(
-          reply === "[silent]" ? "" : (reply ?? "有后台任务更新，汇报失败。请用 /tasks 查看。"),
+          reply === "[silent]"
+            ? ""
+            : (reply ??
+                (reports.some((r) => r.taskId < 0)
+                  ? "定时检查或后台汇报未正常完成，请核实执行情况。"
+                  : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
         );
       output.wake();
     }
@@ -161,11 +198,12 @@ export async function runTelegram(
   }
 
   if (!closed.aborted) tasks?.start(() => input.wake());
-  const loops = [receive(), respond(), deliver()];
+  const loops = [receive(), schedule(), respond(), deliver()];
   try {
     await Promise.all(loops);
   } finally {
     shutdown.abort();
+    inbox.schedules.onChange = undefined;
     await Promise.allSettled([...loops, tasks?.close()]);
   }
 }
@@ -189,7 +227,7 @@ export async function serve(home: string, signal: AbortSignal) {
       home,
       role: "assistant",
       manager,
-      extensions: [assistantTools(tasks)],
+      extensions: [assistantTools(tasks), scheduleTools(inbox.schedules)],
     });
     try {
       const session = runtime.session;

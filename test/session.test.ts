@@ -61,6 +61,10 @@ test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", 
   faux.setResponses([reply("answer")]);
   const api = new Telegram("42:offline", async (url, options) => {
     const body = JSON.parse(String(options.body));
+    if (url.endsWith("/sendChatAction")) {
+      expect(body).toEqual({ chat_id: 42, action: "typing" });
+      return Response.json({ ok: true, result: true });
+    }
     calls.push(body);
     if (url.endsWith("/sendMessage")) {
       controller.abort();
@@ -135,6 +139,25 @@ test("Telegram stop and status bypass the busy Pi turn", async () => {
     release.resolve();
     inbox.close();
   }
+});
+
+test("a new turn refreshes private Markdown memory and local time", async () => {
+  const { cwd } = prepareHome(home);
+  const { session, faux } = await open("assistant", localSession(home));
+  const prompts: string[] = [];
+  const capture = (ctx: { messages: { role: string }[] }) => {
+    prompts.push(JSON.stringify(ctx.messages.filter((m) => m.role === "system").at(-1)));
+    return reply("ok");
+  };
+  faux.setResponses([capture, capture]);
+  writeFileSync(join(cwd, "MEMORY.md"), "preference A");
+  await session.prompt("one");
+  writeFileSync(join(cwd, "MEMORY.md"), "preference B");
+  await session.prompt("two");
+  expect(prompts[0]?.includes("preference A")).toBe(true);
+  expect(prompts[1]?.includes("preference B")).toBe(true);
+  expect(prompts[1]).not.toContain("preference A");
+  expect(prompts[0]).toContain("当前时间：");
 });
 
 test("project settings, prompt and extensions do not override pia", async () => {

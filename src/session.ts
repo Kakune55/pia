@@ -9,11 +9,12 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { localTime } from "./schedules";
 
 export function prepareHome(home: string) {
   const cwd = join(home, "workspace");
   const sessions = join(home, "sessions");
-  for (const dir of [home, cwd, sessions]) {
+  for (const dir of [home, cwd, sessions, join(cwd, "memory")]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   return { cwd, sessions };
@@ -31,6 +32,17 @@ interface SessionOptions {
 export function openRuntime({ home, role, manager, model, tools, extensions }: SessionOptions) {
   const systemPrompt = readFileSync(new URL(`../prompts/${role}.md`, import.meta.url), "utf8");
   const contextFiles = role === "assistant" ? ["AGENTS.md", "MEMORY.md"] : [];
+  const loadContext = () =>
+    contextFiles
+      .map((name) => join(home, "workspace", name))
+      .filter(existsSync)
+      .map((path) => ({ path, content: readFileSync(path, "utf8") }));
+  const refresh: ExtensionFactory = (pi) => {
+    pi.on("before_agent_start", async (event) => {
+      event.systemPromptOptions.contextFiles = loadContext();
+      event.systemPromptOptions.appendSystemPrompt += `\n当前时间：${localTime(Date.now())}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）。`;
+    });
+  };
   return createAgentSessionRuntime(
     async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       const services = await createAgentSessionServices({
@@ -42,16 +54,13 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
           appendSystemPrompt: [],
           noContextFiles: true,
           agentsFilesOverride: () => ({
-            agentsFiles: contextFiles
-              .map((name) => join(home, "workspace", name))
-              .filter(existsSync)
-              .map((path) => ({ path, content: readFileSync(path, "utf8") })),
+            agentsFiles: loadContext(),
           }),
           noExtensions: true,
           noSkills: true,
           noPromptTemplates: true,
           noThemes: true,
-          extensionFactories: extensions,
+          extensionFactories: [refresh, ...(extensions ?? [])],
         },
       });
       try {

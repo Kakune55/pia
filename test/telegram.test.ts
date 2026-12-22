@@ -38,6 +38,72 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("reminders survive restart, coalesce missed intervals and advance atomically", () => {
+  const plan = { kind: "reminder" as const, afterSeconds: 10, body: "tea", everyMinutes: 5 };
+  const created = inbox.schedules.create(plan, "a", 0);
+  expect(inbox.schedules.create(plan, "a", 100)).toBe(created);
+  inbox.schedules.create({ ...plan, body: "once", everyMinutes: undefined }, "b", 0);
+  expect(inbox.schedules.fire(9999)).toBe(false);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.schedules.fire(620000)).toBe(true);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.schedules.fire(620000)).toBe(false);
+  expect(inbox.nextOutput()?.body).toContain("tea");
+  expect(inbox.nextOutput()?.body).toContain("once");
+  expect(inbox.nextOutput()).toBeNull();
+  expect(inbox.schedules.fire(909999)).toBe(false);
+  expect(inbox.schedules.fire(910000)).toBe(true);
+  expect(inbox.schedules.list()).not.toContain("once");
+});
+
+test("schedule controls are owner only, checks coalesce and cancellation preserves worker reports", () => {
+  inbox.schedules.create({ kind: "check", afterSeconds: 1, body: "disk", everyMinutes: 5 }, "a", 0);
+  inbox.accept([
+    message(1, "/unschedule 1", { from: { id: 9, is_bot: false } }),
+    message(2, "/schedules"),
+  ]);
+  expect(inbox.nextOutput()?.body).toContain("disk");
+  inbox.report(1, "worker");
+  inbox.schedules.fire(1000);
+  inbox.schedules.fire(301000);
+  expect(inbox.db.query("SELECT count(*) AS n FROM reports").get()).toEqual({ n: 2 });
+  inbox.accept([message(3, "/unschedule 1")]);
+  expect(inbox.nextOutput()?.body).toContain("已取消");
+  expect(inbox.schedules.delay()).toBeUndefined();
+  expect(inbox.claimReports().map((r) => r.body)).toEqual(["worker"]);
+});
+
+test("worker reports stay separate from restricted checks and interrupted checks are not replayed", () => {
+  inbox.schedules.create({ kind: "check", body: "disk", afterSeconds: 2 }, "check", 0);
+  inbox.schedules.fire(2000);
+  inbox.report(1, "done");
+  expect(inbox.claimReports().map((r) => r.taskId)).toEqual([-1]);
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.nextOutput()?.body).toContain("中断");
+  expect(inbox.claimReports().map((r) => r.taskId)).toEqual([1]);
+  inbox.finishReports("");
+  expect(inbox.schedules.fire(3000)).toBe(false);
+  expect(inbox.claimReports()).toHaveLength(0);
+});
+
+test("absolute times require an offset, invalid schedules never enter the queue", () => {
+  const base = { kind: "reminder" as const, body: "test" };
+  for (const args of [
+    {},
+    { at: "2027-01-01T12:00" },
+    { afterSeconds: -1 },
+    { afterSeconds: 1, everyMinutes: 1 },
+    { afterSeconds: 2, at: "2027-01-01T12:00Z" },
+  ]) {
+    expect(() => inbox.schedules.create({ ...base, ...args }, "invalid", 0)).toThrow();
+  }
+  inbox.schedules.create({ ...base, at: "1970-01-01T08:01:00+08:00" }, "good", 0);
+  expect(inbox.schedules.delay(1000)).toBe(59000);
+});
+
 test("only bound private messages enter Pi, including control commands", () => {
   expect(() => telegramConfig({})).toThrow("TOKEN");
   expect(() => telegramConfig({ PIA_TELEGRAM_TOKEN: "42:fake" })).toThrow("OWNER");

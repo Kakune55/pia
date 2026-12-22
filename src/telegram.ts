@@ -80,6 +80,10 @@ export class Telegram {
     return this.call<{ id: number }>("getMe", {}, signal);
   }
 
+  typing(chatId: number, signal: AbortSignal) {
+    return this.call<boolean>("sendChatAction", { chat_id: chatId, action: "typing" }, signal);
+  }
+
   poll(offset: number, signal: AbortSignal) {
     return this.call<Update[]>(
       "getUpdates",
