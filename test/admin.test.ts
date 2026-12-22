@@ -1,0 +1,57 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { doctor, inspect, startAdmin } from "../src/admin";
+import { Inbox } from "../src/inbox";
+import { prepareHome } from "../src/session";
+import { TaskManager } from "../src/tasks";
+import { Terminal } from "../src/terminal";
+
+test("owner-only local queries observe live state without claiming, stopping or recovering work", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pia-cli-"));
+  const { cwd } = prepareHome(home);
+  const inbox = new Inbox(join(home, "state.sqlite"), 42);
+  const tasks = new TaskManager(home, inbox);
+  const terminal = new Terminal(inbox, cwd);
+  const start = () =>
+    startAdmin(home, { sessionId: "current", model: undefined }, inbox, tasks, terminal);
+  let stop: ReturnType<typeof start> | undefined;
+  try {
+    writeFileSync(join(home, "auth.json"), "fictional secret", { mode: 0o600 });
+    tasks.create({ title: "one", instructions: "private task input" }, "a");
+    inbox.schedules.create({ kind: "reminder", body: "later", afterSeconds: 300 }, "b");
+    inbox.report(1, "private report");
+    inbox.claimReports();
+    inbox.notify("private reply");
+    expect((await doctor(home)).ok).toBe(false);
+    stop = start();
+    const unix = join(home, "run", "admin.sock");
+    expect(statSync(unix).mode & 0o777).toBe(0o600);
+    expect((await fetch("http://localhost/tasks", { unix, method: "POST" })).status).toBe(405);
+    expect((await fetch("http://localhost/stop", { unix })).status).toBe(404);
+    const report = await doctor(home);
+    expect(report.ok).toBe(true);
+    expect(report.text).toContain("正在处理");
+    expect(report.text).toContain("待投递 1");
+    expect(report.text).not.toContain("private");
+    expect(report.text).not.toContain("fictional secret");
+    expect(await inspect(home, "tasks")).toBe("#1 [pending] one");
+    expect(await inspect(home, "schedules")).toContain("later");
+    expect(await inspect(home, "jobs")).toContain("暂无");
+    expect(await inspect(home, "runs")).toContain("暂无");
+    expect(await inspect(home, "outbox")).not.toContain("private");
+    await stop();
+    stop = start();
+    expect(await inspect(home, "status")).toContain("current");
+    expect(inbox.nextOutput()?.body).toBe("private reply");
+    expect(tasks.get(1).state).toBe("pending");
+    expect(inbox.status()).toBe("正在处理。");
+  } finally {
+    await stop?.();
+    await tasks.close();
+    await terminal.close();
+    inbox.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -241,6 +241,7 @@ export class TaskManager {
         [state, detail, id],
       );
       if (updated.changes) {
+        console.info(`pia: task ${id} ${state}`);
         this.inbox.schedules.taskState(id, state);
         this.report(id, state, detail);
       }

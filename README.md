@@ -145,6 +145,23 @@ journalctl -u pia -f
 
 更新时在同一目录重新运行安装脚本，再执行 `systemctl restart pia`。脚本只更新生产依赖、入口和服务定义，保留已有认证、会话和数据库。复制容器快照时避免两个实例同时轮询同一 Bot。
 
+### 查看常驻服务
+
+```sh
+pia doctor       # 本机依赖、配置文件权限、服务连接
+pia status       # 主会话、模型、运行中的任务和投递计数
+pia tasks        # 最近任务及状态
+pia jobs         # 后台命令状态
+pia schedules    # 定时安排
+pia runs         # 定时 Worker 触发记录
+pia outbox       # 提醒回执和投递异常编号
+pia logs -f      # 跟踪 systemd 的 pia 服务日志；省略 -f 看最近 80 条
+```
+
+状态查询通过 `$PIA_HOME/run/admin.sock` 联系正在运行的实例。接口只读，目录权限 `700`，套接字权限 `600`，不监听网络端口。查询不调用模型，也不会打开第二份任务数据库。`doctor` 不读取密钥内容，不主动联网验证模型或 Telegram；无法连接服务时返回非零退出码。任务、命令标题和定时安排可能含私人信息。
+
+查一次对话时，在 `pia logs` 中从 `Telegram input` 找到 `update`，跟随会话、工具和 `task`、`job`、`schedule` 编号，再用 `reports` 和 `outbox` 编号关联回复与 Telegram 回执。宿主追踪日志省略消息正文、命令参数和工具输出。日志留存由 systemd 管理，扩展自行打印的内容不受此约束。
+
 ## 开发与验证
 
 ```sh

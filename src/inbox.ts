@@ -161,20 +161,7 @@ export class Inbox {
             "已清空待处理消息并请求停止主会话。后台任务用 /tasks 查看、/cancel 编号 停止；后台命令用 /jobs 查看、/kill 编号 停止。",
           );
         } else if (text === "/status") {
-          const state = this.db
-            .query<{ state: string }, []>(
-              `SELECT state FROM inbox WHERE state IN ('pending','running')
-               UNION ALL SELECT state FROM reports WHERE state='running'
-               ORDER BY state DESC LIMIT 1`,
-            )
-            .get()?.state;
-          this.notify(
-            state === "running"
-              ? "正在处理。"
-              : state === "pending"
-                ? "消息等待处理中。"
-                : "当前空闲。",
-          );
+          this.notify(this.status());
         } else if (text === "/start" || text === "/help") {
           this.notify(
             "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
@@ -196,6 +183,7 @@ export class Inbox {
                 photo: !!photo,
               }
             : undefined;
+          console.info(`pia: Telegram input ${m.message_id} -> update ${id}`);
           this.db.run(
             "INSERT INTO inbox(id,body,received,state,attachment) VALUES (?, ?, ?, 'pending',?)",
             [
@@ -212,6 +200,19 @@ export class Inbox {
     })();
   }
 
+  status() {
+    const state = this.db
+      .query<{ state: string }, []>(`SELECT state FROM inbox WHERE state IN ('pending','running')
+      UNION ALL SELECT state FROM reports WHERE state IN ('pending','running')
+      ORDER BY state DESC LIMIT 1`)
+      .get()?.state;
+    return state === "running"
+      ? "正在处理。"
+      : state === "pending"
+        ? "消息等待处理中。"
+        : "当前空闲。";
+  }
+
   nextBatch(now = Date.now()) {
     const rows = this.db
       .query<Input, []>("SELECT * FROM inbox WHERE state='pending' ORDER BY id LIMIT 16")
@@ -221,6 +222,10 @@ export class Inbox {
     const delay = batchDelay(first.received, rows.at(-1)?.received ?? first.received, now);
     if (delay > 0) return { delay };
     const last = rows.at(-1) ?? first;
+    if (rows.length > 1)
+      console.info(
+        `pia: updates ${rows.map((r) => r.id).join(",")} grouped into update ${first.id}`,
+      );
     this.db.run("UPDATE inbox SET state='running' WHERE state='pending' AND id<=?", [last.id]);
     const attachments: Attachment[] = rows.flatMap((row) =>
       row.attachment ? [JSON.parse(row.attachment)] : [],
@@ -253,10 +258,10 @@ export class Inbox {
   }
 
   finish(id: number, text: string) {
-    this.db.transaction(() => {
+    return this.db.transaction(() => {
       if (!this.db.query("SELECT 1 FROM inbox WHERE id=? AND state='running'").get(id)) return;
       this.db.run("DELETE FROM inbox WHERE state='running'");
-      this.reply(text);
+      return this.reply(text);
     })();
   }
 
@@ -276,15 +281,15 @@ export class Inbox {
   }
 
   finishReports(reply: string) {
-    this.db.transaction(() => {
+    return this.db.transaction(() => {
       const { changes } = this.db.run("DELETE FROM reports WHERE state='running'");
-      if (changes && reply) this.reply(reply);
+      if (changes && reply) return this.reply(reply);
     })();
   }
 
   private reply(markdown: string) {
     const { text, entities } = formatReply(markdown);
-    this.notify(text, undefined, entities);
+    return this.notify(text, undefined, entities);
   }
 
   document(name: string, data: Uint8Array) {
@@ -313,6 +318,7 @@ export class Inbox {
   }
 
   notify(text: string, reminder?: { id: number; due: number }, entities: Entity[] = []) {
+    const ids: number[] = [];
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + 4000, text.length);
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
@@ -323,6 +329,7 @@ export class Inbox {
           [chunk],
         );
         const spans = sliceEntities(entities, start, end);
+        ids.push(Number(lastInsertRowid));
         if (spans.length)
           this.db.run("INSERT INTO payloads(message,entities) VALUES (?,?)", [
             lastInsertRowid,
@@ -338,6 +345,8 @@ export class Inbox {
       start = end;
     }
     this.onOutput?.();
+    if (reminder) console.info(`pia: schedule ${reminder.id} -> outbox ${ids.join(",")}`);
+    return ids;
   }
 
   nextOutput(now = Date.now()) {

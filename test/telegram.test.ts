@@ -159,7 +159,7 @@ test("calendar weekdays use the configured IANA zone across weekends and DST", (
 test("reminders survive restart, coalesce missed intervals and advance atomically", () => {
   const plan = { kind: "reminder" as const, afterSeconds: 10, body: "tea", everyMinutes: 5 };
   const created = inbox.schedules.create(plan, "a", 0);
-  expect(inbox.schedules.create(plan, "a", 100)).toBe(created);
+  expect(inbox.schedules.create(plan, "a", 100)).toEqual(created);
   inbox.schedules.create({ ...plan, body: "once", everyMinutes: undefined }, "b", 0);
   expect(inbox.schedules.fire(9999)).toBe(false);
   inbox.close();

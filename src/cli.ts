@@ -2,6 +2,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { doctor, inspect, queries } from "./admin";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
 
@@ -13,7 +14,30 @@ if (args[0] !== "serve") {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
 }
-if (args.length === 1 && args[0] === "serve") {
+if (args.length === 1 && args[0] && queries.includes(args[0])) {
+  try {
+    console.log(await inspect(home, args[0]));
+  } catch {
+    console.error("无法连接 pia 服务，请检查 PIA_HOME 并运行 pia doctor。");
+    process.exitCode = 1;
+  }
+} else if (args.length === 1 && args[0] === "doctor") {
+  const report = await doctor(home);
+  console.log(report.text);
+  if (!report.ok) process.exitCode = 1;
+} else if (args[0] === "logs" && (args.length === 1 || (args.length === 2 && args[1] === "-f"))) {
+  const journal = Bun.which("journalctl");
+  if (!journal) {
+    console.error("pia logs 需要 systemd journalctl。");
+    process.exitCode = 1;
+  } else {
+    const child = Bun.spawn(
+      [journal, "-u", "pia", "--no-pager", "-n", "80", "-g", "^pia: ", ...args.slice(1)],
+      { stdout: "inherit", stderr: "inherit" },
+    );
+    process.exitCode = await child.exited;
+  }
+} else if (args.length === 1 && args[0] === "serve") {
   const controller = new AbortController();
   process.once("SIGINT", () => controller.abort());
   process.once("SIGTERM", () => controller.abort());
@@ -59,7 +83,7 @@ if (args.length === 1 && args[0] === "serve") {
   }
 } else {
   console.log(
-    'Usage: pia [serve | -p "prompt"]  (local TUI, Telegram or one shot; data: $PIA_HOME or ~/.pia)',
+    `Usage: pia [serve | -p "prompt" | ${queries.join(" | ")} | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

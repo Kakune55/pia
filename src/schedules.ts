@@ -86,7 +86,7 @@ export class Schedules {
     const old = this.db
       .query<Schedule, [string]>("SELECT * FROM schedules WHERE request=?")
       .get(key);
-    if (old) return describe(old);
+    if (old) return old;
     const { kind, target } = plan;
     const body = plan.body.trim();
     if (!body || body.length > 1000 || body.includes("\0"))
@@ -130,7 +130,7 @@ export class Schedules {
       );
     if (!saved) throw Error("定时安排保存失败。");
     this.onChange?.();
-    return describe(saved);
+    return saved;
   }
 
   list() {
@@ -193,6 +193,7 @@ export class Schedules {
   }
 
   private record(s: Schedule, now: number, state: string, task: number | null = null) {
+    console.info(`pia: schedule ${s.id} ${state}${task ? ` -> task ${task}` : ""}`);
     this.db.run("INSERT INTO schedule_runs(schedule,due,fired,state,task) VALUES (?,?,?,?,?)", [
       s.id,
       s.due,
@@ -403,7 +404,8 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
       }),
       async execute(id, args, _signal, _update, ctx) {
         const manager = ctx.sessionManager;
-        return result(plans.create(args, `${manager.getSessionId()}:${manager.getLeafId()}:${id}`));
+        const saved = plans.create(args, `${manager.getSessionId()}:${manager.getLeafId()}:${id}`);
+        return { ...result(describe(saved)), details: { id: saved.id } };
       },
     });
     pi.registerTool({

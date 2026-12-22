@@ -203,7 +203,10 @@ export class Terminal {
           (SELECT id FROM jobs WHERE state!='running' ORDER BY id DESC LIMIT 100)`);
       })();
       ready.resolve();
-      if (run.background) this.onReport?.();
+      if (run.background) {
+        console.info(`pia: job ${id} ${state}`);
+        this.onReport?.();
+      }
     })();
     await Promise.race([ready.promise, run.done]);
     if (run.background)

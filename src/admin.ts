@@ -1,0 +1,111 @@
+import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { Inbox } from "./inbox";
+import type { TaskManager } from "./tasks";
+import type { Terminal } from "./terminal";
+
+export const queries = ["status", "tasks", "jobs", "schedules", "runs", "outbox"];
+const socket = (home: string) => join(home, "run", "admin.sock");
+
+// Read through the owning process. Opening Inbox from another process would
+// contend with its exclusive lock and run crash recovery.
+export function startAdmin(
+  home: string,
+  session: Pick<AgentSession, "model" | "sessionId">,
+  inbox: Inbox,
+  tasks: TaskManager,
+  terminal: Terminal,
+) {
+  const dir = join(home, "run");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid?.())
+    throw Error("pia run directory must be private");
+  const unix = socket(home);
+  const old = lstatSync(unix, { throwIfNoEntry: false });
+  if (old) {
+    if (!old.isSocket()) throw Error("unexpected admin socket path");
+    unlinkSync(unix);
+  }
+  const server = Bun.serve({
+    unix,
+    development: false,
+    maxRequestBodySize: 1024,
+    fetch(request) {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/status": {
+          const counts = inbox.db
+            .query<
+              { workers: number; jobs: number; scheduled: number; pending: number; issues: number },
+              []
+            >(`SELECT
+            (SELECT count(*) FROM tasks WHERE state='running') workers,
+            (SELECT count(*) FROM jobs WHERE state='running') jobs,
+            (SELECT count(*) FROM schedules) scheduled,
+            (SELECT count(*) FROM outbox WHERE state IN ('pending','sending')) pending,
+            (SELECT count(*) FROM outbox WHERE state IN ('failed','unknown')) issues`)
+            .get();
+          return new Response(
+            [
+              `pia · PID ${process.pid} · 运行 ${Math.floor(process.uptime())} 秒`,
+              `Telegram 主会话 ${session.sessionId} · ${inbox.status()}`,
+              `模型 ${session.model?.provider}/${session.model?.id}`,
+              `运行中 Worker ${counts?.workers} · 命令 ${counts?.jobs} · 定时安排 ${counts?.scheduled}`,
+              `待投递 ${counts?.pending} · 异常 ${counts?.issues}`,
+            ].join("\n"),
+          );
+        }
+        case "/tasks":
+          return new Response(tasks.summary());
+        case "/jobs":
+          return new Response(terminal.summary());
+        case "/schedules":
+          return new Response(inbox.schedules.list());
+        case "/runs":
+          return new Response(inbox.schedules.runs());
+        case "/outbox":
+          return new Response(inbox.schedules.history());
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+  });
+  chmodSync(unix, 0o600);
+  return () => server.stop(true);
+}
+
+export async function inspect(home: string, query: string) {
+  if (!queries.includes(query)) throw Error("未知查询。");
+  const result = await fetch(`http://localhost/${query}`, {
+    unix: socket(home),
+    signal: AbortSignal.timeout(2500),
+    redirect: "error",
+  });
+  if (!result.ok) throw Error("服务查询失败。");
+  return (await result.text()).replace(/[\p{Cc}]/gu, (c) => (c === "\n" ? c : ""));
+}
+
+export async function doctor(home: string) {
+  const lines = [
+    `Bun ${Bun.version} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+    `数据目录 ${home}`,
+  ];
+  for (const tool of ["bash", "rg", "fd", "journalctl"])
+    lines.push(`${tool}: ${Bun.which(tool) ?? "未找到"}`);
+  for (const name of ["auth.json", "models.json", "settings.json", "telegram.env"]) {
+    const info = lstatSync(join(home, name), { throwIfNoEntry: false });
+    lines.push(
+      `${name}: ${!info ? "未找到（也可使用环境变量或默认值）" : !info.isFile() ? "非常规文件" : info.mode & 0o077 ? "建议收紧权限到 600" : "权限正常"}`,
+    );
+  }
+  try {
+    lines.push(await inspect(home, "status"));
+  } catch {
+    lines.push("无法连接常驻服务。检查 PIA_HOME、服务状态和 pia logs。");
+    return { ok: false, text: lines.join("\n") };
+  }
+  return { ok: true, text: lines.join("\n") };
+}

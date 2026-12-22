@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments } from "./attachments";
 import { Inbox, type Report } from "./inbox";
 import { scheduleTools } from "./schedules";
@@ -130,6 +131,24 @@ export async function runTelegram(
   }
   let cancelled = false;
   let userTurn = false;
+  let source = "assistant";
+  const identifiers: Record<string, string> = {
+    task_create: "task",
+    bash: "job",
+    send_file: "outbox",
+    schedule_create: "schedule",
+  };
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type === "tool_execution_start")
+      console.info(`pia: ${source} tool ${event.toolName}`);
+    if (event.type === "tool_execution_end") {
+      const type = identifiers[event.toolName];
+      const id = event.result?.details?.id;
+      console.info(
+        `pia: ${source} tool ${event.toolName} ${event.isError ? "failed" : "finished"}${type && Number.isSafeInteger(id) ? ` -> ${type} ${id}` : ""}`,
+      );
+    }
+  });
   const steered: NonNullable<ReturnType<Inbox["claimSteering"]>>[] = [];
   let submitting: Promise<void> | undefined;
   async function steer(minId: number) {
@@ -138,7 +157,7 @@ export async function runTelegram(
     try {
       if ((await session.steer(batch.text)) === "queued") {
         steered.push(batch);
-        console.info(`pia: updates ${batch.first}-${batch.last} queued for current turn`);
+        console.info(`pia: updates ${batch.first}-${batch.last} queued for ${source}`);
       } else inbox.restoreSteering(batch);
     } catch {
       inbox.restoreSteering(batch);
@@ -186,9 +205,19 @@ export async function runTelegram(
         continue;
       }
       const user = batch && "id" in batch ? batch : undefined;
-      const source = user
+      source = user
         ? `update ${user.id}`
-        : `reports ${reports.map((r) => r.taskId).join(",")}`;
+        : `reports ${reports
+            .map(({ taskId, body }) => {
+              if (taskId > 0) return `task ${taskId}`;
+              if (taskId < 0) return `schedule ${-taskId}`;
+              try {
+                const id = JSON.parse(body).id;
+                if (Number.isSafeInteger(id)) return `job ${id}`;
+              } catch {}
+              return "job";
+            })
+            .join(",")}`;
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       cancelled = false;
       userTurn = !!user;
@@ -233,18 +262,19 @@ export async function runTelegram(
         continue;
       }
       if (!reply) console.error(`pia: ${source} assistant turn failed`);
-      if (user) inbox.finish(user.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。");
-      else
-        inbox.finishReports(
-          reply === "[silent]"
-            ? ""
-            : (reply ??
-                (reports[0]?.taskId === 0
-                  ? "后台命令汇报失败，请用 /jobs 查看状态。"
-                  : reports.some((r) => r.taskId < 0)
-                    ? "定时检查或后台汇报未正常完成，请核实执行情况。"
-                    : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
-        );
+      const ids = user
+        ? inbox.finish(user.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。")
+        : inbox.finishReports(
+            reply === "[silent]"
+              ? ""
+              : (reply ??
+                  (reports[0]?.taskId === 0
+                    ? "后台命令汇报失败，请用 /jobs 查看状态。"
+                    : reports.some((r) => r.taskId < 0)
+                      ? "定时检查或后台汇报未正常完成，请核实执行情况。"
+                      : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
+          );
+      console.info(`pia: ${source} -> ${ids?.length ? `outbox ${ids.join(",")}` : "no reply"}`);
       output.wake();
     }
   }
@@ -269,7 +299,7 @@ export async function runTelegram(
             payload?.entities ? JSON.parse(payload.entities) : undefined,
           );
         inbox.delivery(next.id, "sent");
-        console.info(`pia: Telegram message ${sent.message_id} delivered`);
+        console.info(`pia: outbox ${next.id} -> Telegram message ${sent.message_id} delivered`);
       } catch (error) {
         if (!(error instanceof TelegramError)) throw error;
         if (error.code === 429) {
@@ -303,6 +333,7 @@ export async function runTelegram(
     inbox.schedules.onChange = undefined;
     inbox.onOutput = undefined;
     await Promise.allSettled([...loops, tasks?.close(), terminal?.close()]);
+    unsubscribe();
   }
 }
 
@@ -340,13 +371,22 @@ export async function serve(home: string, signal: AbortSignal) {
       await session.bindExtensions({});
       if (!session.model)
         throw Error("No model available. Run bun run pia and configure /login and /model.");
-      session.subscribe((event) => {
-        if (event.type === "tool_execution_start") console.info(`pia: tool ${event.toolName}`);
-      });
       console.info(
         `pia: Telegram polling started, model ${session.model.provider}/${session.model.id}`,
       );
-      await runTelegram(api, owner, session, inbox, signal, tasks, terminal);
+      let stopAdmin: (() => Promise<void>) | undefined;
+      try {
+        stopAdmin = startAdmin(home, session, inbox, tasks, terminal);
+      } catch {
+        console.warn(
+          "pia: local status socket unavailable; check run/ permissions and path length",
+        );
+      }
+      try {
+        await runTelegram(api, owner, session, inbox, signal, tasks, terminal);
+      } finally {
+        await stopAdmin?.();
+      }
     } finally {
       await runtime.dispose();
     }
