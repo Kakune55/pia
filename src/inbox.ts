@@ -3,6 +3,11 @@ import type { Update } from "./telegram";
 
 type Input = { id: number; body: string; received: number };
 type Output = { id: number; body: string };
+export type Report = { id: number; taskId: number; body: string };
+interface TaskControls {
+  summary(): string;
+  cancel(id: number): string;
+}
 
 export function batchDelay(first: number, last: number, now: number) {
   return Math.max(0, Math.min(first + 8000, last + 5000) - now);
@@ -10,7 +15,7 @@ export function batchDelay(first: number, last: number, now: number) {
 
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
-  private readonly db: Database;
+  readonly db: Database;
 
   constructor(
     file: string,
@@ -25,6 +30,7 @@ export class Inbox {
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, body TEXT, state TEXT);
+        CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, taskId INTEGER, body TEXT, state TEXT);
         COMMIT;
       `);
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
@@ -33,10 +39,12 @@ export class Inbox {
       db.run("INSERT OR IGNORE INTO channel VALUES (?,0)", [owner]);
       db.transaction(() => {
         const interrupted = db.run("UPDATE inbox SET state='interrupted' WHERE state='running'");
+        const reports = db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
         const unknown = db.run("UPDATE outbox SET state='unknown' WHERE state='sending'");
         if (interrupted.changes)
           this.notify("上次处理消息时服务中断了。为避免重复操作，我没有自动重做，请核对后再继续。");
         if (unknown.changes) this.notify("上次有回复未能确认送达。可以向我询问上次的结果。");
+        if (reports.changes) this.notify("上次汇报任务时服务中断了。请用 /tasks 查看任务状态。");
       })();
     } catch (error) {
       db.close();
@@ -48,7 +56,7 @@ export class Inbox {
     return this.db.query<{ offset: number }, []>("SELECT offset FROM channel").get()?.offset ?? 0;
   }
 
-  accept(updates: Update[], now = Date.now()) {
+  accept(updates: Update[], now = Date.now(), tasks?: TaskControls) {
     return this.db.transaction(() => {
       let stop = false;
       let offset = this.offset;
@@ -65,14 +73,23 @@ export class Inbox {
         const text = m.text?.trim();
         if (!text) {
           this.notify("目前只支持文字私聊。");
+        } else if (text === "/tasks" && tasks) {
+          this.notify(tasks.summary());
+        } else if (/^\/cancel \d+$/.test(text) && tasks) {
+          this.notify(tasks.cancel(Number(text.slice(8))));
         } else if (text === "/stop" || text === "/cancel") {
           stop = true;
           this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
-          this.notify("已清空等待中的消息，并请求停止当前执行。");
+          this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
+          this.notify(
+            "已清空待处理消息并请求停止主会话。后台任务请用 /tasks 查看、/cancel 编号 停止。",
+          );
         } else if (text === "/status") {
           const state = this.db
             .query<{ state: string }, []>(
-              "SELECT state FROM inbox WHERE state IN ('pending','running') ORDER BY state DESC LIMIT 1",
+              `SELECT state FROM inbox WHERE state IN ('pending','running')
+               UNION ALL SELECT state FROM reports WHERE state='running'
+               ORDER BY state DESC LIMIT 1`,
             )
             .get()?.state;
           this.notify(
@@ -83,7 +100,9 @@ export class Inbox {
                 : "当前空闲。",
           );
         } else if (text === "/start") {
-          this.notify("我是 pia。直接发消息就好。/status 查看状态，/stop 停止并清空等待中的消息。");
+          this.notify(
+            "我是 pia。直接发消息就好。/status 查看主会话，/stop 停止主会话，/tasks 查看任务，/cancel 编号 取消指定任务。",
+          );
         } else {
           const ref = m.reply_to_message ? `，回复 #${m.reply_to_message.message_id}` : "";
           this.db.run("INSERT INTO inbox VALUES (?, ?, ?, 'pending')", [
@@ -116,6 +135,26 @@ export class Inbox {
       if (!this.db.query("SELECT 1 FROM inbox WHERE id=? AND state='running'").get(id)) return;
       this.db.run("DELETE FROM inbox WHERE state='running'");
       this.notify(text);
+    })();
+  }
+
+  report(taskId: number, body: string) {
+    this.db.run("INSERT INTO reports(taskId,body,state) VALUES (?,?,'pending')", [taskId, body]);
+  }
+
+  claimReports() {
+    return this.db
+      .query<Report, []>(`UPDATE reports SET state='running'
+      WHERE id IN (SELECT id FROM reports WHERE state='pending' ORDER BY id LIMIT 8)
+      RETURNING id,taskId,body`)
+      .all()
+      .sort((a, b) => a.id - b.id);
+  }
+
+  finishReports(reply: string) {
+    this.db.transaction(() => {
+      const { changes } = this.db.run("DELETE FROM reports WHERE state='running'");
+      if (changes && reply) this.notify(reply);
     })();
   }
 

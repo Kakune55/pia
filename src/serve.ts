@@ -1,8 +1,10 @@
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
-import { Inbox } from "./inbox";
+import { Inbox, type Report } from "./inbox";
 import { openRuntime, prepareHome } from "./session";
+import { assistantTools } from "./task-tools";
+import { TaskManager } from "./tasks";
 import { Telegram, TelegramError, telegramConfig } from "./telegram";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
@@ -25,9 +27,21 @@ class Wakeup {
   }
 }
 
-async function answer(session: AgentSession, text: string) {
+async function answer(session: AgentSession, input: string | Report[]) {
   try {
-    await session.prompt(text, { expandPromptTemplates: false });
+    if (typeof input === "string") {
+      await session.prompt(input, { expandPromptTemplates: false });
+    } else {
+      await session.sendCustomMessage(
+        {
+          customType: "pia:worker",
+          display: false,
+          content: input.map((report) => `[pia:worker] ${report.body}`).join("\n"),
+          details: input.map(({ id, taskId }) => ({ id, taskId })),
+        },
+        { triggerTurn: true, deliverAs: "followUp" },
+      );
+    }
     const last = session.messages.at(-1);
     if (last?.role === "assistant" && last.stopReason === "stop") {
       return session.getLastAssistantText()?.trim() || "这次没有生成文字回复。";
@@ -44,6 +58,7 @@ export async function runTelegram(
   session: AgentSession,
   inbox: Inbox,
   signal: AbortSignal,
+  tasks?: TaskManager,
 ) {
   const shutdown = new AbortController();
   const closed = AbortSignal.any([signal, shutdown.signal]);
@@ -68,7 +83,7 @@ export async function runTelegram(
         const updates = await api.poll(inbox.offset, closed);
         backoff = 1;
         if (closed.aborted || !updates.length) continue;
-        const cancel = inbox.accept(updates);
+        const cancel = inbox.accept(updates, Date.now(), tasks);
         if (cancel) cancelTurn();
         input.wake();
         output.wake();
@@ -90,20 +105,29 @@ export async function runTelegram(
   async function respond() {
     while (!closed.aborted) {
       const batch = inbox.nextBatch();
-      if (!batch || "delay" in batch) {
+      const reports = batch ? [] : inbox.claimReports();
+      if (!reports.length && (!batch || "delay" in batch)) {
         await input.wait(batch?.delay);
         continue;
       }
-      console.info(`pia: update ${batch.id} -> session ${session.sessionId}`);
+      const user = batch?.id !== undefined ? batch : undefined;
+      const source = user
+        ? `update ${user.id}`
+        : `reports ${reports.map((r) => r.taskId).join(",")}`;
+      console.info(`pia: ${source} -> session ${session.sessionId}`);
       cancelled = false;
-      const reply = await answer(session, batch.text);
+      const reply = await answer(session, user?.text ?? reports);
       if (closed.aborted) return;
       if (cancelled) {
-        console.info(`pia: update ${batch.id} cancelled`);
+        console.info(`pia: ${source} cancelled`);
         continue;
       }
-      if (!reply) console.error(`pia: update ${batch.id} assistant turn failed`);
-      inbox.finish(batch.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。");
+      if (!reply) console.error(`pia: ${source} assistant turn failed`);
+      if (user) inbox.finish(user.id, reply ?? "这次执行没有正常完成。请检查模型与登录配置。");
+      else
+        inbox.finishReports(
+          reply === "[silent]" ? "" : (reply ?? "有后台任务更新，汇报失败。请用 /tasks 查看。"),
+        );
       output.wake();
     }
   }
@@ -136,12 +160,13 @@ export async function runTelegram(
     }
   }
 
+  if (!closed.aborted) tasks?.start(() => input.wake());
   const loops = [receive(), respond(), deliver()];
   try {
     await Promise.all(loops);
   } finally {
     shutdown.abort();
-    await Promise.allSettled(loops);
+    await Promise.allSettled([...loops, tasks?.close()]);
   }
 }
 
@@ -158,7 +183,13 @@ export async function serve(home: string, signal: AbortSignal) {
       cwd,
       join(sessions, `telegram-${bot.id}-${owner}`),
     );
-    const runtime = await openRuntime({ home, role: "assistant", manager });
+    const tasks = new TaskManager(home, inbox);
+    const runtime = await openRuntime({
+      home,
+      role: "assistant",
+      manager,
+      extensions: [assistantTools(tasks)],
+    });
     try {
       const session = runtime.session;
       await session.bindExtensions({});
@@ -170,7 +201,7 @@ export async function serve(home: string, signal: AbortSignal) {
       console.info(
         `pia: Telegram polling started, model ${session.model.provider}/${session.model.id}`,
       );
-      await runTelegram(api, owner, session, inbox, signal);
+      await runTelegram(api, owner, session, inbox, signal, tasks);
     } finally {
       await runtime.dispose();
     }

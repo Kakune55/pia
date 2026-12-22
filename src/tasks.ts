@@ -1,0 +1,244 @@
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { Inbox } from "./inbox";
+import { openRuntime } from "./session";
+import { type Decision, workerTools } from "./task-tools";
+
+interface Request {
+  title: string;
+  instructions: string;
+  cwd?: string;
+}
+interface Task extends Request {
+  id: number;
+  cwd: string;
+  state: "pending" | "running" | "interrupted" | "cancelled" | Decision["state"];
+  detail: string;
+  file: string | null;
+  input: string;
+}
+interface Run {
+  done: Promise<void>;
+  session?: AgentSession;
+  decision?: Decision;
+  stopped: boolean;
+}
+type WorkerOptions = Pick<Parameters<typeof openRuntime>[0], "model" | "tools" | "extensions">;
+const maxWorkers = 2;
+
+// One manager per bound conversation. The inbox owns the exclusive SQLite connection.
+export class TaskManager {
+  private readonly db;
+  private readonly active = new Map<number, Run>();
+  private wake?: () => void;
+  private closing = false;
+
+  constructor(
+    private readonly home: string,
+    private readonly inbox: Inbox,
+    private readonly options: WorkerOptions = {},
+  ) {
+    this.db = inbox.db;
+    this.db.exec(`CREATE TABLE IF NOT EXISTS tasks (
+      id INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL, instructions TEXT NOT NULL, cwd TEXT NOT NULL,
+      state TEXT NOT NULL, file TEXT, input TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+    )`);
+    this.db.transaction(() => {
+      const rows = this.db
+        .query<{ id: number }, []>("SELECT id FROM tasks WHERE state='running'")
+        .all();
+      for (const { id } of rows)
+        this.settle(id, "interrupted", "进程中断，继续前请核实外部操作是否已经生效。");
+    })();
+  }
+
+  start(wake: () => void) {
+    this.wake = wake;
+    this.schedule();
+  }
+
+  get(id: number) {
+    const task = this.db.query<Task, [number]>("SELECT * FROM tasks WHERE id=?").get(id);
+    if (!task) throw Error("找不到任务");
+    return task;
+  }
+
+  list() {
+    return this.db
+      .query<Pick<Task, "id" | "title" | "state">, []>(`SELECT id,title,state FROM tasks
+      ORDER BY state IN ('running','pending','waiting') DESC,id DESC LIMIT 30`)
+      .all();
+  }
+
+  summary() {
+    return (
+      this.list()
+        .map((t) => `#${t.id} [${t.state}] ${t.title}`)
+        .join("\n") || "暂无任务。"
+    );
+  }
+
+  create({ title, instructions, cwd }: Request, key: string) {
+    if (this.closing) throw Error("服务正在退出");
+    const path = resolve(this.home, "workspace", cwd ?? ".");
+    if (!statSync(path).isDirectory()) throw Error("需要一个已存在的目录");
+    this.db.run(
+      `INSERT OR IGNORE INTO tasks(request,title,instructions,cwd,state,input)
+      VALUES (?,?,?,?,'pending',?)`,
+      [key, title, instructions, path, instructions],
+    );
+    const task = this.db
+      .query<{ id: number; state: string }, [string]>("SELECT id,state FROM tasks WHERE request=?")
+      .get(key);
+    this.schedule();
+    return task;
+  }
+
+  private requeue(task: Task, message: string) {
+    if (task.file && !existsSync(task.file)) {
+      throw Error("原会话文件缺失。请核对操作结果和任务记录，再决定是否另建任务。");
+    }
+    this.db.transaction(() => {
+      this.db.run("DELETE FROM reports WHERE taskId=? AND state='pending'", [task.id]);
+      this.db.run("UPDATE tasks SET state='pending', input=?, detail='' WHERE id=?", [
+        task.file ? message : `${task.instructions}\n\n补充：${message}`,
+        task.id,
+      ]);
+    })();
+    this.schedule();
+    return "已排队";
+  }
+
+  resume(id: number, message: string) {
+    const task = this.get(id);
+    if (!["completed", "interrupted", "failed"].includes(task.state)) throw Error("该任务不能续做");
+    return this.requeue(task, message);
+  }
+
+  async send(id: number, message: string) {
+    const task = this.get(id);
+    if (task.state === "waiting") return this.requeue(task, message);
+    const run = this.active.get(id);
+    if (task.state === "pending" || (task.state === "running" && run && !run.session)) {
+      this.db.run("UPDATE tasks SET input=input || ? WHERE id=?", [`\n\n补充：${message}`, id]);
+      return "已补充";
+    }
+    if (task.state !== "running" || !run?.session?.isStreaming || run.stopped || run.decision)
+      throw Error("当前无法插入指令，请核对任务状态");
+    return run.session.steer(message);
+  }
+
+  cancel(id: number) {
+    const cancelled = this.db.transaction(() => {
+      const changed = this.db.run(
+        `UPDATE tasks SET state='cancelled'
+        WHERE id=? AND state IN ('pending','running','waiting','interrupted')`,
+        [id],
+      );
+      if (!changed.changes) return false;
+      this.db.run("DELETE FROM reports WHERE taskId=? AND state='pending'", [id]);
+      return true;
+    })();
+    if (!cancelled) return `#${id} 不存在或已结束。`;
+    const run = this.active.get(id);
+    if (run) {
+      run.stopped = true;
+      void run.session?.abort().catch(() => console.error(`pia: task ${id} abort failed`));
+    }
+    return `已取消 #${id}。已执行的操作不会回滚。`;
+  }
+
+  private schedule() {
+    if (!this.wake || this.closing || this.active.size >= maxWorkers) return;
+    const queued = this.db
+      .query<Task, [number]>("SELECT * FROM tasks WHERE state='pending' ORDER BY id LIMIT ?")
+      .all(maxWorkers);
+    for (const task of queued) {
+      if (this.active.size >= maxWorkers) break;
+      if (this.active.has(task.id)) continue;
+      this.db.run("UPDATE tasks SET state='running' WHERE id=?", [task.id]);
+      const run: Run = { done: Promise.resolve(), stopped: false };
+      this.active.set(task.id, run);
+      run.done = Promise.resolve()
+        .then(() => this.execute(task, run))
+        .catch(() => {
+          console.error(`pia: task ${task.id} execution failed`);
+          if (!this.closing) this.settle(task.id, "interrupted", "执行异常，需核对任务进度。");
+        })
+        .finally(() => {
+          this.active.delete(task.id);
+          this.schedule();
+        });
+    }
+  }
+
+  private report(id: number, state: string, detail: string) {
+    const task = this.get(id);
+    this.inbox.report(id, JSON.stringify({ id, title: task.title, state, detail }));
+    this.wake?.();
+  }
+
+  private settle(id: number, state: Task["state"], detail: string) {
+    this.db.transaction(() => {
+      const updated = this.db.run(
+        `UPDATE tasks SET state=?,detail=? WHERE id=? AND state='running'`,
+        [state, detail, id],
+      );
+      if (updated.changes) this.report(id, state, detail);
+    })();
+  }
+
+  private async execute(task: Task, run: Run) {
+    if (run.stopped) return;
+    const dir = join(this.home, "sessions", "workers");
+    if (task.file && !existsSync(task.file)) throw Error("Missing worker history");
+    const manager = task.file
+      ? SessionManager.open(task.file, dir)
+      : SessionManager.create(task.cwd, dir);
+    const file = manager.getSessionFile();
+    if (!file) throw Error("Worker requires a persistent session");
+    const tools = workerTools(
+      () => run.stopped || !!run.decision,
+      (body) => this.report(task.id, "message", body),
+      (decision) => {
+        if (run.session?.pendingMessageCount) throw Error("有新的补充指令，请先处理再提交。");
+        run.decision = decision;
+      },
+    );
+    const runtime = await openRuntime({
+      ...this.options,
+      home: this.home,
+      role: "worker",
+      manager,
+      extensions: [...(this.options.extensions ?? []), tools],
+    });
+    try {
+      const session = runtime.session;
+      await session.bindExtensions({});
+      if (run.stopped) return;
+      session.subscribe((event) => {
+        if (event.type === "tool_execution_start")
+          console.info(`pia: task ${task.id} tool ${event.toolName}`);
+      });
+      this.db.run("UPDATE tasks SET file=? WHERE id=?", [file, task.id]);
+      run.session = session;
+      console.info(`pia: task ${task.id} -> worker ${session.sessionId}`);
+      await session.prompt(this.get(task.id).input, { expandPromptTemplates: false });
+      if (run.stopped) return;
+      if (run.decision) this.settle(task.id, run.decision.state, run.decision.detail);
+      else this.settle(task.id, "interrupted", "Worker 未明确提交结果，请核查后决定是否继续。");
+    } finally {
+      await runtime.dispose();
+    }
+  }
+
+  async close() {
+    this.closing = true;
+    const runs = [...this.active.values()];
+    for (const run of runs) run.stopped = true;
+    await Promise.allSettled(runs.map((run) => run.session?.abort()));
+    await Promise.all(runs.map((run) => run.done));
+  }
+}
