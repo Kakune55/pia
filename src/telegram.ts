@@ -13,6 +13,7 @@ export interface Update {
   update_id: number;
   message?: {
     message_id: number;
+    forward_origin?: unknown;
     chat: { id: number; type: string };
     from?: { id: number; is_bot: boolean };
     text?: string;

@@ -20,7 +20,7 @@ export function batchDelay(first: number, last: number, now: number) {
 export class Inbox {
   readonly db: Database;
   readonly schedules: Schedules;
-  onDocument?: () => void;
+  onOutput?: () => void;
 
   constructor(
     file: string,
@@ -129,6 +129,15 @@ export class Inbox {
           );
           if (!changes)
             this.notify("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
+        } else if (/^\/approve(?:\s|$)/.test(text)) {
+          const match = /^\/approve ([1-9]\d*) ([0-9a-f]{8})$/.exec(text);
+          this.notify(
+            match && !m.forward_origin
+              ? this.schedules.approve(Number(match[1]), String(match[2]), now)
+              : "请本人直接发送授权请求中的完整确认命令。",
+          );
+        } else if (/^\/runs(?: [1-9]\d*)?$/.test(text)) {
+          this.notify(this.schedules.runs(text === "/runs" ? undefined : Number(text.slice(6))));
         } else if (text === "/schedules") {
           this.notify(this.schedules.list());
         } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
@@ -165,7 +174,7 @@ export class Inbox {
           );
         } else if (text === "/start" || text === "/help") {
           this.notify(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
           );
         } else {
           const reply = m.reply_to_message;
@@ -288,7 +297,7 @@ export class Inbox {
       ]);
       return Number(lastInsertRowid);
     })();
-    this.onDocument?.();
+    this.onOutput?.();
     return id;
   }
 
@@ -325,6 +334,7 @@ export class Inbox {
       }
       start = end;
     }
+    this.onOutput?.();
   }
 
   nextOutput(now = Date.now()) {

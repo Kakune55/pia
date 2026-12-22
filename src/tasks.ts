@@ -12,6 +12,7 @@ interface Request {
 }
 interface Task extends Request {
   id: number;
+  generation: number;
   cwd: string;
   state: "pending" | "running" | "interrupted" | "cancelled" | Decision["state"];
   detail: string;
@@ -46,12 +47,15 @@ export class TaskManager {
       state TEXT NOT NULL, file TEXT, input TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
     )`);
     this.db.transaction(() => {
+      if (!this.db.query("SELECT 1 FROM pragma_table_info('tasks') WHERE name='generation'").get())
+        this.db.exec("ALTER TABLE tasks ADD COLUMN generation INTEGER NOT NULL DEFAULT 1");
       const rows = this.db
         .query<{ id: number }, []>("SELECT id FROM tasks WHERE state='running'")
         .all();
       for (const { id } of rows)
         this.settle(id, "interrupted", "进程中断，继续前请核实外部操作是否已经生效。");
     })();
+    inbox.schedules.tasks = this;
   }
 
   start(wake: () => void) {
@@ -80,7 +84,13 @@ export class TaskManager {
     );
   }
 
-  create({ title, instructions, cwd }: Request, key: string) {
+  create(request: Request, key: string) {
+    const task = this.enqueue(request, key);
+    this.schedule();
+    return task;
+  }
+
+  private enqueue({ title, instructions, cwd }: Request, key: string) {
     if (this.closing) throw Error("服务正在退出");
     const path = resolve(this.home, "workspace", cwd ?? ".");
     if (!statSync(path).isDirectory()) throw Error("需要一个已存在的目录");
@@ -92,21 +102,46 @@ export class TaskManager {
     const task = this.db
       .query<{ id: number; state: string }, [string]>("SELECT id,state FROM tasks WHERE request=?")
       .get(key);
-    this.schedule();
+    if (!task) throw Error("创建任务失败。");
     return task;
   }
 
-  private requeue(task: Task, message: string) {
+  // Called inside the scheduler's transaction. Dispatch only after commit.
+  enqueueScheduled(
+    title: string,
+    body: string,
+    key: string,
+    target: number | null,
+    generation: number | null,
+  ) {
+    if (target === null) return this.enqueue({ title, instructions: body }, key).id;
+    const task = this.get(target);
+    if (
+      task.generation !== generation ||
+      !["completed", "waiting"].includes(task.state) ||
+      !task.file
+    )
+      throw Error("原任务已变化，需重新核对。");
+    this.queueContinuation(task, body, true);
+    return target;
+  }
+
+  private queueContinuation(task: Task, message: string, keepReports = false) {
     if (task.file && !existsSync(task.file)) {
       throw Error("原会话文件缺失。请核对操作结果和任务记录，再决定是否另建任务。");
     }
     this.db.transaction(() => {
-      this.db.run("DELETE FROM reports WHERE taskId=? AND state='pending'", [task.id]);
-      this.db.run("UPDATE tasks SET state='pending', input=?, detail='' WHERE id=?", [
-        task.file ? message : `${task.instructions}\n\n补充：${message}`,
-        task.id,
-      ]);
+      if (!keepReports)
+        this.db.run("DELETE FROM reports WHERE taskId=? AND state='pending'", [task.id]);
+      this.db.run(
+        "UPDATE tasks SET state='pending', input=?, detail='',generation=generation+1 WHERE id=?",
+        [task.file ? message : `${task.instructions}\n\n补充：${message}`, task.id],
+      );
     })();
+  }
+
+  private requeue(task: Task, message: string) {
+    this.queueContinuation(task, message);
     this.schedule();
     return "已排队";
   }
@@ -138,6 +173,7 @@ export class TaskManager {
         [id],
       );
       if (!changed.changes) return false;
+      this.inbox.schedules.taskState(id, "cancelled");
       this.db.run("DELETE FROM reports WHERE taskId=? AND state='pending'", [id]);
       return true;
     })();
@@ -150,7 +186,7 @@ export class TaskManager {
     return `已取消 #${id}。已执行的操作不会回滚。`;
   }
 
-  private schedule() {
+  schedule() {
     if (!this.wake || this.closing || this.active.size >= maxWorkers) return;
     const queued = this.db
       .query<Task, [number]>("SELECT * FROM tasks WHERE state='pending' ORDER BY id LIMIT ?")
@@ -159,6 +195,7 @@ export class TaskManager {
       if (this.active.size >= maxWorkers) break;
       if (this.active.has(task.id)) continue;
       this.db.run("UPDATE tasks SET state='running' WHERE id=?", [task.id]);
+      this.inbox.schedules.taskState(task.id, "running");
       const run: Run = { done: Promise.resolve(), stopped: false };
       this.active.set(task.id, run);
       run.done = Promise.resolve()
@@ -186,7 +223,10 @@ export class TaskManager {
         `UPDATE tasks SET state=?,detail=? WHERE id=? AND state='running'`,
         [state, detail, id],
       );
-      if (updated.changes) this.report(id, state, detail);
+      if (updated.changes) {
+        this.inbox.schedules.taskState(id, state);
+        this.report(id, state, detail);
+      }
     })();
   }
 

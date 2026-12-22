@@ -2,14 +2,14 @@ import { statfsSync } from "node:fs";
 import { loadavg, uptime } from "node:os";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { calendarNext, type Timing, timing, timingSchema } from "./calendar";
 import type { Inbox } from "./inbox";
+import type { TaskManager } from "./tasks";
 
-interface Plan {
-  kind: "reminder" | "check";
+interface Plan extends Timing {
+  kind: "reminder" | "check" | "worker";
   body: string;
-  at?: string;
-  afterSeconds?: number;
-  everyMinutes?: number;
+  target?: number;
 }
 interface Schedule {
   id: number;
@@ -17,6 +17,12 @@ interface Schedule {
   body: string;
   due: number;
   period: number;
+  cron: string | null;
+  timezone: string | null;
+  target: number | null;
+  generation: number | null;
+  approval: string | null;
+  expires: number | null;
 }
 
 export function localTime(ms: number) {
@@ -24,15 +30,30 @@ export function localTime(ms: number) {
 }
 
 function describe(s: Schedule) {
-  const repeat = s.period ? `，每 ${s.period / 60000} 分钟` : "";
-  return `#${s.id} ${s.kind === "reminder" ? "提醒" : "检查"} · ${localTime(s.due)}${repeat}\n${s.body}`;
+  const repeat = s.cron
+    ? `，Cron ${s.cron} (${s.timezone})`
+    : s.period
+      ? `，每 ${s.period / 60000} 分钟`
+      : "";
+  const label =
+    s.kind === "worker"
+      ? s.target
+        ? `续做任务 #${s.target}`
+        : "新建后台任务"
+      : s.kind === "reminder"
+        ? "提醒"
+        : "检查";
+  return `#${s.id} ${label}${s.approval ? "（未启用，待本人确认）" : ""} · ${localTime(s.due)}${repeat}\n${s.body}`;
 }
 
 export class Schedules {
+  tasks?: TaskManager;
   onChange?: () => void;
   delay(now = Date.now()) {
     const due = this.db
-      .query<{ due: number }, []>("SELECT due FROM schedules ORDER BY due LIMIT 1")
+      .query<{ due: number }, []>(
+        "SELECT coalesce(expires,due) AS due FROM schedules ORDER BY 1 LIMIT 1",
+      )
       .get()?.due;
     return due === undefined ? undefined : Math.max(1, Math.min(60000, due - now));
   }
@@ -43,6 +64,20 @@ export class Schedules {
       id INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT UNIQUE NOT NULL,
       kind TEXT NOT NULL, body TEXT NOT NULL, due INTEGER NOT NULL, period INTEGER NOT NULL
     )`);
+    this.db.transaction(() => {
+      if (!this.db.query("SELECT 1 FROM pragma_table_info('schedules') WHERE name='cron'").get())
+        this.db.exec(`ALTER TABLE schedules ADD COLUMN cron TEXT;
+          ALTER TABLE schedules ADD COLUMN timezone TEXT;
+          ALTER TABLE schedules ADD COLUMN target INTEGER;
+          ALTER TABLE schedules ADD COLUMN generation INTEGER;
+          ALTER TABLE schedules ADD COLUMN approval TEXT;
+          ALTER TABLE schedules ADD COLUMN expires INTEGER;`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS schedule_runs (
+        schedule INTEGER NOT NULL,due INTEGER NOT NULL,fired INTEGER NOT NULL,
+        task INTEGER,state TEXT NOT NULL,PRIMARY KEY(schedule,due)
+      );
+      CREATE INDEX IF NOT EXISTS runs_task ON schedule_runs(task,state);`);
+    })();
   }
 
   create(plan: Plan, key: string, now = Date.now()) {
@@ -50,28 +85,59 @@ export class Schedules {
       .query<Schedule, [string]>("SELECT * FROM schedules WHERE request=?")
       .get(key);
     if (old) return describe(old);
-    const { at, afterSeconds, everyMinutes = 0, kind } = plan;
+    const { kind, target } = plan;
     const body = plan.body.trim();
-    if (!body || body.length > 1000) throw Error("内容应为 1–1000 个字符。");
-    if ((at === undefined) === (afterSeconds === undefined))
-      throw Error("必须且只能指定 at 或 afterSeconds。");
-    if (at !== undefined && !/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(at))
-      throw Error("at 需带时区，如 2027-01-01T09:00:00+08:00。");
-    const due = at !== undefined ? Date.parse(at) : now + Number(afterSeconds) * 1000;
-    if (!Number.isFinite(due) || due <= now || due > now + 10 * 366 * 86400000)
-      throw Error("时间应在未来十年内。");
-    if (
-      everyMinutes &&
-      (!Number.isInteger(everyMinutes) || everyMinutes < 5 || everyMinutes > 525600)
-    )
-      throw Error("重复间隔应为 5 到 525600 分钟。");
-    const period = everyMinutes * 60000;
-    const { lastInsertRowid } = this.db.run(
-      "INSERT INTO schedules(request,kind,body,due,period) VALUES (?,?,?,?,?)",
-      [key, kind, body, due, period],
-    );
+    if (!body || body.length > 1000 || body.includes("\0"))
+      throw Error("内容应为 1–1000 个字符，不含空字符。");
+    const { due, period, cron, timezone } = timing(plan, now);
+    if (kind === "worker" && !this.tasks) throw Error("后台任务服务不可用。");
+    if (target !== undefined && (kind !== "worker" || period || cron))
+      throw Error("仅一次性 Worker 可指定续做任务。");
+    const task = target === undefined ? undefined : this.tasks?.get(target);
+    if (task && (!["completed", "waiting"].includes(task.state) || !task.file))
+      throw Error("只能定时续做已完成或等待回答的任务。中断或失败需先核查。");
+    const approval = kind === "worker" ? crypto.randomUUID().slice(0, 8) : null;
+    const expires = approval ? Math.min(due, now + 24 * 3600000) : null;
+    const description = this.db.transaction(() => {
+      const { lastInsertRowid } = this.db.run(
+        `INSERT INTO schedules(request,kind,body,due,period,cron,timezone,target,generation,approval,expires)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+          key,
+          kind,
+          body,
+          due,
+          period,
+          cron,
+          timezone,
+          target ?? null,
+          task?.generation ?? null,
+          approval,
+          expires,
+        ],
+      );
+      const id = Number(lastInsertRowid);
+      const description = describe({
+        id,
+        kind,
+        body,
+        due,
+        period,
+        cron,
+        timezone,
+        target: target ?? null,
+        generation: task?.generation ?? null,
+        approval,
+        expires,
+      });
+      if (approval && expires !== null)
+        this.inbox.notify(
+          `定时 Worker 授权请求 · 可使用当前账户的文件和 Shell 权限\n${description}${task ? `\n原任务：${task.title}，工作目录：${task.cwd}` : ""}\n\n${period || cron ? "确认后将周期执行，直到取消。" : "仅执行一次。"}\n确认截止：${localTime(expires)}\n确认启用：/approve ${id} ${approval}\n拒绝：/unschedule ${id}`,
+        );
+      return description;
+    })();
     this.onChange?.();
-    return describe({ id: Number(lastInsertRowid), kind, body, due, period });
+    return description;
   }
 
   list() {
@@ -82,6 +148,98 @@ export class Schedules {
         .map(describe)
         .join("\n\n") || "暂无定时安排。"
     );
+  }
+
+  approve(id: number, code: string, now: number) {
+    const { changes } = this.db.run(
+      `UPDATE schedules SET approval=NULL,expires=NULL
+      WHERE id=? AND kind='worker' AND approval=? AND expires>?`,
+      [id, code, now],
+    );
+    if (!changes) return "确认无效、已过期或已处理。请用 /schedules 核对。";
+    this.onChange?.();
+    return `已启用定时安排 #${id}。用 /unschedule ${id} 取消后续触发。`;
+  }
+
+  taskState(task: number, state: string) {
+    this.db.run(
+      "UPDATE schedule_runs SET state=? WHERE task=? AND state IN ('pending','running')",
+      [state, task],
+    );
+  }
+
+  runs(id?: number) {
+    const rows = this.db
+      .query<
+        { schedule: number; due: number; fired: number; task: number | null; state: string },
+        [number | null, number | null]
+      >(
+        "SELECT * FROM schedule_runs WHERE ? IS NULL OR schedule=? ORDER BY fired DESC,due DESC,schedule DESC LIMIT 20",
+      )
+      .all(id ?? null, id ?? null);
+    const labels: Record<string, string> = {
+      pending: "排队中",
+      running: "执行中",
+      completed: "完成",
+      waiting: "等待回答",
+      cancelled: "已取消",
+      interrupted: "中断",
+      failed: "失败",
+      skipped: "跳过：上一轮尚未结束或中断待核实",
+      blocked: "未启动：需核对原任务或工作目录",
+      expired: "确认过期",
+    };
+    return (
+      rows
+        .map(
+          (r) =>
+            `安排 #${r.schedule} · ${localTime(r.due)}${r.fired - r.due >= 60000 ? `（补触发 ${localTime(r.fired)}）` : ""} · ${labels[r.state] ?? r.state}${r.task ? ` · 任务 #${r.task}` : ""}`,
+        )
+        .join("\n") || "暂无定时 Worker 执行记录。"
+    );
+  }
+
+  private record(s: Schedule, now: number, state: string, task: number | null = null) {
+    this.db.run("INSERT INTO schedule_runs(schedule,due,fired,state,task) VALUES (?,?,?,?,?)", [
+      s.id,
+      s.due,
+      now,
+      state,
+      task,
+    ]);
+  }
+
+  private launch(s: Schedule, now: number) {
+    const tasks = this.tasks;
+    if (!tasks) throw Error("Worker service unavailable");
+    const previous = this.db
+      .query<
+        { task: number; state: string },
+        [number]
+      >(`SELECT t.id AS task,t.state FROM schedule_runs r JOIN tasks t ON t.id=r.task
+      WHERE r.schedule=? AND r.task IS NOT NULL ORDER BY r.due DESC LIMIT 1`)
+      .get(s.id);
+    if (previous && ["pending", "running", "waiting", "interrupted"].includes(previous.state)) {
+      this.record(s, now, "skipped");
+      return;
+    }
+    let id: number;
+    try {
+      id = tasks.enqueueScheduled(
+        `定时 #${s.id} · ${s.body.slice(0, 70)}`,
+        s.body,
+        `schedule:${s.id}:${s.due}`,
+        s.target,
+        s.generation,
+      );
+    } catch {
+      this.record(s, now, "blocked");
+      this.inbox.notify(
+        `定时安排 #${s.id} 未能启动。请核对原任务是否已变化、会话文件和工作目录是否可用。`,
+      );
+      return;
+    }
+    this.record(s, now, "pending", id);
   }
 
   history() {
@@ -136,12 +294,21 @@ export class Schedules {
   // separate namespace for scheduled checks; Worker IDs are always positive.
   fire(now = Date.now()) {
     const due = this.db
-      .query<Schedule, [number]>("SELECT * FROM schedules WHERE due<=? ORDER BY due,id")
+      .query<Schedule, [number]>(
+        "SELECT * FROM schedules WHERE coalesce(expires,due)<=? ORDER BY due,id",
+      )
       .all(now);
     if (!due.length) return false;
     this.db.transaction(() => {
       for (const s of due) {
-        if (s.kind === "reminder")
+        if (s.approval) {
+          this.db.run("DELETE FROM schedules WHERE id=?", [s.id]);
+          this.record(s, now, "expired");
+          this.inbox.notify(`定时安排 #${s.id} 未在期限内确认，已失效，没有执行。`);
+          continue;
+        }
+        if (s.kind === "worker") this.launch(s, now);
+        else if (s.kind === "reminder")
           this.inbox.notify(`⏰ 提醒 #${s.id} · ${localTime(s.due)}\n${s.body}`, s);
         else if (
           !this.db
@@ -152,12 +319,21 @@ export class Schedules {
             -s.id,
             JSON.stringify({ id: s.id, scheduled: localTime(s.due), check: s.body }),
           );
-        if (s.period) {
+        if (s.cron && s.timezone) {
+          try {
+            const next = calendarNext(s.cron, s.timezone, now);
+            this.db.run("UPDATE schedules SET due=? WHERE id=?", [next, s.id]);
+          } catch {
+            this.db.run("DELETE FROM schedules WHERE id=?", [s.id]);
+            this.inbox.notify(`安排 #${s.id} 无法计算下一次时间，已停止重复。`);
+          }
+        } else if (s.period) {
           const next = s.due + (Math.floor((now - s.due) / s.period) + 1) * s.period;
           this.db.run("UPDATE schedules SET due=? WHERE id=?", [next, s.id]);
         } else this.db.run("DELETE FROM schedules WHERE id=?", [s.id]);
       }
     })();
+    if (due.some((s) => s.kind === "worker")) this.tasks?.schedule();
     return true;
   }
 }
@@ -202,17 +378,30 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
       name: "schedule_create",
       label: "创建定时安排",
       description:
-        "reminder 到点直接发送正文；check 到点唤醒主助理做用户指定的只读检查。at（带时区 ISO 时间）和 afterSeconds（从现在起秒数）二选一。可选 everyMinutes 表示从首次触发起固定间隔重复。",
+        "reminder 到点发正文；check 做只读检查；worker 提交定时后台任务，必须由用户在私聊确认才启用。at、afterSeconds、cron 三选一；固定间隔用 everyMinutes。",
       parameters: Type.Object({
-        kind: Type.Union([Type.Literal("reminder"), Type.Literal("check")]),
+        kind: Type.Union([Type.Literal("reminder"), Type.Literal("check"), Type.Literal("worker")]),
         body: Type.String({ minLength: 1, maxLength: 1000 }),
-        at: Type.Optional(Type.String()),
-        afterSeconds: Type.Optional(Type.Integer({ minimum: 1 })),
-        everyMinutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 525600 })),
+        target: Type.Optional(
+          Type.Integer({
+            minimum: 1,
+            description: "仅一次性 worker，指定要续做的已完成或等待中任务编号。省略则新建。",
+          }),
+        ),
+        ...timingSchema,
       }),
       async execute(id, args, _signal, _update, ctx) {
         const manager = ctx.sessionManager;
         return result(plans.create(args, `${manager.getSessionId()}:${manager.getLeafId()}:${id}`));
+      },
+    });
+    pi.registerTool({
+      name: "schedule_runs",
+      label: "查看定时任务执行历史",
+      description: "查询最近 20 次定时 Worker 触发及关联任务编号，可按安排编号筛选。",
+      parameters: Type.Object({ id: Type.Optional(Type.Integer({ minimum: 1 })) }),
+      async execute(_, args) {
+        return result(plans.runs(args.id));
       },
     });
     pi.registerTool({

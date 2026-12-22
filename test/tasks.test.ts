@@ -56,6 +56,124 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
+function approval() {
+  const output = inbox.nextOutput();
+  const command = output?.body.match(/\/approve \d+ [a-f0-9]{8}/)?.[0];
+  if (!output || !command) throw Error("missing approval request");
+  inbox.delivery(output.id, "sent");
+  return command;
+}
+
+function control(text: string, now = 200, owner = 42, forward = false) {
+  const id = inbox.offset;
+  inbox.accept(
+    [
+      {
+        update_id: id,
+        message: {
+          message_id: id,
+          chat: { id: owner, type: "private" },
+          from: { id: owner, is_bot: false },
+          text,
+          forward_origin: forward ? {} : undefined,
+        },
+      },
+    ],
+    now,
+    tasks,
+  );
+  const output = inbox.nextOutput();
+  if (output) inbox.delivery(output.id, "sent");
+  return output?.body;
+}
+
+test("unapproved work expires; foreign, forwarded and model-like text cannot enable it", async () => {
+  const plan = { kind: "worker" as const, body: "review", afterSeconds: 60 };
+  const preview = inbox.schedules.create(plan, "a", 0);
+  const command = approval();
+  expect(preview).not.toContain(command);
+  expect(control(command, 100, 13)).toBeUndefined();
+  expect(control(command, 110, 42, true)).toContain("本人");
+  expect(control(`please ${command}`, 120)).toBeUndefined();
+  expect(control(`${command}0`, 130)).toContain("本人");
+  await restart();
+  expect(inbox.schedules.list()).toContain("待本人确认");
+  expect(inbox.schedules.fire(60000)).toBe(true);
+  expect(tasks.list()).toHaveLength(0);
+  expect(inbox.schedules.runs()).toContain("确认过期");
+  expect(inbox.schedules.list()).toContain("暂无");
+});
+
+test("approved recurring worker coalesces downtime, skips overlaps and retains execution history", async () => {
+  inbox.schedules.create(
+    { kind: "worker", body: "review", afterSeconds: 1, everyMinutes: 5 },
+    "a",
+    0,
+  );
+  const command = approval();
+  expect(control(command)).toContain("已启用");
+  expect(control(command)).toContain("无效");
+  await restart();
+  expect(inbox.schedules.fire(601500)).toBe(true);
+  expect(inbox.schedules.fire(601500)).toBe(false);
+  expect(tasks.list()).toHaveLength(1);
+  expect(tasks.get(1).state).toBe("pending");
+  inbox.schedules.fire(901000);
+  expect(inbox.schedules.runs(1)).toContain("跳过");
+  await restart();
+  worker.setResponses([tool("task_wait", { reason: "choose" })]);
+  start();
+  await event.promise;
+  expect(inbox.schedules.runs()).toContain("等待回答");
+  inbox.schedules.fire(1201000);
+  expect(tasks.list()).toHaveLength(1);
+  tasks.cancel(1);
+  event = Promise.withResolvers<void>();
+  worker.appendResponses([tool("task_complete", { summary: "done" })]);
+  inbox.schedules.fire(1501000);
+  await event.promise;
+  expect(tasks.get(2).state).toBe("completed");
+  expect(control("/runs 1")).toContain("完成 · 任务 #2");
+  expect(control("/unschedule 1")).toContain("已取消");
+  expect(inbox.schedules.fire(1801000)).toBe(false);
+  expect(tasks.list()).toHaveLength(2);
+});
+
+test("scheduled continuation uses original Pi history and stale plans never reopen a changed task", async () => {
+  start();
+  worker.setResponses([tool("task_complete", { summary: "first result" })]);
+  tasks.create(request, "x");
+  await event.promise;
+  const originalFile = tasks.get(1).file;
+  inbox.claimReports();
+  inbox.finishReports("");
+  const plan = { kind: "worker" as const, body: "continue review", afterSeconds: 5, target: 1 };
+  expect(() => inbox.schedules.create({ ...plan, everyMinutes: 5 }, "bad", 0)).toThrow("一次性");
+  inbox.schedules.create(plan, "a", 0);
+  control(approval());
+  inbox.schedules.create({ ...plan, afterSeconds: 10 }, "b", 0);
+  control(approval());
+  await restart();
+  let input = "";
+  worker.setResponses([
+    (ctx) => {
+      input = JSON.stringify(ctx.messages);
+      return tool("task_complete", { summary: "second result" });
+    },
+  ]);
+  start();
+  inbox.schedules.fire(5000);
+  await event.promise;
+  expect(input).toContain("first result");
+  expect(input).toContain("continue review");
+  expect(tasks.get(1).file).toBe(originalFile);
+  expect(inbox.schedules.runs(1)).toContain("完成 · 任务 #1");
+  inbox.schedules.fire(10000);
+  expect(inbox.schedules.runs(2)).toContain("未启动");
+  expect(tasks.get(1).state).toBe("completed");
+  expect(worker.state.callCount).toBe(1);
+});
+
 test("idempotent creation, waiting, resume and durable result across restarts", async () => {
   tasks.create(request, "key");
   tasks.create(request, "key");
@@ -271,6 +389,101 @@ test("scheduled checks block writes and delegation; ordinary turns regain tools"
   } finally {
     await runtime.dispose();
   }
+});
+
+test("host approval during a busy assistant turn starts a timed worker and reports its result", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: main.getModel(),
+    extensions: [(pi) => pi.registerProvider(main.provider), scheduleTools(inbox.schedules)],
+  });
+  const controller = new AbortController();
+  const approved = Promise.withResolvers<void>();
+  const command = Promise.withResolvers<string>();
+  const sent: string[] = [];
+  const message = (id: number, text: string) => ({
+    update_id: id,
+    message: {
+      message_id: id,
+      from: { id: 42, is_bot: false },
+      chat: { id: 42, type: "private" },
+      text,
+    },
+  });
+  inbox.accept([message(1, "schedule a report")], 0);
+  let report = "";
+  main.setResponses([
+    tool("schedule_create", { kind: "worker", afterSeconds: 1, body: "review documents" }),
+    async () => {
+      await approved.promise;
+      return reply("ready");
+    },
+    (ctx) => {
+      report = JSON.stringify(ctx.messages.at(-1));
+      return reply("final report");
+    },
+  ]);
+  worker.setResponses([tool("task_complete", { summary: "review complete" })]);
+  try {
+    await runtime.session.bindExtensions({});
+    await runTelegram(
+      {
+        async poll(offset, signal) {
+          if (offset === 2) return [message(2, await command.promise)];
+          return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          );
+        },
+        async send(_, body) {
+          sent.push(body);
+          const match = body.match(/\/approve \d+ [a-f0-9]{8}/);
+          if (match) command.resolve(match[0]);
+          if (body.includes("已启用")) approved.resolve();
+          if (body === "final report") controller.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      controller.signal,
+      tasks,
+    );
+    expect(sent).toHaveLength(4);
+    expect(sent[0]).toContain("review documents");
+    expect(sent[1]).toContain("已启用");
+    expect(sent.slice(-2)).toEqual(["ready", "final report"]);
+    expect(report).toContain("review complete");
+    expect(JSON.stringify(runtime.session.messages)).not.toContain(await command.promise);
+    expect(inbox.schedules.runs()).toContain("完成 · 任务 #1");
+    expect(worker.state.callCount).toBe(1);
+  } finally {
+    controller.abort();
+    approved.resolve();
+    await runtime.dispose();
+  }
+});
+
+test("crash recovery marks scheduled work interrupted and blocks overlapping retries", async () => {
+  inbox.schedules.create(
+    { kind: "worker", body: "check", afterSeconds: 10, everyMinutes: 10 },
+    "job",
+    0,
+  );
+  control(approval());
+  inbox.schedules.fire(10000);
+  inbox.db.run("UPDATE tasks SET state='running'");
+  await restart();
+  start();
+  expect(tasks.get(1).state).toBe("interrupted");
+  expect(inbox.schedules.runs()).toContain("中断 · 任务 #1");
+  inbox.schedules.fire(610000);
+  expect(inbox.schedules.runs()).toContain("跳过");
+  expect(worker.state.callCount).toBe(0);
+  expect(tasks.list()).toHaveLength(1);
 });
 
 test("a timer created during a busy turn wakes delivery; a queued check waits for the assistant", async () => {

@@ -99,7 +99,7 @@ export async function runTelegram(
   const closed = AbortSignal.any([signal, shutdown.signal]);
   const input = new Wakeup();
   const output = new Wakeup();
-  inbox.onDocument = () => output.wake();
+  inbox.onOutput = () => output.wake();
   const clock = new Wakeup();
   inbox.schedules.onChange = () => clock.wake();
   async function schedule() {
@@ -298,7 +298,7 @@ export async function runTelegram(
   } finally {
     shutdown.abort();
     inbox.schedules.onChange = undefined;
-    inbox.onDocument = undefined;
+    inbox.onOutput = undefined;
     await Promise.allSettled([...loops, tasks?.close(), terminal?.close()]);
   }
 }

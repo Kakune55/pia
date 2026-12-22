@@ -116,6 +116,35 @@ test("steering never skips attachments and restores an unconsumed late correctio
   expect(inbox.claimSteering(4)).toBeUndefined();
 });
 
+test("calendar weekdays use the configured IANA zone across weekends and DST", () => {
+  const plan = {
+    kind: "reminder" as const,
+    body: "morning",
+    cron: "0 9 * * MON-FRI",
+    timezone: "America/New_York",
+  };
+  const now = Date.parse("2026-03-06T13:59Z");
+  inbox.schedules.create(plan, "cron", now);
+  expect(inbox.schedules.delay(now)).toBe(60000);
+  expect(inbox.schedules.fire(now + 59999)).toBe(false);
+  expect(inbox.schedules.fire(now + 60000)).toBe(true);
+  expect(inbox.nextOutput()?.body).toContain("morning");
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.schedules.fire(Date.parse("2026-03-09T12:59Z"))).toBe(false);
+  expect(inbox.schedules.fire(Date.parse("2026-03-09T13:00Z"))).toBe(true);
+  expect(inbox.schedules.list()).toContain("America/New_York");
+  for (const args of [
+    { everyMinutes: 5 },
+    { afterSeconds: 1 },
+    { timezone: "Bad/Zone" },
+    { cron: "0 0 31 2 *" },
+    { cron: "* * * * *" },
+  ]) {
+    expect(() => inbox.schedules.create({ ...plan, ...args }, "bad", now)).toThrow();
+  }
+});
+
 test("reminders survive restart, coalesce missed intervals and advance atomically", () => {
   const plan = { kind: "reminder" as const, afterSeconds: 10, body: "tea", everyMinutes: 5 };
   const created = inbox.schedules.create(plan, "a", 0);
