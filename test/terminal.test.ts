@@ -99,6 +99,36 @@ test("timeouts and service shutdown persist distinct outcomes; stale jobs never 
   expect(await terminal.start("c", { command: "exit 2" })).toMatchObject({ state: "interrupted" });
 });
 
+test("blocked Telegram Bash never enters the job queue", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home: dir,
+    role: "assistant",
+    manager: localSession(dir),
+    model: main.getModel(),
+    extensions: [(pi) => pi.registerProvider(main.provider), terminalTools(terminal)],
+  });
+  try {
+    await runtime.session.bindExtensions({});
+    let result = "";
+    main.setResponses([
+      reply(fauxToolCall("bash", { command: `false && rm -rf '${dir}'` }), {
+        stopReason: "toolUse",
+      }),
+      (ctx) => {
+        result = JSON.stringify(ctx.messages.at(-1));
+        return reply("stopped");
+      },
+    ]);
+    await runtime.session.prompt("run");
+    expect(result).toContain("pia 已拦截");
+    expect(inbox.db.query("SELECT id FROM jobs").all()).toEqual([]);
+    expect(inbox.claimReports()).toEqual([]);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test("Telegram Bash returns before exit, answers another message, then reports completion", async () => {
   const main = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({

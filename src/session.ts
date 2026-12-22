@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CreateAgentSessionOptions,
@@ -9,16 +9,35 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { guard } from "./guard";
 import { memoryTools } from "./memory";
 import { localTime } from "./schedules";
 
 export function prepareHome(home: string) {
   const cwd = join(home, "workspace");
   const sessions = join(home, "sessions");
-  for (const dir of [home, cwd, sessions, join(cwd, "memory"), join(cwd, "exports")]) {
+  for (const dir of [
+    home,
+    cwd,
+    sessions,
+    join(home, "skills"),
+    join(cwd, "memory"),
+    join(cwd, "exports"),
+  ]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   return { cwd, sessions };
+}
+
+// Pass individual files to Pi: its recursive directory discovery follows links.
+function skillFiles(home: string) {
+  const root = join(home, "skills");
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return [];
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => join(root, entry.name, "SKILL.md"))
+    .filter((file) => lstatSync(file, { throwIfNoEntry: false })?.isFile())
+    .sort();
 }
 
 interface SessionOptions {
@@ -67,9 +86,11 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
           }),
           noExtensions: true,
           noSkills: true,
+          additionalSkillPaths: skillFiles(home),
           noPromptTemplates: true,
           noThemes: true,
           extensionFactories: [
+            guard(home),
             refresh,
             ...(role === "assistant" && !tools ? [memoryTools(join(home, "workspace"))] : []),
             ...(extensions ?? []),
