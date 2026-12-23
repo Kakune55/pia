@@ -1,6 +1,6 @@
 # 在 pia 中开发
 
-先读 [DESIGN.md](DESIGN.md) 和 [ARCHITECTURE.md](ARCHITECTURE.md)。[TECHNICAL_NOTES.md](TECHNICAL_NOTES.md) 中包含实验方案，落地前对照锁定版本的 Pi SDK 验证。
+先读 [DESIGN.md](docs/DESIGN.md) 和 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。[TECHNICAL_NOTES.md](docs/TECHNICAL_NOTES.md) 中包含实验方案，落地前对照锁定版本的 Pi SDK 验证。
 
 - 使用 Bun、严格 TypeScript、单个包。优先复用 Pi 公开 API，避免 fork、内部路径导入和重复实现会话管理。
 - 保持 pia 数据与用户原生 Pi 独立。测试用临时目录和 Pi 自带的 `fauxProvider`，不读取真实聊天、令牌，也不向外发送消息。
