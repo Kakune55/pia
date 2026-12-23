@@ -22,6 +22,23 @@ sh deploy/install.sh
 
 ## 存储与用量
 
+`pia usage` 汇总当前 `PIA_HOME` 下主助理和 Worker 的用量。服务未运行也能查询。私聊 `/usage` 仍查当前主会话，`/usage all` 查全局，`/usage today --role worker` 只看今天的 Worker。私聊命令不调用模型。也可以直接问「本月主助理和 Worker 各用了多少 Token？分别用了哪些模型？」。
+
+```sh
+pia usage                         # 全部历史
+pia usage 7d --role worker        # 含今天的最近 7 个自然日
+pia usage month --model kimi-coding/k3.2-flash
+pia usage 2026-12 --json          # 完整结构化数据，含逐日明细
+```
+
+时间范围：`today`、`yesterday`、`week`（本周一以来）、`month`（本月以来）、`7d`、`30d`、`all`、`YYYY-MM`、`YYYY-MM-DD`。按查询进程本地时区和 Pi 记录时间分组。`--role assistant|worker` 与 `--model 供应商/模型` 可以组合。模型优先采用供应商回报的实际型号。终端文字列最近 31 个有记录的日期，私聊列前 10 个模型及最近 7 个有记录的日期。
+
+`--json` 的 `summary` 是总计，`roles`、`models`、`modelsByRole`、`sources`、`kinds`、`daily` 是按不同维度拆分的同一批数据，不要相互累加。主助理含各私聊、本地终端、单次命令及主会话处理的后台通知。Worker 单列，不推测其所属渠道。压缩、分支摘要和工具用量若缺少型号则归入「未标注模型」。
+
+- `total = input + output + cacheRead + cacheWrite`。`reasoning` 只累计已报告的思考 Token，已含在 `output` 中。`cacheReadPercent` 是缓存读取占全部输入（含缓存读写）的百分比，无输入时为 `null`。
+- `records` 是 Pi 用量记录数，可能包含多次调用的合并记录。`costUSD` 汇总 Pi 保存的供应商金额或目录估价，缺少报价时可能为零或不完整，不能作为账单。
+- 首次查询从 `sessions/` 中的 Pi JSONL 建立 `usage-index.sqlite`，后续按需增量读取。索引不保存聊天内容；删除会话后下次查询移除对应记录。未完整写入的尾行等下一次查询，损坏行计入 `skipped`。单次 `pia -p` 只追加用量元数据到 `usage-cli.jsonl`，升级前未保存的单次请求无法补算。
+
 `pia storage` 按会话、附件、发件箱、记忆等类别统计数据目录中的文件占用和所在磁盘可用空间。只检查文件元数据，跳过符号链接，不删除文件。工作目录中自行创建的项目和依赖也会计入。可在[附件设置](channels.md#可选附件设置)中调整预览尺寸、收发上限和磁盘预留空间。
 
 ## 网络代理（可选）

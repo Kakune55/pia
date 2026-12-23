@@ -2,10 +2,16 @@ function __pia_candidates
     set -l args (commandline -opc)
     set -e args[1]
     if not count $args >/dev/null
-        string split ' ' 'setup update uninstall serve reload model mcp channel completion emit storage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+        string split ' ' 'setup update uninstall serve reload model mcp channel completion emit storage usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
         return
     end
     switch "$args[1]"
+        case usage
+            if test "$args[-1]" = --role
+                printf '%s\n' assistant worker
+            else
+                printf '%s\n' today yesterday week month 7d 30d all --role --model --json --help
+            end
         case update
             test (count $args) -eq 1; and echo --check
         case completion

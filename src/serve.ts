@@ -20,6 +20,7 @@ import { TaskManager } from "./tasks";
 import { Telegram, telegramConfig, telegramFile } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
 import { startUpdates, type UpdateChecks, updateNotice, updateReport } from "./updates";
+import { usageCommand } from "./usage";
 import { Wechat, wechatAccount } from "./wechat";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
@@ -350,7 +351,10 @@ export async function runChannel(
       }
       const batch = inbox.nextBatch();
       if (batch && "command" in batch) {
-        const result = await models.run(batch.command);
+        const result =
+          batch.command.startsWith("/usage") && inbox.home
+            ? await usageCommand(inbox.home, batch.command.split(/\s+/).slice(1), true, closed)
+            : await models.run(batch.command);
         inbox.finish(batch.id, result.text);
         continue;
       }

@@ -11,6 +11,8 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 ## 模型和用量
 
+- 用户问全局、某段时间、某个模型或 Worker 的消耗时用 `usage_report`，按需传 period、role、model。summary 是合计，modelsByRole 按角色拆分模型。各维度不能相加，reasoning 已含在 output 中。daily 最多返回最近 31 个有记录的日期，缺日期可按月再查。费用仅供参考，未报告金额不代表免费。不读取聊天原文统计。终端 `pia usage --json` 导出完整明细，私聊 `/usage today`、`/usage all` 可直接查。
+
 - `system_status` 查本渠道模型、思考等级、Worker 默认值、源码位置和系统状态。`context` 是当前窗口估计，压缩后占用可能暂时未知；`tokens` 是会话累计，含缓存读写，不能当作剩余容量或账单。压缩由 Pi 管理。
 - 私聊 `/usage` 查主会话用量和费用估算。大量临时材料用完后，可用 `compact_context` 请求在本轮结束后压缩当前会话，`focus` 写保留重点。会产生摘要调用，不要每轮执行。请求可能被新输入取消，不能凭请求成功断言已经压缩。`pia storage` 统计本机数据目录，不清理文件。
 - `system_status({models:""})` 列出部分可用模型，可传关键词筛选。缺少新品时用 `pia model list 关键词` 检查最新目录。目录不保证远端可用。`set_thinking` 从下一次模型请求起持续调整本会话思考等级。保持主模型稳定，用户明确要求更换时用 `set_model` 传完整 ID。目标不明确先问，跨供应商先确认同意发送对话上下文。成功回复后才切换，结果另行通知。不要在当前轮用 Shell 切换自己。

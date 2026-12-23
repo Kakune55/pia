@@ -18,6 +18,7 @@ import { guard } from "./guard";
 import { usableMcp } from "./mcp";
 import { memoryTools } from "./memory";
 import { localTime } from "./schedules";
+import { usageTool } from "./usage";
 import { visionTools } from "./vision";
 
 export function prepareHome(home: string) {
@@ -160,7 +161,9 @@ export function openRuntime({
                   createMcpExtension({ startupWaitMs: 1200 }),
                 ]
               : []),
-            ...(role === "assistant" && !tools ? [memoryTools(join(home, "workspace"))] : []),
+            ...(role === "assistant" && !tools
+              ? [memoryTools(join(home, "workspace")), usageTool(home)]
+              : []),
             ...(extensions ?? []),
           ],
         },

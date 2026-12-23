@@ -72,6 +72,7 @@ bun run pia serve
 | --- | --- |
 | 查看正在做的事 | `/status`、`/tasks` |
 | [切换模型、调整思考等级](docs/models.md) | `/model`、`/thinking` |
+| [当前会话和全局用量](docs/deployment.md#存储与用量) | `/usage`、`/usage today`、`/usage all` |
 | 查找以前的任务 | `/tasks 周报`、`/task 3` |
 | 查看或取消定时安排 | `/schedules`、`/unschedule 2` |
 | 停止当前对话中的处理 | `/stop` |

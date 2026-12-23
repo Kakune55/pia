@@ -45,6 +45,7 @@ export class Inbox {
     return this.disk;
   }
   readonly db: Database;
+  readonly home?: string;
   models?: ModelControl;
   restart?: RestartApproval;
   activity?: { started: number; stage: string };
@@ -61,7 +62,8 @@ export class Inbox {
     readonly channel: "Telegram" | "微信" | "QQ" = "Telegram",
     initialOffset = 0,
   ) {
-    const limits = file === ":memory:" ? defaults : attachmentLimits(dirname(file));
+    this.home = file === ":memory:" ? undefined : dirname(file);
+    const limits = this.home ? attachmentLimits(this.home) : defaults;
     this.limits =
       channel === "Telegram"
         ? {
@@ -224,9 +226,13 @@ export class Inbox {
           continue;
         if (!text && !file && !m.files?.length) {
           replyText("目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。");
-        } else if (text === "/reload" || /^\/(?:model|thinking)(?:\s|$)/.test(text)) {
+        } else if (
+          text === "/reload" ||
+          /^\/(?:model|thinking)(?:\s|$)/.test(text) ||
+          /^\/usage\s/.test(text)
+        ) {
           if (m.forward_origin || file || /[\r\n]/.test(text) || text.length > 512)
-            replyText("请本人单独发送一行 /model、/thinking 或 /reload 命令。");
+            replyText("请本人单独发送一行 /model、/thinking、/usage 或 /reload 命令。");
           else
             this.db.run(
               "INSERT INTO inbox(id,body,received,state,command) VALUES(?, '', ?, 'pending', ?)",
@@ -289,7 +295,9 @@ export class Inbox {
         } else if (text === "/status") {
           replyText(`${this.status()}${this.background(tasks, terminal)}\n${processStatus()}`);
         } else if (text === "/usage") {
-          replyText(this.models?.usageText() ?? "会话用量暂不可用。");
+          replyText(
+            `${this.models?.usageText() ?? "会话用量暂不可用。"}\n全局用量：/usage today · /usage 7d · /usage all`,
+          );
         } else if (text === "/start" || text === "/help") {
           replyText(
             "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",

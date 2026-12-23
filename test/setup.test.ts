@@ -146,6 +146,9 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
     expect(await new Response(proc.stdout).text()).toContain("proxied");
     expect(await proc.exited).toBe(0);
     expect(requests).toContain("http://model.invalid/v1/chat/completions");
+    const log = readFileSync(join(home, "usage-cli.jsonl"), "utf8");
+    expect(log).toContain("fixture");
+    expect(log).not.toContain("proxied");
     await dialog([
       ["检测到已有配置", `${"\x1b[B".repeat(5)}\r`],
       ["网络代理（可选）", "off\r"],

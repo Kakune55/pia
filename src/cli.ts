@@ -18,6 +18,8 @@ import { loginQQ } from "./qq";
 import { applyProxy, storage } from "./resources";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
+import { usageCommand, usageHelp } from "./usage";
+import { savePrintUsage } from "./usage-index";
 import { loginWechat } from "./wechat";
 
 const args = Bun.argv.slice(2);
@@ -98,6 +100,13 @@ if (args[0] === "--version") {
   const version = Bun.file(join(import.meta.dir, "../VERSION"));
   const release = (await version.exists()) ? (await version.text()).trim() : "source";
   console.log(`pia ${process.env.PIA_VERSION ?? release}`);
+} else if (args[0] === "usage") {
+  const result = await usageCommand(home, args.slice(1));
+  if (result.ok) console.log(result.text);
+  else {
+    console.error(result.text);
+    process.exitCode = 1;
+  }
 } else if (args.length === 1 && args[0] === "storage") {
   try {
     console.log(await storage(home));
@@ -291,6 +300,11 @@ if (args[0] === "--version") {
     console.error("pia:", error instanceof Error ? error.message : "Prompt failed");
     process.exitCode = 1;
   } finally {
+    try {
+      savePrintUsage(home, runtime.session.sessionManager.getEntries());
+    } catch {
+      console.warn("pia: 无法保存本次用量。");
+    }
     await runtime.dispose();
   }
 } else if (!args.length && process.stdin.isTTY && process.stdout.isTTY) {
@@ -304,7 +318,7 @@ if (args[0] === "--version") {
   }
 } else {
   console.log(
-    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
+    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | usage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}\n  ${usageHelp}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }
