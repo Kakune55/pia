@@ -242,3 +242,47 @@ export async function setup(home: string, install: boolean) {
     return 1;
   }
 }
+
+// Only the managed launcher performs removal. 20 = keep data, 21 = purge.
+export async function confirmUninstall(data: string) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || data !== join(homedir(), ".pia")) return 1;
+  ui.intro("pia · 卸载");
+  const dedicated = process.env.PIA_SERVICE_SCOPE === "dedicated";
+  const target = dedicated
+    ? "专用账户 pia"
+    : process.env.PIA_SERVICE_SCOPE === "user"
+      ? "当前用户"
+      : "root";
+  ui.log.warn(
+    `将停止并移除${target}的 pia 服务和命令入口。正在执行的任务会中断。\n${dedicated ? "同时移除安装的程序副本，保留 pia 系统账户。" : "将保留源码目录和 Bun。"}`,
+  );
+  const selected = await ui.multiselect({
+    message: "可选清理 · 空格勾选，直接回车保留数据",
+    options: [{ value: "purge", label: "删除用户数据", hint: data }],
+    required: false,
+  });
+  if (!ui.isCancel(selected)) {
+    if (selected.includes("purge")) {
+      ui.log.error(
+        `将永久删除整个 ${data}，包括聊天记录、凭据、渠道绑定、任务、记忆和工作区文件。`,
+      );
+      if (
+        (await ui.text({
+          message: "确认卸载并清空数据？输入 DELETE 继续，其他输入取消",
+          defaultValue: "取消",
+        })) === "DELETE"
+      )
+        return 21;
+    } else if (
+      (await ui.confirm({
+        message: `确认卸载并保留 ${data}？`,
+        initialValue: false,
+        active: "卸载",
+        inactive: "取消",
+      })) === true
+    )
+      return 20;
+  }
+  ui.cancel("已取消，未卸载。");
+  return 0;
+}

@@ -79,7 +79,21 @@ if (
     console.warn("pia: 无法初始化 MCP，继续启动。");
   }
 }
-if (args[0] === "setup" && (args.length === 1 || (args.length === 2 && args[1] === "--install"))) {
+if (
+  args[0] === "--confirm-uninstall" &&
+  args.length === 2 &&
+  args[1] &&
+  process.env.PIA_SERVICE_SCOPE
+) {
+  const { confirmUninstall } = await import("./setup");
+  process.exitCode = await confirmUninstall(args[1]);
+} else if (args[0] === "uninstall") {
+  console.error("请通过安装后的 pia uninstall 卸载。旧版入口需先用原账户更新安装脚本。");
+  process.exitCode = 1;
+} else if (
+  args[0] === "setup" &&
+  (args.length === 1 || (args.length === 2 && args[1] === "--install"))
+) {
   const { setup } = await import("./setup");
   process.exitCode = await setup(home, args[1] === "--install");
 } else if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
@@ -226,7 +240,7 @@ if (args[0] === "setup" && (args.length === 1 || (args.length === 2 && args[1] =
   }
 } else {
   console.log(
-    `Usage: pia [setup | serve | reload | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
+    `Usage: pia [setup | uninstall | serve | reload | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

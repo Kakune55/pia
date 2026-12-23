@@ -259,3 +259,96 @@ test("user provision uses only the user manager and refuses to overwrite unmanag
   expect(run().success).toBe(false);
   expect(readFileSync(unit, "utf8")).toBe("custom");
 });
+
+test("managed uninstall cancels, keeps data by default and requires explicit confirmation to purge", async () => {
+  const stub = join(home, "mock-bin");
+  mkdirSync(stub);
+  const env = {
+    HOME: home,
+    TERM: "xterm-256color",
+    PI_OFFLINE: "1",
+    PATH: `${stub}:/usr/bin:/bin`,
+  };
+  const launcher = join(home, ".local/bin/pia");
+  const unit = join(home, ".config/systemd/user/pia.service");
+  const data = join(home, ".pia");
+  for (const [name, body] of Object.entries({
+    id: "echo 1001",
+    getent: 'echo "user:x:1001:1001::$HOME:/bin/sh"',
+    systemctl: `test "$1" = --user || exit 1
+case "$*" in
+*FragmentPath*) echo "$HOME/.config/systemd/user/pia.service";;
+*ActiveState*) echo inactive;;
+*disable*) echo stopped >> "$HOME/stops"; [ ! -e "$HOME/refuse" ];;
+esac`,
+  }))
+    writeFileSync(join(stub, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  function install() {
+    expect(
+      Bun.spawnSync(["/bin/sh", "deploy/provision.sh", "current", process.execPath], { env })
+        .success,
+    ).toBe(true);
+  }
+  async function remove(steps: [string, string][], expected = 0) {
+    const decoder = new TextDecoder();
+    let current = "";
+    const p = Bun.spawn([launcher, "uninstall"], {
+      env,
+      timeout: 4500,
+      terminal: {
+        rows: 40,
+        cols: 125,
+        data(term, bytes) {
+          current += decoder.decode(bytes, { stream: true });
+          const step = steps[0];
+          if (step && current.includes(step[0])) {
+            steps.shift();
+            current = "";
+            term.write(step[1]);
+          }
+        },
+      },
+    });
+    try {
+      expect(await p.exited).toBe(expected);
+      expect(steps).toHaveLength(0);
+    } finally {
+      p.terminal?.close();
+    }
+  }
+  install();
+  const secret = join(data, "auth.json");
+  writeFileSync(secret, "preserve");
+  await remove([
+    ["可选清理", " \r"],
+    ["输入 DELETE", "no\r"],
+  ]);
+  expect(existsSync(join(home, "stops"))).toBe(false);
+  expect(existsSync(launcher)).toBe(true);
+  await remove([
+    ["可选清理", "\r"],
+    ["确认卸载并保留", "y"],
+  ]);
+  expect(existsSync(launcher)).toBe(false);
+  expect(existsSync(unit)).toBe(false);
+  expect(readFileSync(secret, "utf8")).toBe("preserve");
+  install();
+  writeFileSync(join(home, "refuse"), "");
+  await remove(
+    [
+      ["可选清理", " \r"],
+      ["输入 DELETE", "DELETE\r"],
+    ],
+    1,
+  );
+  expect(existsSync(secret)).toBe(true);
+  expect(existsSync(unit)).toBe(true);
+  rmSync(join(home, "refuse"));
+  await remove([
+    ["可选清理", " \r"],
+    ["输入 DELETE", "DELETE\r"],
+  ]);
+  expect(existsSync(data)).toBe(false);
+  expect(existsSync(launcher)).toBe(false);
+  expect(existsSync(unit)).toBe(false);
+}, 21000);

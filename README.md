@@ -22,7 +22,7 @@
 
 准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
 
-**Linux 常驻安装**：运行 `sh deploy/install.sh`，选择当前账户或创建专用 `pia` 用户。向导会引导你配置模型、聊天渠道、MCP 和自启动。之后用 `pia setup` 修改配置。详见[安装指南](docs/deployment.md)。
+**Linux 常驻安装**：运行 `sh deploy/install.sh`，选择当前账户或创建专用 `pia` 用户。向导会引导你配置模型、聊天渠道、MCP 和自启动。之后用 `pia setup` 修改配置，[`pia uninstall` 卸载](docs/deployment.md#卸载)时默认保留数据。详见[安装指南](docs/deployment.md)。
 
 **只在终端试用**：
 

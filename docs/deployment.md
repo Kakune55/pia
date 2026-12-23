@@ -49,6 +49,15 @@ sh deploy/install.sh --pia --no-setup      # 专用账户
 
 确认各渠道空闲后执行 `systemctl restart pia` 或 `systemctl --user restart pia`。仅修改 MCP 可用 `pia reload`。复制容器快照时避免两个实例同时轮询同一 Bot。
 
+## 卸载
+
+先确认没有运行中的任务，退出前台实例，再在私人终端运行 `pia uninstall`。旧版入口如未提供此命令，先按上面的更新步骤用原安装方式更新入口。系统服务需要管理员权限，用户服务请用原账户操作。
+
+- 直接回车，确认后停止并禁用服务，移除服务文件和 `pia` 命令，保留 `~/.pia`。用原账户重装可继续使用。
+- 按空格勾选「删除用户数据」，核对路径后输入 `DELETE`，才会永久删除整个目标账户的 `~/.pia`，包括模型凭据、渠道绑定、聊天、任务、记忆和工作区文件。请先备份。取消或输错不会卸载。
+
+专用安装还会移除复制的应用和 Bun，保留 `pia` 账户及其 UID 记录，供重装时识别。卸载不会删除原始源码、系统软件包或更改账户的 linger 设置。自定义 `PIA_HOME`、目录外的文件和备份不会被清理。
+
 ## 查看常驻服务
 
 以下不带渠道名的状态查询默认连接 Telegram。微信和 QQ 请使用 `pia channel wechat status` 或 `pia channel qq status` 等[渠道命令](channels.md#启动与查询)。

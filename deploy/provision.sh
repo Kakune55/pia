@@ -49,17 +49,25 @@ fragment=$(ctl show -p FragmentPath --value pia.service) || die '无法检查服
 [ -z "$fragment" ] || [ "$fragment" = "$unit" ] || die "已存在其他服务 $fragment"
 if [ "$scope" = dedicated ]; then
   command -v runuser >/dev/null || die '需要 runuser。'
-  # Allow a retry after a failed dependency install, but never adopt an unrelated account.
-  pending=/etc/pia-install.pending
+  # Keep the account identity across uninstall/reinstall and failed dependency installs.
+  account=/etc/pia-account.uid
+  [ ! -L "$account" ] || die '专用账户记录不能是符号链接。'
   if getent passwd pia >/dev/null; then
-    [ -f "$unit" ] || { [ -f "$pending" ] && [ "$(cat "$pending")" = "$(id -u pia)" ]; } || die '已有同名账户，拒绝接管。'
+    if [ -f "$account" ]; then
+      [ "$(cat "$account")" = "$(id -u pia)" ] || die '专用账户已变化。'
+    elif [ -f /etc/pia-install.pending ] && [ "$(cat /etc/pia-install.pending)" = "$(id -u pia)" ]; then
+      mv /etc/pia-install.pending "$account"
+    else
+      [ -f "$unit" ] || die '已有同名账户，拒绝接管。'
+    fi
     [ "$(id -u pia)" != 0 ] && [ "$(getent passwd pia | cut -d: -f6)" = "$home" ] || die 'pia 账户与预期不符。'
   else
     [ ! -e "$home" ] && [ ! -L "$home" ] || die '已有 /home/pia，拒绝接管。'
-    [ ! -e "$pending" ] && [ ! -L "$pending" ] || die '请先检查上次安装记录 /etc/pia-install.pending。'
+    [ ! -e "$account" ] || die '请先检查上次安装记录 /etc/pia-account.uid。'
     useradd --system --create-home --home-dir "$home" --shell /usr/sbin/nologin pia
-    id -u pia >"$pending"
   fi
+  service_uid=$(id -u pia)
+  if [ ! -e "$account" ]; then echo "$service_uid" >"$account"; fi
   # Only the target user writes below its home, including on upgrades.
   dest=$home/.local/share/pia
   as_pia() { runuser -u pia -- env -i HOME="$home" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
@@ -93,7 +101,17 @@ cat >"$launcher" <<EOF2
 $marker
 # pia-scope=$scope
 export PIA_SERVICE_SCOPE=$scope
+if [ "\${1:-}" = uninstall ]; then
+scope='$scope'
+installer_uid='$uid'
+service_uid='${service_uid:-$uid}'
+data='$home/.pia'
+app='$app'
+bin='$bin'
+unit='$unit'
 EOF2
+cat deploy/uninstall.sh >>"$launcher"
+printf 'exit 0\nfi\n' >>"$launcher"
 if [ "$scope" = dedicated ]; then
   cat >>"$launcher" <<'EOF2'
 if [ "$(id -u)" = 0 ]; then
@@ -137,5 +155,4 @@ chmod 755 "$launcher"
 chmod 644 "$service"
 mv -f "$launcher" "$bin"
 mv -f "$service" "$unit"
-if [ "$scope" = dedicated ]; then rm -f "$pending"; fi
 ctl daemon-reload
