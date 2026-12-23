@@ -10,12 +10,13 @@ import {
   createToolSearchExtension,
   type ExtensionFactory,
   getAgentDir,
+  loadSkills,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { attachmentContext } from "./attachments";
 import { guard } from "./guard";
-import { usableMcp } from "./mcp";
+import { browserEnabled, usableMcp } from "./mcp";
 import { memoryTools } from "./memory";
 import { localTime } from "./schedules";
 import { usageTool } from "./usage";
@@ -136,6 +137,26 @@ export function openRuntime({
           }),
           noExtensions: true,
           noSkills: true,
+          skillsOverride: (base) => {
+            if (
+              tools ||
+              process.env.PIA_NO_MCP === "1" ||
+              getAgentDir() !== home ||
+              base.skills.some((s) => s.name === "agent-browser") ||
+              !browserEnabled(home)
+            )
+              return base;
+            const extra = loadSkills({
+              cwd,
+              agentDir,
+              includeDefaults: false,
+              skillPaths: [join(import.meta.dir, "../prompts/agent-browser/SKILL.md")],
+            });
+            return {
+              skills: [...base.skills, ...extra.skills],
+              diagnostics: [...base.diagnostics, ...extra.diagnostics],
+            };
+          },
           additionalSkillPaths: tools
             ? []
             : [

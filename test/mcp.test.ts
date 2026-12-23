@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
-import { initMcp, mcpCLI } from "../src/mcp";
+import { browserEnabled, initMcp, mcpChoices, mcpCLI } from "../src/mcp";
 import { ModelControl } from "../src/models";
 import { localSession, openRuntime } from "../src/session";
 
@@ -25,7 +25,7 @@ const read = () => JSON.parse(readFileSync(file, "utf8"));
 test("MCP presets and CLI preserve custom entries and never print credentials", async () => {
   const cli = (...args: string[]) => mcpCLI(home, args);
   expect((await cli("list")).text).toBe(
-    "exa      · 启用 · HTTP · 直接加载\ncontext7 · 停用 · HTTP · 按需发现",
+    "exa           · 启用 · HTTP  · 直接加载\ncontext7      · 停用 · HTTP  · 按需发现\nagent-browser · 停用 · stdio · 按需发现",
   );
   expect(read().mcpServers.exa.enabled).toBe(true);
   expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -34,7 +34,7 @@ test("MCP presets and CLI preserve custom entries and never print credentials", 
   conf.mcpServers.local = { command: "example", enabled: false };
   writeFileSync(file, JSON.stringify(conf));
   expect((await cli("status")).text).toStartWith(
-    "exa      · 启用 · HTTP  · 直接加载\ncontext7 · 停用 · HTTP  · 按需发现\nlocal    · 停用 · stdio · 代码调用\n",
+    "exa           · 启用 · HTTP  · 直接加载\ncontext7      · 停用 · HTTP  · 按需发现\nagent-browser · 停用 · stdio · 按需发现\nlocal         · 停用 · stdio · 代码调用\n",
   );
   conf.mcpServers.exa.headers = { "x-api-key": "private-key" };
   conf.extra = 123;
@@ -55,6 +55,29 @@ test("MCP presets and CLI preserve custom entries and never print credentials", 
   expect((await cli("remove", "exa")).ok).toBe(false);
   expect(readFileSync(file, "utf8")).toBe("{private-key");
 });
+test("optional browser preserves old configurations and custom servers, failed setup stays disabled", async () => {
+  const original = JSON.stringify({ mcpServers: {} });
+  writeFileSync(file, original);
+  const choices = mcpChoices(home);
+  expect(choices.options[0]).toMatchObject({
+    value: "agent-browser",
+    enabled: false,
+    virtual: true,
+  });
+  await choices.save([]);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  writeFileSync(join(home, "agent-browser"), "occupied");
+  await expect(mcpChoices(home).save(["agent-browser"])).rejects.toThrow("安装失败");
+  expect((await mcpCLI(home, ["enable", "agent-browser"])).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  writeFileSync(
+    file,
+    JSON.stringify({ mcpServers: { "agent-browser": { command: "custom", enabled: false } } }),
+  );
+  expect((await mcpCLI(home, ["enable", "agent-browser"])).ok).toBe(true);
+  expect(browserEnabled(home)).toBe(false);
+  expect(read().mcpServers["agent-browser"].command).toBe("custom");
+});
 async function runtime(role: "assistant" | "worker", tools?: string[]) {
   const faux = fauxProvider({ tokensPerSecond: 100000 });
   const rt = await openRuntime({
@@ -68,6 +91,37 @@ async function runtime(role: "assistant" | "worker", tools?: string[]) {
   await rt.session.bindExtensions({});
   return { rt, faux };
 }
+test("browser skill follows the preset across reloads for both roles", async () => {
+  initMcp(home);
+  const config = read();
+  config.mcpServers.exa.enabled = false;
+  const browser = config.mcpServers["agent-browser"];
+  expect(browser.enabled).toBe(false);
+  await Bun.write(
+    browser.args[1],
+    `
+    for await (const line of console) {
+      const {id,method}=JSON.parse(line);
+      if(id===undefined)continue;
+      const result=method==="initialize"?{protocolVersion:"2025-03-26",capabilities:{tools:{}},serverInfo:{name:"fake",version:"1"}}:{tools:[]};
+      console.log(JSON.stringify({id,jsonrpc:"2.0",result}));
+    }`,
+  );
+  for (const role of ["assistant", "worker"] as const) {
+    browser.enabled = true;
+    writeFileSync(file, JSON.stringify(config));
+    const { rt } = await runtime(role);
+    try {
+      const names = () => rt.session.resourceLoader.getSkills().skills.map((s) => s.name);
+      expect(names()).toContain("agent-browser");
+      expect((await mcpCLI(home, ["disable", "agent-browser"])).ok).toBe(true);
+      await rt.session.reload();
+      expect(names()).not.toContain("agent-browser");
+    } finally {
+      await rt.dispose();
+    }
+  }
+});
 test("native MCP discovers and calls tools for both roles, skips disabled and restricted sessions", async () => {
   const requests: string[] = [];
   const server = Bun.serve({

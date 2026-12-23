@@ -1,7 +1,88 @@
-import { linkSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { inspect } from "./admin";
+
+const browser = "agent-browser";
+const version = "0.45.1";
+function browserPreset(home: string) {
+  const root = join(home, browser);
+  return {
+    command: process.execPath,
+    args: [
+      "--no-env-file",
+      join(root, "node_modules/agent-browser/bin/agent-browser.js"),
+      "mcp",
+      "--config",
+      join(root, "config.json"),
+    ],
+    env: {
+      HOME: root,
+      AGENT_BROWSER_PROFILE: join(root, "profile"),
+      AGENT_BROWSER_SESSION: `pia-${Bun.hash(home).toString(16)}`,
+    },
+    enabled: false,
+    exposure: "deferred",
+    description: "操作本地无头浏览器，读取动态网页、点击、填写表单和截图。",
+    timeout: 60,
+  } satisfies McpServerConfig;
+}
+function managed(home: string, entry: unknown) {
+  return (
+    object(entry) &&
+    Array.isArray(entry.args) &&
+    entry.args[1] === browserPreset(home).args[1] &&
+    entry.args[2] === "mcp"
+  );
+}
+export function browserEnabled(home: string) {
+  try {
+    const entry = readMcp(home).servers[browser];
+    return object(entry) && entry.enabled !== false && managed(home, entry);
+  } catch {
+    return false;
+  }
+}
+export class BrowserInstallError extends Error {}
+async function installBrowser(home: string) {
+  const { args, env } = browserPreset(home);
+  const cwd = env.HOME;
+  try {
+    mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(cwd, "package.json"),
+      format({ private: true, dependencies: { [browser]: version } }),
+      { mode: 0o600 },
+    );
+    const config = join(cwd, "config.json");
+    if (!lstatSync(config, { throwIfNoEntry: false }))
+      writeFileSync(config, "{}\n", { flag: "wx", mode: 0o600 });
+    for (const command of [
+      ["install", "--ignore-scripts"],
+      [...args.slice(0, 2), "install"],
+    ]) {
+      const child = Bun.spawn([process.execPath, ...command], {
+        cwd,
+        env: { ...process.env, ...env },
+        stdout: "inherit",
+        stderr: "inherit",
+      });
+      if ((await child.exited) !== 0) throw Error();
+    }
+  } catch {
+    throw new BrowserInstallError(
+      "agent-browser 或 Chrome 安装失败，未保存 MCP 更改。请检查网络、磁盘和目录权限后重试。",
+    );
+  }
+}
 
 const presets = {
   exa: {
@@ -28,7 +109,10 @@ export function initMcp(home: string) {
   const path = pathOf(home);
   if (lstatSync(path, { throwIfNoEntry: false })) return;
   const tmp = `${path}.${crypto.randomUUID()}`;
-  writeFileSync(tmp, format({ mcpServers: presets }), { mode: 0o600, flag: "wx" });
+  writeFileSync(tmp, format({ mcpServers: { ...presets, [browser]: browserPreset(home) } }), {
+    mode: 0o600,
+    flag: "wx",
+  });
   try {
     linkSync(tmp, path);
   } catch (e) {
@@ -73,6 +157,10 @@ function validUrl(s: string) {
 }
 const validName = (s: string) => /^[a-zA-Z0-9_-]+$/.test(s) && s !== "__proto__";
 const namespace = (s: string) => s.replaceAll("-", "_");
+function offerBrowser(home: string, servers: Record<string, unknown>) {
+  if (!Object.keys(servers).some((key) => namespace(key) === namespace(browser)))
+    servers[browser] = browserPreset(home);
+}
 async function wizard() {
   const ui = await import("@clack/prompts");
   ui.intro("pia · 添加 HTTP MCP");
@@ -155,18 +243,25 @@ export async function mcpCLI(home: string, args: string[]) {
         return fail("名称已存在或冲突。");
       servers[name] = { url: value.url, enabled: true, exposure: value.exposure };
     } else if (args.length === 2 && ["remove", "enable", "disable"].includes(action)) {
+      if (action === "enable" && name === browser) offerBrowser(home, servers);
       if (!validName(name) || !Object.hasOwn(servers, name)) return fail("找不到服务。");
       const entry = servers[name];
       if (action === "remove") delete servers[name];
-      else if (object(entry)) entry.enabled = action === "enable";
-      else throw Error();
+      else if (object(entry)) {
+        if (action === "enable" && name === browser && managed(home, entry)) {
+          await installBrowser(home);
+          entry.command = process.execPath;
+        }
+        entry.enabled = action === "enable";
+      } else throw Error();
     } else return fail(mcpUsage);
     saveMcp(home, original, config);
     return {
       ok: true,
       text: `已更新 ${name}。常驻服务运行 pia reload 生效，终端会话输入 /reload。`,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof BrowserInstallError) return fail(error.message);
     return fail("无法管理 MCP，请检查 mcp.json 的 JSON 格式、所有者和写入权限。");
   }
 }
@@ -186,18 +281,31 @@ function saveMcp(home: string, original: string, config: Record<string, unknown>
 }
 export function mcpChoices(home: string) {
   const { original, config, servers } = readMcp(home);
+  const existing = Object.hasOwn(servers, browser);
+  offerBrowser(home, servers);
   const options = Object.entries(servers).map(([value, c]) => {
     if (!validName(value) || !object(c)) throw Error();
-    return { value, label: value, enabled: c.enabled !== false };
+    return {
+      value,
+      label: value,
+      enabled: c.enabled !== false,
+      virtual: value === browser && !existing,
+      browser: value === browser && managed(home, c),
+    };
   });
   return {
     options,
-    save(selected: string[]) {
+    async save(selected: string[]) {
       let changed = false;
       for (const item of options) {
         const entry = servers[item.value];
         const enabled = selected.includes(item.value);
+        if (item.virtual && !enabled) delete servers[item.value];
         if (item.enabled !== enabled && object(entry)) {
+          if (enabled && item.browser) {
+            await installBrowser(home);
+            entry.command = process.execPath;
+          }
           entry.enabled = enabled;
           changed = true;
         }

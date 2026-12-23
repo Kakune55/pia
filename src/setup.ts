@@ -7,7 +7,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 import { doctor } from "./admin";
 import { offerRipgrep } from "./dependencies";
-import { initMcp, mcpChoices } from "./mcp";
+import { BrowserInstallError, initMcp, mcpChoices } from "./mcp";
 import { addModel } from "./model-wizard";
 import { loginQQ, qqAccount } from "./qq";
 import { applyProxy } from "./resources";
@@ -144,7 +144,7 @@ async function mcp(home: string) {
   const selected = answer(
     await ui.multiselect({
       message: "启用 MCP · 空格切换，回车保存",
-      options: options.map(({ value, label }) => ({
+      options: options.map(({ value, label, browser }) => ({
         value,
         label,
         hint:
@@ -152,13 +152,15 @@ async function mcp(home: string) {
             ? "联网搜索与网页提取"
             : value === "context7"
               ? "技术文档查询"
-              : undefined,
+              : browser
+                ? "本地浏览器 · 首次启用下载 Chrome 和 agent-browser，含 Skill"
+                : undefined,
       })),
       initialValues: options.filter((o) => o.enabled).map((o) => o.value),
       required: false,
     }),
   );
-  save(selected);
+  await save(selected);
   ui.log.success(`已启用 ${selected.length} 项。常驻服务用 pia reload 重载。`);
 }
 async function hasModel(home: string) {
@@ -338,7 +340,9 @@ async function setupRun(home: string, install: boolean, menu: boolean, escaped: 
       return install ? 2 : 0;
     }
     ui.cancel(
-      e instanceof SetupError ? e.message : `${step}设置未完成，请检查文件权限、配置和网络后重试。`,
+      e instanceof SetupError || e instanceof BrowserInstallError
+        ? e.message
+        : `${step}设置未完成，请检查文件权限、配置和网络后重试。`,
     );
     return 1;
   }

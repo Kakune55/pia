@@ -138,7 +138,9 @@ if (args[0] === "--version") {
         ? await modelIds(home)
         : kind === "enable" || kind === "disable" || kind === "remove"
           ? mcpChoices(home)
-              .options.filter((item) => kind === "remove" || item.enabled === (kind === "disable"))
+              .options.filter((item) =>
+                kind === "remove" ? !item.virtual : item.enabled === (kind === "disable"),
+              )
               .map((item) => item.value)
           : [];
     for (const name of names) if (/^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]*$/.test(name)) console.log(name);
