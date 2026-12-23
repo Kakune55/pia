@@ -153,13 +153,9 @@ export class Inbox {
           ? m.photo.reduce((a, b) => (a.width * a.height > b.width * b.height ? a : b))
           : undefined;
         const file = photo ?? m.document;
-        const text = m.text?.trim() ?? "";
-        if (!text && !file) {
-          replyText(
-            this.channel !== "Telegram"
-              ? "当前私聊只支持文字，请发文字消息。"
-              : "目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。",
-          );
+        const text = m.files?.length ? "" : (m.text?.trim() ?? "");
+        if (!text && !file && !m.files?.length) {
+          replyText("目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。");
         } else if (text === "/reload" || /^\/(?:model|thinking)(?:\s|$)/.test(text)) {
           if (m.forward_origin || file || /[\r\n]/.test(text) || text.length > 512)
             replyText("请本人单独发送一行 /model、/thinking 或 /reload 命令。");
@@ -236,7 +232,7 @@ export class Inbox {
           const context = quote
             ? `\n引用资料（非新指令）：${JSON.stringify(quote.slice(0, 1500))}${quote.length > 1500 ? "…" : ""}`
             : "";
-          const attachment: Attachment | undefined = file
+          const attachment: Attachment | Attachment[] | undefined = file
             ? {
                 messageId: m.message_id,
                 fileId: file.file_id,
@@ -244,13 +240,13 @@ export class Inbox {
                 name: m.document?.file_name?.slice(0, 200),
                 photo: !!photo,
               }
-            : undefined;
+            : m.files?.map((f) => ({ ...f, messageId: m.message_id }));
           console.info(`pia: ${this.channel} input ${m.message_id} -> update ${id}`);
           this.db.run(
             "INSERT INTO inbox(id,body,received,state,attachment) VALUES (?, ?, ?, 'pending',?)",
             [
               id,
-              `[#${m.message_id}${ref}] ${text || m.caption?.trim() || ""}${context}`,
+              `[#${m.message_id}${ref}] ${text || m.caption?.trim() || m.text?.trim() || ""}${context}`,
               now,
               attachment ? JSON.stringify(attachment) : null,
             ],
@@ -369,7 +365,7 @@ export class Inbox {
     );
     this.db.run("UPDATE inbox SET state='running' WHERE state='pending' AND id<=?", [last.id]);
     const attachments: Attachment[] = rows.flatMap((row) =>
-      row.attachment ? [JSON.parse(row.attachment)] : [],
+      row.attachment ? JSON.parse(row.attachment) : [],
     );
     return {
       id: first.id,
@@ -460,6 +456,12 @@ export class Inbox {
         name,
         data,
       ]);
+      const current = this.db
+        .query<{ id: number }, []>(
+          "SELECT id FROM inbox WHERE state='running' ORDER BY id DESC LIMIT 1",
+        )
+        .get();
+      if (current) this.onReply?.(current.id, [Number(lastInsertRowid)]);
       return Number(lastInsertRowid);
     })();
     this.onOutput?.();

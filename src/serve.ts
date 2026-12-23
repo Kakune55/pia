@@ -364,7 +364,7 @@ export async function runChannel(
       if (user?.attachments) {
         download = new AbortController();
         try {
-          if (!api.download) throw Error("Missing Telegram download transport");
+          if (!api.download) throw Error("Missing download transport");
           const media = await prepareAttachments(
             { download: api.download.bind(api) },
             session.sessionManager.getCwd(),
@@ -461,7 +461,7 @@ export async function runChannel(
         let sent: { message_id: number | string };
         if (payload?.name && payload.data) {
           if (!api.sendDocument) throw new ChannelError(400);
-          sent = await api.sendDocument(owner, payload.name, payload.data, closed);
+          sent = await api.sendDocument(owner, payload.name, payload.data, closed, next.id);
         } else
           sent = await api.send(
             owner,
@@ -535,11 +535,12 @@ export async function serve(home: string, signal: AbortSignal) {
         home,
         role: "assistant",
         manager: SessionManager.continueRecent(cwd, join(home, "sessions", name)),
-        channel: { name: inbox.channel, textOnly: true },
+        channel: { name: inbox.channel, textOnly: false },
         extensions: [
           assistantTools(tasks),
           scheduleTools(inbox.schedules),
           terminalTools(terminal),
+          deliveryTools(inbox, cwd),
         ],
       });
       try {

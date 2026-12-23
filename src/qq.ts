@@ -9,8 +9,10 @@ import {
   QQBot,
   type QQBotInboundMessage,
 } from "@tencent-connect/qqbot-nodejs";
+import { imageType } from "./attachments";
 import { type Channel, ChannelError, type IncomingBatch, localPeer } from "./channel";
 import type { Inbox } from "./inbox";
+import { downloadMedia, type MediaRequest, mediaUrl } from "./media";
 
 type Account = Required<QrConnectCredentials>;
 function validate(a: Account) {
@@ -98,6 +100,7 @@ export class QQ implements Channel {
     private inbox: Inbox,
     private account: Account,
     private bot = new QQBot(validate(account)),
+    private request: MediaRequest = fetch,
   ) {
     const db = inbox.db;
     db.exec(`CREATE TABLE IF NOT EXISTS qq(id INTEGER PRIMARY KEY,app TEXT,owner TEXT);
@@ -111,6 +114,8 @@ export class QQ implements Channel {
       throw Error("QQ 绑定不匹配");
     if (!db.query("SELECT 1 FROM pragma_table_info('qq_input') WHERE name='quote'").get())
       db.exec("ALTER TABLE qq_input ADD COLUMN quote TEXT");
+    if (!db.query("SELECT 1 FROM pragma_table_info('qq_input') WHERE name='files'").get())
+      db.exec("ALTER TABLE qq_input ADD COLUMN files TEXT");
     inbox.onReply = (seq, ids) => {
       for (const id of ids.slice(0, 4)) db.run("INSERT INTO qq_reply VALUES(?,?)", [id, seq]);
     };
@@ -123,6 +128,9 @@ export class QQ implements Channel {
       try {
         // Persist before returning to the SDK, even while the consumer is steering a turn.
         const time = Date.parse(m.timestamp);
+        const unsupported = m.attachments?.some(
+          (a) => /^(audio|video)\//i.test(a.content_type) || !!a.voice_wav_url,
+        );
         const pushed = m.msgElements?.[0]?.content;
         const quote = m.refMsgIdx
           ? typeof pushed === "string" && pushed.trim()
@@ -130,12 +138,22 @@ export class QQ implements Channel {
             : this.refs.get(m.refMsgIdx)?.content
           : undefined;
         const { changes } = db.run(
-          "INSERT OR IGNORE INTO qq_input(remote,received,body,quote) VALUES(?,?,?,?)",
+          "INSERT OR IGNORE INTO qq_input(remote,received,body,quote,files) VALUES(?,?,?,?,?)",
           [
             m.messageId,
             Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now(),
-            m.content?.trim() || "",
+            unsupported ? "" : m.content?.trim() || "",
             quote?.slice(0, 1501) ?? null,
+            !unsupported && m.attachments?.length
+              ? JSON.stringify(
+                  m.attachments.map((a) => ({
+                    fileId: a.url,
+                    name: typeof a.filename === "string" ? a.filename.slice(0, 200) : undefined,
+                    size: a.size,
+                    photo: a.content_type?.startsWith("image/") ?? false,
+                  })),
+                )
+              : null,
           ],
         );
         if (changes) {
@@ -173,8 +191,8 @@ export class QQ implements Channel {
     while (!signal.aborted) {
       if (this.failure) throw this.failure;
       const rows = db
-        .query<{ seq: number; body: string; quote: string | null }, []>(
-          "SELECT seq,body,quote FROM qq_input WHERE body IS NOT NULL ORDER BY seq LIMIT 100",
+        .query<{ seq: number; body: string; quote: string | null; files: string | null }, []>(
+          "SELECT seq,body,quote,files FROM qq_input WHERE body IS NOT NULL ORDER BY seq LIMIT 100",
         )
         .all();
       const last = rows.at(-1);
@@ -183,20 +201,22 @@ export class QQ implements Channel {
           accept: (consume) =>
             db.transaction(() => {
               const stop = consume(
-                rows.map(({ seq, body, quote }) => ({
+                rows.map(({ seq, body, quote, files }) => ({
                   update_id: seq,
                   message: {
                     message_id: seq,
                     chat: { type: "private", id: localPeer },
                     from: { id: localPeer, is_bot: false },
                     text: body,
+                    files: files ? JSON.parse(files) : undefined,
                     quote: quote ? { text: quote } : undefined,
                   },
                 })),
               );
-              db.run("UPDATE qq_input SET body=NULL,quote=NULL WHERE body IS NOT NULL AND seq<=?", [
-                last.seq,
-              ]);
+              db.run(
+                "UPDATE qq_input SET body=NULL,quote=NULL,files=NULL WHERE body IS NOT NULL AND seq<=?",
+                [last.seq],
+              );
               return stop;
             })(),
         };
@@ -232,12 +252,37 @@ export class QQ implements Channel {
     return true;
   }
 
+  async download(id: string, limit: number, signal: AbortSignal) {
+    const url = mediaUrl(id, ["qpic.cn", "qq.com", "qqbot.cn", "qq.com.cn"]);
+    return downloadMedia(this.request, url, limit, signal);
+  }
+
+  sendDocument(
+    peer: number,
+    name: string,
+    data: Uint8Array,
+    signal?: AbortSignal,
+    outbox?: number,
+  ) {
+    return this.deliver(peer, name, signal, outbox, Buffer.from(data));
+  }
+
   async send(
     peer: number,
     text: string,
     _entities?: unknown,
     signal?: AbortSignal,
     outbox?: number,
+  ) {
+    return this.deliver(peer, text, signal, outbox);
+  }
+
+  private async deliver(
+    peer: number,
+    text: string,
+    signal?: AbortSignal,
+    outbox?: number,
+    buffer?: Buffer,
   ) {
     if (peer !== localPeer) throw new ChannelError(400);
     if (signal?.aborted) throw new ChannelError(0);
@@ -250,10 +295,17 @@ export class QQ implements Channel {
             )
             .get(outbox, Date.now() - 59 * 60000);
     try {
-      const sent = await this.bot.sendText(
-        { scope: "c2c", targetId: this.account.userOpenid, msgId: reply?.remote },
-        text,
-      );
+      const target = {
+        scope: "c2c" as const,
+        targetId: this.account.userOpenid,
+        msgId: reply?.remote,
+      };
+      const sent = buffer
+        ? (imageType(buffer)
+            ? await this.bot.sendImage(target, { buffer })
+            : await this.bot.sendFile(target, { buffer }, { fileName: text })
+          ).message
+        : await this.bot.sendText(target, text);
       if (typeof sent?.id !== "string" || !sent.id.trim())
         throw new ChannelError(0, undefined, "missing receipt");
       this.refs.set(sent.ext_info?.ref_idx ?? sent.id, {

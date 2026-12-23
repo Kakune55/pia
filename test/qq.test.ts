@@ -45,6 +45,7 @@ test("QQ credentials require private permissions and a stable bot and peer", () 
 function gateway(
   onLogin: (send: (packet: object) => void, op: number) => void,
   post: (body: { content: string; msg_id?: string; msg_type: number }) => Response,
+  upload?: (body: unknown) => Response,
 ) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -56,6 +57,8 @@ function gateway(
           return Response.json({ access_token: "local", expires_in: 7200 });
         case "/gateway":
           return Response.json({ url: `ws://127.0.0.1:${server.port}` });
+        case "/v2/users/owner/files":
+          return upload?.(await req.json()) ?? new Response(null, { status: 404 });
         case "/v2/users/owner/messages":
           return post(await req.json());
         default:
@@ -100,6 +103,77 @@ function input(id: string, content: string, owner = "owner", group = false) {
     },
   };
 }
+
+test("QQ restores signed attachments and sends image and file replies through the SDK", async () => {
+  const packet = input("media", "/stop");
+  const uploads: unknown[] = [];
+  const posts: unknown[] = [];
+  const g = gateway(
+    (send) =>
+      send({
+        ...packet,
+        d: {
+          ...packet.d,
+          attachments: [
+            { url: "//multimedia.nt.qq.com/file?secret", content_type: "image/png" },
+            { url: "https://file.qq.com/a", filename: "a.txt", content_type: "text/plain" },
+          ],
+        },
+      }),
+    (body) => {
+      posts.push(body);
+      return Response.json({ id: `sent${posts.length}` });
+    },
+    (body) => {
+      uploads.push(body);
+      return Response.json({ file_info: "ref", file_uuid: "uuid", ttl: 600 });
+    },
+  );
+  const stop = new AbortController();
+  const api = new QQ(inbox, account, g.bot);
+  g.bot.on("message", () => stop.abort());
+  try {
+    await api.connect(AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]));
+    inbox.close();
+    inbox = open();
+    const resumed = new QQ(inbox, account, g.create(), async (url, init) => {
+      expect(init.redirect).toBe("error");
+      expect(url).toStartWith("https://");
+      return new Response("abc");
+    });
+    const s = AbortSignal.timeout(2000);
+    const pending = await resumed.poll(0, s);
+    if (Array.isArray(pending)) throw Error("missing input");
+    pending.accept((rows) => inbox.accept(rows, 0));
+    const batch = inbox.nextBatch();
+    if (!batch || !("text" in batch) || !batch.attachments) throw Error("missing files");
+    expect(batch.text).toContain("/stop");
+    expect(batch.text).not.toContain("secret");
+    expect(batch.attachments).toHaveLength(2);
+    for (const file of batch.attachments)
+      expect((await resumed.download(file.fileId, 3, s)).toString()).toBe("abc");
+    await expect(resumed.download("https://qq.com.invalid/a", 5, s)).rejects.toMatchObject({
+      code: 400,
+    });
+    await expect(resumed.download("https://file.qq.com/a", 2, s)).rejects.toMatchObject({
+      code: 413,
+    });
+    for (const data of [Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("abc")]) {
+      const id = inbox.document("a.txt", data);
+      expect(await resumed.sendDocument(localPeer, "a.txt", data, s, id)).toEqual({
+        message_id: `qq:sent${posts.length}`,
+      });
+    }
+    expect(uploads[0]).toMatchObject({ file_type: 1 });
+    expect(uploads[1]).toMatchObject({ file_type: 4, file_name: "a.txt", file_data: "YWJj" });
+    expect(posts).toHaveLength(2);
+    for (const post of posts)
+      expect(post).toMatchObject({ msg_type: 7, msg_id: "media", media: { file_info: "ref" } });
+  } finally {
+    stop.abort();
+    await g.close();
+  }
+});
 
 test("QQ scanner fallback accepts the private terminal challenge only", async () => {
   let code = "";

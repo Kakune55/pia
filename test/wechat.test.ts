@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { prepareAttachments } from "../src/attachments";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { runChannel } from "../src/serve";
@@ -142,6 +143,69 @@ test("iLink cursor, deduplication and context commit together across restart and
     context: message.context_token,
   });
   expect(() => new Wechat(inbox, { ...account, owner: "changed" }, request)).toThrow();
+});
+
+test("iLink round trips encrypted media, preserves mixed captions and isolates CDN credentials", async () => {
+  const items: unknown[] = [];
+  const blobs: Buffer[] = [];
+  const api = new Wechat(inbox, account, async (url, init) => {
+    if (url.includes("/c2c/")) {
+      expect(init.redirect).toBe("error");
+      expect(new Headers(init.headers).has("authorization")).toBe(false);
+      if (init.method === "POST") {
+        blobs.push(Buffer.from(init.body as Uint8Array));
+        return new Response(null, { headers: { "x-encrypted-param": `private${blobs.length}` } });
+      }
+      return new Response(Uint8Array.from(blobs[Number(url.slice(-1)) - 1] ?? []));
+    }
+    const body = JSON.parse(String(init.body));
+    if (url.endsWith("/getupdates"))
+      return Response.json({
+        get_updates_buf: "cursor",
+        msgs: [
+          message,
+          ...(items.length
+            ? [{ ...message, message_id: "2", item_list: [...message.item_list, ...items] }]
+            : []),
+        ],
+      });
+    if (url.endsWith("/getuploadurl")) {
+      expect(body.media_type).toBe(items.length ? 3 : 1);
+      expect(body.filesize).toBe(16);
+      return Response.json({ upload_param: "ticket" });
+    }
+    items.push(body.msg.item_list[0]);
+    return Response.json({ message_id: items.length });
+  });
+  const poll = async () => (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  await poll();
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  await api.sendDocument(localPeer, "a.png", png, signal);
+  await api.sendDocument(localPeer, "a.txt", Buffer.from("abc"), signal);
+  expect(items[0]).toMatchObject({ type: 2, image_item: { mid_size: 16 } });
+  expect(items[1]).toMatchObject({ type: 4, file_item: { file_name: "a.txt", len: "3" } });
+  await poll();
+  await poll();
+  const batch = inbox.nextBatch();
+  if (!batch || !("text" in batch) || !batch.attachments) throw Error("missing media");
+  expect(batch.attachments).toHaveLength(2);
+  expect(batch.text).not.toContain("private");
+  const result = await prepareAttachments(api, home, batch.attachments, true, signal);
+  expect(result.images[0]?.data).toBe(png.toString("base64"));
+  expect(result.notes).toContain("a.txt");
+  expect(result.notes).not.toContain("private");
+  const disk = await prepareAttachments(api, home, batch.attachments, false, signal);
+  expect(disk.images).toHaveLength(0);
+  expect(disk.notes).toContain("仅保存到磁盘");
+  await expect(
+    api.download(batch.attachments[0]?.fileId ?? "", 8, AbortSignal.abort()),
+  ).rejects.toThrow();
+  const file = batch.attachments[1];
+  if (!file) throw Error("missing file");
+  expect((await api.download(file.fileId, 3, signal)).toString()).toBe("abc");
+  await expect(api.download(file.fileId, 2, signal)).rejects.toMatchObject({
+    code: 413,
+  });
 });
 
 test("no false success on expired login, missing receipt or invalid message identity", async () => {

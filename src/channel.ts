@@ -18,6 +18,7 @@ export interface Update {
     chat: { id: number; type: string };
     from?: { id: number; is_bot: boolean };
     text?: string;
+    files?: Omit<Attachment, "messageId">[];
     photo?: (RemoteFile & { width: number; height: number })[];
     document?: RemoteFile & { file_name?: string };
     caption?: string;
@@ -55,6 +56,7 @@ export interface Channel {
     name: string,
     data: Uint8Array,
     signal?: AbortSignal,
+    outbox?: number,
   ): Promise<{ message_id: number | string }>;
 }
 export class ChannelError extends Error {

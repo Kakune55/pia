@@ -4,10 +4,9 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { Attachment, Channel } from "./channel";
+import { type Attachment, type Channel, ChannelError } from "./channel";
 import { credentialPath } from "./guard";
 import type { Inbox } from "./inbox";
-import { TelegramError } from "./telegram";
 
 const batchLimit = 20 * 1024 * 1024;
 const visionLimit = 8 * 1024 * 1024;
@@ -60,7 +59,7 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
       name: "send_file",
       label: "发送文件",
       description:
-        "仅按用户要求发送普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 20 MiB。只发给绑定用户，禁止发送凭据或无关私人信息。",
+        "仅按用户要求发送图片或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 20 MiB。只发给绑定用户，禁止发送凭据或无关私人信息。",
       parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 4096 }) }),
       async execute(_, args, signal) {
         const data = await snapshotExport(cwd, args.name);
@@ -80,7 +79,7 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
   };
 }
 
-function imageType(data: Buffer) {
+export function imageType(data: Buffer) {
   if (data.subarray(0, 3).toString("hex") === "ffd8ff") return "jpeg";
   if (data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return "png";
   if (data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP")
@@ -99,10 +98,11 @@ export async function prepareAttachments(
   const dir = join(cwd, "uploads", crypto.randomUUID());
   let remaining = batchLimit;
   let inline = vision ? visionLimit : 0;
-  if (files.reduce((n, f) => n + (f.size ?? 0), 0) > remaining) throw new TelegramError(413);
+  if (files.reduce((n, f) => n + (f.size ?? 0), 0) > remaining) throw new ChannelError(413);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   try {
-    for (const file of files) {
+    const seen = new Set<number>();
+    for (const [index, file] of files.entries()) {
       signal.throwIfAborted();
       const data = await api.download(file.fileId, remaining, signal);
       remaining -= data.length;
@@ -110,8 +110,9 @@ export async function prepareAttachments(
       const ext = extname(file.name ?? "");
       const path = join(
         dir,
-        `${file.messageId}${type ? `.${type}` : /^\.[A-Za-z0-9]{1,12}$/.test(ext) ? ext : ".bin"}`,
+        `${file.messageId}${seen.has(file.messageId) ? `-${index + 1}` : ""}${type ? `.${type}` : /^\.[A-Za-z0-9]{1,12}$/.test(ext) ? ext : ".bin"}`,
       );
+      seen.add(file.messageId);
       await writeFile(path, data, { mode: 0o600, flag: "wx", signal });
       let label = "文件";
       if (type && data.length <= inline) {

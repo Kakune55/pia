@@ -1,18 +1,24 @@
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import qr from "qrcode-terminal";
+import { imageType } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import type { Inbox } from "./inbox";
+import { downloadMedia, mediaUrl } from "./media";
 
 // Wire format: Tencent's @tencent-weixin/openclaw-weixin 2.4.10.
 const origin = "https://ilinkai.weixin.qq.com";
 const version = "2.4.10";
 type Request = (url: string, init: RequestInit) => Promise<Response>;
 type Account = { bot: string; owner: string; token: string; base: string };
+const cdn = "https://novac2c.cdn.weixin.qq.com/c2c";
+type Media = { full_url?: string; encrypt_query_param?: string; aes_key?: string };
 type Item = {
+  image_item?: { media?: Media; aeskey?: string };
+  file_item?: { media?: Media; file_name?: string; len?: string };
   type: number;
   text_item?: { text?: string };
   ref_msg?: { title?: string; message_item?: { text_item?: { text?: string } } };
@@ -27,6 +33,8 @@ type Message = {
   item_list?: Item[];
 };
 type ResponseData = {
+  upload_param?: string;
+  upload_full_url?: string;
   typing_ticket?: string;
   ret?: number;
   errcode?: number;
@@ -303,9 +311,29 @@ export class Wechat implements Channel {
             const id = Number(result.lastInsertRowid);
             db.run("UPDATE wechat SET context=? WHERE id=1", [m.context_token]);
             const parts = Array.isArray(m.item_list) ? m.item_list : [];
-            const text = parts.map((p) => (p?.type === 1 ? p.text_item?.text : undefined));
-            if (!text.length || text.some((t) => typeof t !== "string" || !t.trim())) {
-              this.inbox.notify("微信目前仅支持纯文字消息，请用文字重发。");
+            const text = parts.filter((p) => p?.type === 1).map((p) => p.text_item?.text);
+            const files = parts.flatMap((p) => {
+              const image = p?.type === 2 ? p.image_item : undefined;
+              const file = p?.type === 4 ? p.file_item : undefined;
+              const media = image?.media ?? file?.media;
+              if (!media?.full_url && !media?.encrypt_query_param) return [];
+              const size = Number(file?.len);
+              return [
+                {
+                  fileId: JSON.stringify({ media, hex: image?.aeskey }),
+                  photo: !!image,
+                  name:
+                    typeof file?.file_name === "string" ? file.file_name.slice(0, 200) : undefined,
+                  size: size > 0 ? size : undefined,
+                },
+              ];
+            });
+            if (
+              !parts.length ||
+              text.length + files.length !== parts.length ||
+              text.some((t) => typeof t !== "string" || !t.trim())
+            ) {
+              this.inbox.notify("微信目前支持文字、图片和文件，请用支持的格式重发。");
               continue;
             }
             const ref = parts[0]?.ref_msg;
@@ -317,6 +345,7 @@ export class Wechat implements Channel {
                 chat: { id: localPeer, type: "private" },
                 from: { id: localPeer, is_bot: false },
                 text: text.join("\n"),
+                files: files.length ? files : undefined,
                 quote: typeof quote === "string" ? { text: quote } : undefined,
               },
             });
@@ -374,7 +403,88 @@ export class Wechat implements Channel {
     );
   }
 
-  async send(peer: number, text: string, _entities?: unknown, signal?: AbortSignal) {
+  async download(id: string, limit: number, signal: AbortSignal) {
+    const { media, hex }: { media: Media; hex?: string } = JSON.parse(id);
+    const url = mediaUrl(
+      media.full_url ||
+        `${cdn}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`,
+      ["weixin.qq.com"],
+    );
+    if (!hex && !media.aes_key) return downloadMedia(this.request, url, limit, signal);
+    const raw = hex ? Buffer.from(hex) : Buffer.from(media.aes_key ?? "", "base64");
+    const key = /^[a-f0-9]{32}$/i.test(raw.toString()) ? Buffer.from(raw.toString(), "hex") : raw;
+    if (key.length !== 16) throw new ChannelError(400);
+    const encrypted = await downloadMedia(this.request, url, limit + 16, signal);
+    const cipher = createDecipheriv("aes-128-ecb", key, null);
+    const data = Buffer.concat([cipher.update(encrypted), cipher.final()]);
+    if (!data.length || data.length > limit) throw new ChannelError(data.length ? 413 : 400);
+    return data;
+  }
+
+  async sendDocument(peer: number, name: string, data: Uint8Array, signal?: AbortSignal) {
+    if (peer !== localPeer || !this.state().context) throw new ChannelError(400);
+    const { base, token, owner } = this.account;
+    const image = imageType(Buffer.from(data));
+    const key = randomBytes(16);
+    const aeskey = key.toString("hex");
+    const filekey = randomBytes(16).toString("hex");
+    const cipher = createCipheriv("aes-128-ecb", key, null);
+    const body = Buffer.concat([cipher.update(data), cipher.final()]);
+    const ticket = await call(
+      this.request,
+      base,
+      "getuploadurl",
+      {
+        base_info,
+        filekey,
+        aeskey,
+        to_user_id: owner,
+        media_type: image ? 1 : 3,
+        rawsize: data.length,
+        rawfilemd5: createHash("md5").update(data).digest("hex"),
+        filesize: body.length,
+        no_need_thumb: true,
+      },
+      token,
+      signal,
+    );
+    if (!ticket.upload_full_url && !ticket.upload_param) throw new ChannelError(0);
+    const url = mediaUrl(
+      ticket.upload_full_url ||
+        `${cdn}/upload?encrypted_query_param=${encodeURIComponent(ticket.upload_param ?? "")}&filekey=${filekey}`,
+      ["weixin.qq.com"],
+    );
+    const timeout = AbortSignal.timeout(45000);
+    const res = await this.request(url, {
+      method: "POST",
+      body,
+      headers: { "Content-Type": "application/octet-stream" },
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    }).catch(() => {
+      throw new ChannelError(0);
+    });
+    await res.body?.cancel();
+    const param = res.headers.get("x-encrypted-param");
+    if (!res.ok || !param) throw new ChannelError(res.ok ? 0 : res.status);
+    const media = {
+      encrypt_query_param: param,
+      aes_key: Buffer.from(aeskey).toString("base64"),
+      encrypt_type: 1,
+    };
+    return this.deliver(
+      peer,
+      image
+        ? { type: 2, image_item: { media, mid_size: body.length } }
+        : { type: 4, file_item: { media, file_name: name, len: String(data.length) } },
+      signal,
+    );
+  }
+
+  send(peer: number, text: string, _entities?: unknown, signal?: AbortSignal) {
+    return this.deliver(peer, { type: 1, text_item: { text } }, signal);
+  }
+  private async deliver(peer: number, item: object, signal?: AbortSignal) {
     if (peer !== localPeer) throw new ChannelError(400);
     const { base, token, owner } = this.account;
     const context_token = this.state().context;
@@ -391,7 +501,7 @@ export class Wechat implements Channel {
           client_id: `pia-${crypto.randomUUID()}`,
           message_type: 2,
           message_state: 2,
-          item_list: [{ type: 1, text_item: { text } }],
+          item_list: [item],
           context_token,
         },
       },

@@ -499,7 +499,7 @@ test("oversized batches fail before fetching and text-only models receive file p
   const signal = new AbortController().signal;
   await expect(
     prepareAttachments(api, dir, [small, { ...small, size: 20 * 1024 * 1024 }], true, signal),
-  ).rejects.toThrow("413");
+  ).rejects.toMatchObject({ code: 413 });
   expect(downloads).toBe(0);
   const result = await prepareAttachments(api, dir, [small], false, signal);
   expect(result.images).toEqual([]);
