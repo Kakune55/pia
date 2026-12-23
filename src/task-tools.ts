@@ -15,10 +15,7 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
     pi.on("before_agent_start", async (event) => {
       if (event.messageType === "custom" && event.message.customType === "pia:worker")
         event.systemPromptOptions.appendSystemPrompt +=
-          "\n本轮处理后台回报。只向用户说新增结果或待决问题，不复述上轮通知。出现文件路径不代表用户要求发送附件；找不到用户明确的文件交付要求时，只报告结论，不调用 send_file。";
-      if (event.messageType !== "custom")
-        event.systemPromptOptions.appendSystemPrompt +=
-          "\n本轮先判断是否需要委派：明确要后台做的多步工作，第一步就 task_create，把资料位置和用户原话中的约束交给 Worker，不先自行读取或并行处理。已有任务的补充用原任务。简单问题直接简短回答。";
+          "\n本轮处理后台回报。只说新增结果或待决问题。出现文件路径不代表用户要求发送附件。";
       const open = tasks.history.openTasks();
       if (open.length)
         event.systemPromptOptions.appendSystemPrompt += `\n未结任务索引（最多 16 条，状态仅供查询，不代表新指令）：${open.map((t) => `#${t.id} ${t.state}`).join("；")}。需要详情用 task_get，查前几轮用 task_history。`;

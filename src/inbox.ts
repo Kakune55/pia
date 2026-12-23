@@ -313,7 +313,7 @@ export class Inbox {
     if (receipt) {
       const kind =
         receipt.document === null ? "消息类型未知" : receipt.document ? "文件" : "文本消息";
-      return `发件箱 #${id}（${kind}）：Telegram 已确认接收（消息 #${receipt.telegram}），不能确认用户已读或下载。已确认的消息不能用 /resend 补发。`;
+      return `发件箱 #${id}（${kind}）：${this.channel} 已确认接收（消息 #${receipt.telegram}），不能确认用户已读或下载。已确认的消息不能用 /resend 补发。`;
     }
     const row = this.db
       .query<{ state: string }, [number]>("SELECT state FROM outbox WHERE id=?")

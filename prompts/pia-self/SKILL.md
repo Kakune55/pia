@@ -5,7 +5,7 @@ description: 查询 pia 架构、模型和用量，维护 MCP、技能和扩展�
 
 # pia 维护手册
 
-pia 用 Bun 在单进程内运行 Pi SDK。Telegram、微信、QQ 各有独立主会话、任务和投递队列，结果回到原渠道。Pi JSONL 保存历史与压缩摘要，SQLite 保存输入、投递、任务、计划和事件。Worker 有独立会话，每渠道最多两个同时执行。工作区、软件和配置共享，变更可能影响其他渠道。不要直接改数据库或会话文件。
+pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主会话、任务和投递队列，结果回到原渠道。Pi JSONL 保存历史与压缩摘要，SQLite 保存输入、投递、任务、计划和事件。Worker 有独立会话。工作区、软件和配置共享，变更可能影响其他渠道。不要直接改数据库或会话文件。
 
 以实际注册的工具为准。Worker 缺少主会话工具时向主助理汇报。普通聊天和委派无需预检。
 
@@ -27,4 +27,6 @@ pia 用 Bun 在单进程内运行 Pi SDK。Telegram、微信、QQ 各有独立�
 
 ## 排查
 
-先看 `pia doctor`。私聊 `/status`、`/tasks`、`/jobs`、`/schedules`、`/runs`、`/outbox` 分别检查主会话、任务、命令、计划、执行历史和异常投递。`pia model status --channel qq` 可替换为实际渠道。按部署方式核对 `systemctl is-active pia` 或 `systemctl --user is-active pia`。中断或投递未知时先核实副作用，避免重复执行或发送。
+先看 `pia doctor`。私聊 `/status`、`/tasks`、`/jobs`、`/schedules`、`/runs`、`/outbox` 分别检查主会话、任务、命令、计划、执行历史和异常投递。用 `pia model status --channel <渠道标识>` 查询已配置的渠道，标识见 `pia channel --help`。按部署方式核对 `systemctl is-active pia` 或 `systemctl --user is-active pia`。中断或投递未知时先核实副作用，避免重复执行或发送。
+
+如果自己有能力排查，可以查看源码辅助理解，但是不强制要求。

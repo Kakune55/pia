@@ -535,15 +535,11 @@ export async function serve(home: string, signal: AbortSignal) {
         home,
         role: "assistant",
         manager: SessionManager.continueRecent(cwd, join(home, "sessions", name)),
+        channel: { name: inbox.channel, textOnly: true },
         extensions: [
           assistantTools(tasks),
           scheduleTools(inbox.schedules),
           terminalTools(terminal),
-          (pi) => {
-            pi.on("before_agent_start", async (e) => {
-              e.systemPromptOptions.appendSystemPrompt += `\n当前是${inbox.channel}个人私聊，只能收发文字。不要声称能收发附件或操作 Telegram。任务和提醒只在当前渠道汇报。主动消息受平台权限和会话有效期限制。`;
-            });
-          },
         ],
       });
       try {
@@ -614,6 +610,7 @@ async function serveTelegram(
       home,
       role: "assistant",
       manager,
+      channel: { name: inbox.channel, textOnly: false },
       extensions: [
         assistantTools(tasks),
         scheduleTools(inbox.schedules),

@@ -48,7 +48,7 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
       name: "delivery_status",
       label: "核对发送回执",
       description:
-        "只查 send_file 实际返回的发件箱编号，不能猜相邻编号或使用 Telegram 消息编号。只查询，不补发。",
+        "只查 send_file 实际返回的发件箱编号，不能猜相邻编号或使用聊天消息编号。只查询，不补发。",
       parameters: Type.Object({
         id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
       }),
@@ -70,7 +70,7 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
           content: [
             {
               type: "text",
-              text: `文件已加入发件箱 #${id}，等待 Telegram 回执。无需再次发送。用户追问时可用 delivery_status 核对。`,
+              text: `文件已加入发件箱 #${id}，等待平台回执。无需再次发送。用户追问时可用 delivery_status 核对。`,
             },
           ],
           details: { id },

@@ -406,7 +406,12 @@ test("a Pi tool delivers a file to the bound owner, followed by a formatted repl
   active.add(runtime);
   await runtime.session.bindExtensions({});
   faux.setResponses([
-    reply(fauxToolCall("send_file", { name: join(home, "报告.txt") }), { stopReason: "toolUse" }),
+    (ctx) => {
+      expect(JSON.stringify(ctx.messages[0])).toContain("平台确认接收不代表用户已读或下载");
+      return reply(fauxToolCall("send_file", { name: join(home, "报告.txt") }), {
+        stopReason: "toolUse",
+      });
+    },
     reply("**报告** 已排队"),
   ]);
   inbox.accept([tg(1, "send report")], 0);
@@ -609,6 +614,33 @@ test("private memory search finds literal terms beyond the prompt budget and ski
   expect(worker.session.getActiveToolNames()).not.toContain("memory_search");
 });
 
+test("channel and capability guidance follows the active tools in the actual model prompt", async () => {
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: faux.getModel(),
+    channel: { name: "测试渠道", textOnly: true },
+    extensions: [(pi) => pi.registerProvider(faux.provider)],
+  });
+  active.add(runtime);
+  await runtime.session.bindExtensions({});
+  let prompt = "";
+  faux.setResponses([
+    (ctx) => {
+      prompt = JSON.stringify(ctx.messages.filter((m) => m.role === "system"));
+      return reply("ok");
+    },
+  ]);
+  await runtime.session.prompt("hello");
+  expect(prompt).toContain("测试渠道 私聊。仅支持文字");
+  expect(prompt).not.toMatch(
+    /Telegram|微信|QQ|send_file|event_create|event_wait|task_create|terminal_read|schedule_create/,
+  );
+  expect(prompt).toContain("memory_search");
+});
+
 test("a new turn refreshes private Markdown memory and local time", async () => {
   const { cwd } = prepareHome(home);
   const { session, faux } = await open("assistant", localSession(home));
@@ -626,6 +658,7 @@ test("a new turn refreshes private Markdown memory and local time", async () => 
   expect(prompts[1]?.includes("preference B")).toBe(true);
   expect(prompts[1]).not.toContain("preference A");
   expect(prompts[0]).toContain("当前时间：");
+  expect(prompts[0]).not.toContain("当前渠道：");
 });
 
 test("Pi discovers only explicitly installed skill files for both roles", async () => {
