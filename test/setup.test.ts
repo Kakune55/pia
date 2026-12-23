@@ -17,6 +17,7 @@ import { telegramFile, type Update, waitForPair } from "../src/telegram";
 let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "pia-setup-"));
+  writeFileSync(join(home, "rg"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 function env() {
@@ -25,7 +26,7 @@ function env() {
     PIA_HOME: home,
     PI_OFFLINE: "1",
     TERM: "xterm-256color",
-    PATH: process.env.PATH,
+    PATH: home,
   };
 }
 async function dialog(steps: [string, string][], command = "src/cli.ts", args = ["setup"]) {
@@ -93,6 +94,49 @@ test("setup can skip channels and models, disable Exa, and resume without replac
   expect(readFileSync(file, "utf8")).toBe(data);
   expect(JSON.parse(readFileSync(path, "utf8")).mcpServers.context7.enabled).toBe(true);
 }, 18000);
+for (const manager of ["apt-get", "dnf"]) {
+  test(`setup installs ripgrep with ${manager} only after consent and verifies rg`, async () => {
+    rmSync(join(home, "rg"));
+    writeFileSync(
+      join(home, "sudo"),
+      `#!/bin/sh
+if [ "$1" = -v ];then exit 0;fi
+shift
+exec "$@"
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(
+      join(home, manager),
+      `#!/bin/sh
+echo "$*" > "$HOME/invocation"
+/bin/cp "$0" "$HOME/rg"
+`,
+      { mode: 0o700 },
+    );
+    const text = await dialog([
+      ["是否安装以启用记忆搜索", "y"],
+      ["现在配置模型", "n"],
+      ["添加聊天渠道", "\r"],
+      ["启用 MCP", "\r"],
+    ]);
+    expect(readFileSync(join(home, "invocation"), "utf8").trim()).toBe("install -y ripgrep");
+    expect(text).toContain("ripgrep 已安装");
+  }, 10000);
+}
+test("skipping the package prompt does not invoke apt and doctor uses color in a terminal", async () => {
+  rmSync(join(home, "rg"));
+  writeFileSync(join(home, "apt-get"), '#!/bin/sh\necho ran > "$HOME/invocation"\n', {
+    mode: 0o700,
+  });
+  writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
+  const text = await dialog([
+    ["检测到已有配置", `${"\x1b[B".repeat(4)}\r`],
+    ["是否安装以启用记忆搜索", "n"],
+  ]);
+  expect(existsSync(join(home, "invocation"))).toBe(false);
+  for (const marker of ["32m✓ 正常", "33m○ 可选", "31m! 警告"]) expect(text).toContain(marker);
+}, 10000);
 test("setup verifies a private Telegram challenge before writing a masked, owner-only binding", async () => {
   writeFileSync(
     join(home, "mock.ts"),

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctor, inspect, startAdmin } from "../src/admin";
@@ -7,6 +7,21 @@ import { Inbox } from "../src/inbox";
 import { prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
 import { Terminal } from "../src/terminal";
+
+test("doctor distinguishes optional files from warnings without leaking ANSI into plain output", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pia-doctor-"));
+  try {
+    writeFileSync(join(home, "settings.json"), "{}");
+    chmodSync(join(home, "settings.json"), 0o644);
+    const { text } = await doctor(home, false);
+    expect(text).toContain("○ 可选  models.json");
+    expect(text).toContain("! 警告  settings.json");
+    expect(text).toContain("建议收紧权限到 600");
+    expect(text).not.toContain("\x1b[");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("owner-only local queries observe live state without claiming, stopping or recovering work", async () => {
   const home = mkdtempSync(join(tmpdir(), "pia-cli-"));

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as ui from "@clack/prompts";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { doctor } from "./admin";
+import { offerRipgrep } from "./dependencies";
 import { initMcp, mcpChoices } from "./mcp";
 import { addModel } from "./model-wizard";
 import { loginQQ, qqAccount } from "./qq";
@@ -145,9 +146,7 @@ export async function setup(home: string, install: boolean) {
   let step = "配置";
   try {
     prepareHome(home);
-    ui.log.info(
-      `Bun ${Bun.version} · 数据目录 ${home}\n${Bun.which("rg") ? "已安装 ripgrep" : "建议安装 ripgrep 以启用记忆搜索"}`,
-    );
+    ui.log.info(`Bun ${Bun.version} · 数据目录 ${home}`);
     let action = "all";
     const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
     if (
@@ -171,8 +170,14 @@ export async function setup(home: string, install: boolean) {
       );
     }
     if (action === "quit") throw cancelled;
+    if (
+      (action === "all" || action === "doctor") &&
+      !(install && scope === "dedicated") &&
+      !(await offerRipgrep())
+    )
+      throw cancelled;
     if (action === "doctor") {
-      ui.note((await doctor(home)).text);
+      ui.note((await doctor(home)).text, "环境检查");
       ui.outro("检查结束。");
       return install ? 2 : 0;
     }
@@ -181,7 +186,7 @@ export async function setup(home: string, install: boolean) {
       action === "model" ||
       (action === "all" &&
         !(await hasModel(home)) &&
-        answer(await ui.confirm({ message: "现在配置模型？" })))
+        answer(await ui.confirm({ message: "现在配置模型？", active: "配置", inactive: "跳过" })))
     )
       await model(home);
     step = "聊天渠道";

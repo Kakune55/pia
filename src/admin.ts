@@ -172,31 +172,73 @@ export async function reloadChannels(home: string): Promise<ModelResult> {
   return { ok: ok && rows.length > 0, text: rows.join("\n") || "未连接到常驻服务。" };
 }
 
-export async function doctor(home: string) {
+const marks = { ok: ["✓ 正常", 32], optional: ["○ 可选", 33], warn: ["! 警告", 31] } as const;
+export async function doctor(
+  home: string,
+  color = Boolean(
+    process.stdout.isTTY &&
+      Bun.enableANSIColors &&
+      !process.env.NO_COLOR &&
+      process.env.TERM !== "dumb",
+  ),
+) {
   const lines = [
     `Bun ${Bun.version} · 终端时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
     `数据目录 ${home}`,
+    "",
+    "系统工具",
   ];
-  for (const tool of ["bash", "rg", "fd", "journalctl"])
-    lines.push(`${tool}: ${Bun.which(tool) ?? "未找到"}`);
+  function row(level: keyof typeof marks, name: string, detail: string) {
+    const [label, code] = marks[level];
+    const mark = color ? `\x1b[${code}m${label}\x1b[0m` : label;
+    lines.push(`${mark}  ${name.padEnd(14)}  ${detail}`);
+  }
+  for (const [tool, usage] of [
+    ["bash", "执行命令"],
+    ["rg", "记忆搜索需要 ripgrep"],
+    ["fd", "文件查找"],
+    ["qrencode", "终端显示二维码"],
+    ["journalctl", "查看服务日志"],
+  ] as const) {
+    const path = Bun.which(tool) ?? (tool === "fd" ? Bun.which("fdfind") : null);
+    row(path ? "ok" : tool === "bash" ? "warn" : "optional", tool, path ?? `未安装 · ${usage}`);
+  }
+  lines.push("", "配置文件");
   for (const name of [
     "auth.json",
     "models.json",
     "settings.json",
     "telegram.env",
+    "wechat.json",
+    "qq.json",
     "mcp.json",
     "mcp-auth.json",
   ]) {
     const info = lstatSync(join(home, name), { throwIfNoEntry: false });
-    lines.push(
-      `${name}: ${!info ? "未找到（也可使用环境变量或默认值）" : !info.isFile() ? "非常规文件" : info.mode & 0o077 ? "建议收紧权限到 600" : "权限正常"}`,
-    );
+    if (!info) row("optional", name, "未配置");
+    else if (!info.isFile()) row("warn", name, "非常规文件");
+    else if (info.uid !== process.getuid?.()) row("warn", name, "所有者与当前用户不同");
+    else if (info.mode & 0o077) row("warn", name, "建议收紧权限到 600");
+    else row("ok", name, "权限正常");
   }
-  try {
-    lines.push(await inspect(home, "status"));
-  } catch {
-    lines.push("无法连接常驻服务。检查 PIA_HOME、服务状态和 pia logs。");
-    return { ok: false, text: lines.join("\n") };
+  lines.push("", "常驻服务");
+  let connected = false;
+  let found = false;
+  for (const channel of ["telegram", "wechat", "qq"]) {
+    const root = channel === "telegram" ? home : join(home, channel);
+    if (!lstatSync(socket(root), { throwIfNoEntry: false })) continue;
+    found = true;
+    try {
+      const status = await inspect(root, "status");
+      row("ok", channel, "管理接口已连接");
+      lines.push(status);
+      connected = true;
+    } catch {
+      row("warn", channel, "无法连接，请检查服务状态和 pia logs");
+    }
   }
-  return { ok: true, text: lines.join("\n") };
+  if (!found) {
+    row("warn", "pia", "无法连接常驻服务。请检查服务状态和 PIA_HOME。");
+  }
+  return { ok: connected, text: lines.join("\n") };
 }
