@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="1024" height="1024" shape-rendering="crispEdges">
+  <title>pia</title>
+  <path fill="#FFF8E9" d="M0 0h32v32H0z"/>
+  <path fill="#172943" d="M7 8h2V7h10v1h2v2h2v2h1v6h-1v2h-2v2h-2v1h-7v5H6V10h1z"/>
+  <path fill="#FFF8E9" d="M12 13h2v4h-2zM18 13h2v4h-2z"/>
+  <path fill="#FF6037" d="M25 3h1v2h1v1h2v1h-2v1h-1v2h-1V8h-1V7h-2V6h2V5h1z"/>
+</svg>

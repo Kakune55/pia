@@ -1,4 +1,8 @@
-# pia · Pi Assistant
+<p align="center">
+  <img src="docs/pia-logo.svg" width="128" height="128" alt="pia">
+</p>
+
+<h1 align="center">pia · Pi Assistant</h1>
 
 **一个运行在你自己机器上的个人 AI 助理。** 在 Telegram、微信或 QQ 里交代任务，pia 在后台处理，做完回到原来的对话告诉你。等结果时，你可以继续聊天、补充要求，或交代下一件事。
 
@@ -20,7 +24,7 @@
 > pia 可以用运行账户的权限读写文件、执行系统命令，访问范围不限于工作目录。请只绑定自己的账号，建议在专用容器或权限合适的账户下运行。对话和文件内容可能发送给你选择的模型服务。
 > 默认连接 [Exa 搜索](docs/mcp.md)，调用时查询词或网址会发给 Exa。可在启动前运行 `bun run pia mcp disable exa` 关闭。
 
-**Linux 一键安装**（首个正式 Release 发布后可用）：
+**Linux 一键安装**：
 
 ```sh
 curl -fsSL https://github.com/kakune55/pia/releases/latest/download/install.sh | sh
