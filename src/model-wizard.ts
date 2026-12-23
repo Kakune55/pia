@@ -391,7 +391,7 @@ export async function addModel(home: string): Promise<ModelResult> {
         options: [
           { value: "oauth", label: "订阅 / 账号登录", hint: "ChatGPT、Codex 等" },
           { value: "api_key", label: "供应商 API Key", hint: "OpenAI、Anthropic 等" },
-          { value: "custom", label: "自定义 OpenAI 兼容接口", hint: "ModelRouter、Ollama 等" },
+          { value: "custom", label: "自定义 OpenAI 兼容接口" },
         ],
       }),
     );
