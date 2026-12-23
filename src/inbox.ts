@@ -138,6 +138,8 @@ export class Inbox {
       }
       if (!db.query("SELECT 1 FROM pragma_table_info('channel') WHERE name='sendAfter'").get())
         db.exec("ALTER TABLE channel ADD COLUMN sendAfter INTEGER NOT NULL DEFAULT 0");
+      if (!db.query("SELECT 1 FROM pragma_table_info('channel') WHERE name='lastInput'").get())
+        db.exec("ALTER TABLE channel ADD COLUMN lastInput INTEGER NOT NULL DEFAULT 0");
       if (!db.query("SELECT 1 FROM pragma_table_info('receipts') WHERE name='document'").get())
         db.exec("ALTER TABLE receipts ADD COLUMN document INTEGER");
       db.run("INSERT OR IGNORE INTO channel(owner,offset) VALUES (?,?)", [owner, initialOffset]);
@@ -178,6 +180,13 @@ export class Inbox {
       ]);
   }
 
+  get lastInput() {
+    return (
+      this.db.query<{ lastInput: number }, []>("SELECT lastInput FROM channel").get()?.lastInput ??
+      0
+    );
+  }
+
   get offset() {
     return this.db.query<{ offset: number }, []>("SELECT offset FROM channel").get()?.offset ?? 0;
   }
@@ -196,6 +205,7 @@ export class Inbox {
           m.from.is_bot
         )
           continue;
+        this.db.run("UPDATE channel SET lastInput=?", [now]);
         const replyText = (body: string) => {
           const ids = this.notify(body);
           this.onReply?.(id, ids);

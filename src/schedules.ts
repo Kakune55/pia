@@ -358,6 +358,7 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
   return (pi) => {
     compactionTool(pi);
     let legacyCheck = false;
+    let updateNotice = false;
     let background = false;
     const allowed = new Set([
       "read",
@@ -371,12 +372,14 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
     ]);
     pi.on("before_agent_start", async (event) => {
       background = event.messageType === "custom";
+      updateNotice = event.messageType === "custom" && event.message.customType === "pia:update";
       legacyCheck = event.messageType === "custom" && event.message.customType === "pia:scheduled";
       if (legacyCheck)
         event.systemPromptOptions.appendSystemPrompt +=
           "\n本轮为定时检查，仅允许 read、task_get、task_list、task_search、task_history、schedule_list、schedule_runs、system_status。禁止访问凭据或与检查无关的私人资料。";
     });
     pi.on("tool_call", (event) => {
+      if (updateNotice) return { block: true, reason: "版本提醒只需回复文字。" };
       if (legacyCheck && !allowed.has(event.toolName))
         return { block: true, reason: "定时检查只允许使用只读工具。" };
       if (

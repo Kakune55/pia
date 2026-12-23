@@ -19,6 +19,7 @@ import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
 import { Telegram, telegramConfig, telegramFile } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
+import { startUpdates, type UpdateChecks, updateNotice, updateReport } from "./updates";
 import { Wechat, wechatAccount } from "./wechat";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
@@ -55,13 +56,15 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
       await promptWithAttachments(session, input, images);
     } else {
       const kind =
-        input[0]?.taskId === eventReport
-          ? "event"
-          : input[0]?.taskId === 0
-            ? "terminal"
-            : input.some((r) => r.taskId < 0)
-              ? "check"
-              : "worker";
+        input[0]?.taskId === updateReport
+          ? "update"
+          : input[0]?.taskId === eventReport
+            ? "event"
+            : input[0]?.taskId === 0
+              ? "terminal"
+              : input.some((r) => r.taskId < 0)
+                ? "check"
+                : "worker";
       await session.sendCustomMessage(
         {
           customType:
@@ -69,7 +72,11 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
               ? "pia:scheduled"
               : `pia:${kind}`,
           display: false,
-          content: input.map((report) => `[pia:${kind}] ${report.body}`).join("\n"),
+          content:
+            input.map((report) => `[pia:${kind}] ${report.body}`).join("\n") +
+            (kind === "update"
+              ? "\n只用一句话告知已安装版本 current 和最新正式版 latest，询问是否更新。宿主会附上发布链接。不猜测变更，不调用工具，不安装，不重启。"
+              : ""),
           details: input.map(({ id, taskId }) => ({ id, taskId })),
         },
         { triggerTurn: true, deliverAs: "followUp" },
@@ -150,6 +157,7 @@ export async function runChannel(
   terminal?: Terminal,
   events?: Events,
   restarts?: Restarts,
+  updates?: UpdateChecks,
 ) {
   const models = new ModelControl(session, inbox);
   await models.restore();
@@ -159,6 +167,7 @@ export async function runChannel(
   const input = new Wakeup();
   const output = new Wakeup();
   inbox.onOutput = () => output.wake();
+  const unregisterUpdates = updates?.register(inbox, () => input.wake());
   const unregister = restarts?.register(inbox, () => {
     if (closed.aborted || inbox.activity || inbox.busy() || models.pending || !session.isIdle)
       return "有对话或汇报正在处理";
@@ -347,6 +356,15 @@ export async function runChannel(
       }
       if (batch) startTyping();
       const reports = batch ? [] : inbox.claimReports();
+      const update =
+        reports[0]?.taskId === updateReport ? updates?.pending(reports[0].body) : undefined;
+      if (reports[0]?.taskId === updateReport) {
+        if (!update) {
+          inbox.finishReports("");
+          continue;
+        }
+        reports[0].body = JSON.stringify(update);
+      }
       if (!reports.length && (!batch || "delay" in batch)) {
         await input.wait(batch?.delay);
         continue;
@@ -357,6 +375,7 @@ export async function runChannel(
         : `reports ${reports
             .map(({ taskId, body }) => {
               if (taskId > 0) return `task ${taskId}`;
+              if (taskId === updateReport) return "pia update";
               if (taskId === eventReport) return `event ${JSON.parse(body).id}`;
               if (taskId < 0) return `schedule ${-taskId}`;
               try {
@@ -440,6 +459,7 @@ export async function runChannel(
         continue;
       }
       if (!reply) console.error(`pia: ${source} assistant turn failed`);
+      if (update) reply = updateNotice(update.current, update.latest, reply);
       const ids = user
         ? inbox.finish(
             user.id,
@@ -591,6 +611,7 @@ export async function runChannel(
     await Promise.all(loops);
   } finally {
     inbox.models = undefined;
+    unregisterUpdates?.();
     unregister?.();
     shutdown.abort();
     await models.pending;
@@ -608,6 +629,7 @@ export async function serve(home: string, signal: AbortSignal) {
   process.chdir(cwd);
   const stop = new AbortController();
   const closed = AbortSignal.any([stop.signal, signal]);
+  const updates = startUpdates(home, closed);
   const restarts =
     process.env.PIA_MANAGED_RESTART === "1" && process.env.INVOCATION_ID
       ? new Restarts(() => {
@@ -617,7 +639,7 @@ export async function serve(home: string, signal: AbortSignal) {
       : undefined;
   const telegram = process.env.PIA_TELEGRAM_TOKEN ? process.env : telegramFile(home);
   const main = telegram?.PIA_TELEGRAM_TOKEN
-    ? serveTelegram(home, closed, telegram, restarts)
+    ? serveTelegram(home, closed, telegram, restarts, updates)
     : undefined;
   async function privateChat(name: "wechat" | "qq") {
     const account = name === "wechat" ? wechatAccount(home) : qqAccount(home);
@@ -657,6 +679,7 @@ export async function serve(home: string, signal: AbortSignal) {
             terminal,
             undefined,
             restarts,
+            updates,
           );
         } finally {
           await closeAdmin();
@@ -698,6 +721,7 @@ async function serveTelegram(
   signal: AbortSignal,
   env: Record<string, string | undefined>,
   restarts?: Restarts,
+  updates?: UpdateChecks,
 ) {
   const { token, owner, proxy } = telegramConfig(env);
   const offset = Number(env.PIA_TELEGRAM_OFFSET ?? 0);
@@ -760,7 +784,18 @@ async function serveTelegram(
         );
       }
       try {
-        await runChannel(api, owner, session, inbox, signal, tasks, terminal, events, restarts);
+        await runChannel(
+          api,
+          owner,
+          session,
+          inbox,
+          signal,
+          tasks,
+          terminal,
+          events,
+          restarts,
+          updates,
+        );
       } finally {
         await Promise.allSettled([stopAdmin?.(), webhook?.stop(true)]);
       }
