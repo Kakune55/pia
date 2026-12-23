@@ -502,7 +502,9 @@ export async function serve(home: string, signal: AbortSignal) {
   try {
     await Promise.all(channels);
     if (!closed.aborted)
-      throw Error("没有运行中的渠道，请检查 Telegram 配置或运行 pia wechat login / pia qq login。");
+      throw Error(
+        "没有运行中的渠道，请检查 Telegram 配置或运行 pia channel wechat login / pia channel qq login。",
+      );
   } finally {
     stop.abort();
     await Promise.allSettled(channels);

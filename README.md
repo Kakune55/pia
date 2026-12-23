@@ -101,6 +101,10 @@ Telegram 主助理的 `bash` 复用 Pi 本地进程执行接口。300 毫秒内�
 
 每条命令从工作目录启动独立的非交互 Shell，默认超时 30 分钟，最多同时运行 4 条。SQLite 保存最近 100 条已结束命令的状态和合并输出末尾 32 KiB，结束事件最多带 1200 个字符。避免让命令输出密钥。停止操作会请求终止进程树，不能保证停止自行脱离进程组的程序。重启后不按旧 PID 杀进程，也不自动重跑中断的命令。
 
+### 渠道命令
+
+用 `pia channel --help` 查看用法。`pia channel <telegram|wechat|qq> status` 查询对应渠道，也可将 `status` 换为 `tasks`、`jobs`、`schedules`、`runs` 或 `outbox`。`pia status` 等原有查询仍指向 Telegram。Telegram 使用上面的环境变量配置，微信和 QQ 使用扫码登录。
+
 ### 微信个人私聊（实验性）
 
 参考腾讯发布的 [OpenClaw 微信插件](https://github.com/Tencent/openclaw-weixin) 2.4.10 实现 iLink HTTPS 长轮询。pia 直接连接微信服务，无需安装 OpenClaw 或开放公网端口。独立客户端的兼容性、登录有效期和主动消息限制以微信实际行为为准。
@@ -108,31 +112,31 @@ Telegram 主助理的 `bash` 复用 Pi 本地进程执行接口。300 毫秒内�
 在运行服务的同一账户、同一 `PIA_HOME` 下使用交互终端。建议安装 `qrencode` 以便直接显示登录二维码。
 
 ```sh
-pia wechat login
+pia channel wechat login
 # 用自己的微信扫码；如需验证码，只在该终端输入。确认本人操作后输入 YES。
 # 确保没有活跃任务，再重启服务：
 systemctl restart pia
-pia wechat status
+pia channel wechat status
 ```
 
 绑定后先从微信发一条文字消息，以建立回复上下文。只处理扫码账号发来的私聊文字，暂不支持微信图片、语音、文件和群聊。凭据保存在 `wechat.json`（600），`wechat.sqlite` 含会话令牌，备份也须保密。授权的账号可以操作本机工具，勿分享二维码。登录失效后重新扫码；不允许原地换绑其他账号。
 
-微信和 Telegram 可并行使用，聊天历史、任务、提醒和收发队列各自独立，共享工作区、记忆、模型和系统权限。微信可用 `pia wechat tasks`、`jobs`、`schedules`、`runs`、`outbox` 查询（各命令都加 `pia wechat` 前缀）。Webhook 保留在 Telegram 渠道。微信会话过期可能导致提醒或后台回复无法送达；仅有成功状态而没有消息编号时记作未确认。
+微信和 Telegram 可并行使用，聊天历史、任务、提醒和收发队列各自独立，共享工作区、记忆、模型和系统权限。微信可用 `pia channel wechat tasks`、`jobs`、`schedules`、`runs`、`outbox` 查询（各命令都加 `pia channel wechat` 前缀）。Webhook 保留在 Telegram 渠道。微信会话过期可能导致提醒或后台回复无法送达；仅有成功状态而没有消息编号时记作未确认。
 
 ### QQ 官方机器人私聊（实验性）
 
 使用[腾讯官方 QQ Bot](https://bot.q.qq.com/wiki/agent-qqbot/) 扫码连接器和 Node.js SDK，以 WebSocket 收消息，无需公网端口。使用运行服务的账户和同一 `PIA_HOME`，在私人终端运行：
 
 ```sh
-pia qq login
+pia channel qq login
 # 用本人手机 QQ 扫码，按提示选择或创建机器人。
 # 如终端显示一次性口令，用本人 QQ 私聊发给机器人。确认本人操作后输入 YES。
 pia status  # 已运行 Telegram 时先确认空闲；其他已启用渠道也应检查
 systemctl restart pia
-pia qq status
+pia channel qq status
 ```
 
-看到 `QQ WebSocket：connected` 后私聊机器人发送 `/start`，再试「一分钟后提醒我喝水」。只处理绑定账号的私聊文字，忽略群聊和其他人。请勿分享二维码或口令。凭据存于 `qq.json`（600），数据库 `qq.sqlite` 绑定机器人和用户身份，不支持原地换绑。QQ 有独立会话、任务和提醒，与其他渠道共用工作区和记忆。可用 `pia qq tasks`、`pia qq schedules` 和 `pia qq outbox` 检查。
+看到 `QQ WebSocket：connected` 后私聊机器人发送 `/start`，再试「一分钟后提醒我喝水」。只处理绑定账号的私聊文字，忽略群聊和其他人。请勿分享二维码或口令。凭据存于 `qq.json`（600），数据库 `qq.sqlite` 绑定机器人和用户身份，不支持原地换绑。QQ 有独立会话、任务和提醒，与其他渠道共用工作区和记忆。可用 `pia channel qq tasks`、`pia channel qq schedules` 和 `pia channel qq outbox` 检查。
 
 普通回复在有效期内关联原消息。后台汇报、提醒以及超出回复窗口或条数的内容走主动发送，受 QQ 权限、用户设置与限流影响。未确认送达时先查 `/outbox`。SDK 会尝试断线续连；服务离线期间的消息能否补齐取决于 QQ 网关。
 

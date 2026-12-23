@@ -16,22 +16,37 @@ if (args[0] !== "serve") {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
 }
-const im = args[0] === "qq" || args[0] === "wechat" ? args[0] : undefined;
-const label = im === "qq" ? "QQ" : "微信";
-if (im && args.length === 2 && args[1] === "login") {
-  prepareHome(home);
-  try {
-    await (im === "qq" ? loginQQ : loginWechat)(home);
-  } catch {
-    console.error(`${label}登录未完成。请用交互终端重新扫码，并确认是同一账号。`);
-    process.exitCode = 1;
-  }
-} else if (im && args.length === 2 && args[1] && queries.includes(args[1])) {
-  try {
-    console.log(await inspect(join(home, im), args[1]));
-  } catch {
-    console.error(`${label}渠道未连接。请检查 pia logs 或重新登录。`);
-    process.exitCode = 1;
+const channelQueries = queries.filter((q) => q !== "events" && q !== "event-history");
+const channelUsage = `  pia channel <qq|wechat> login
+  pia channel <telegram|qq|wechat> <${channelQueries.join("|")}>
+  Telegram 使用 PIA_TELEGRAM_TOKEN 和 PIA_TELEGRAM_OWNER 配置。`;
+if (args[0] === "channel") {
+  const [, name, action] = args;
+  const valid = name === "qq" || name === "wechat" || name === "telegram";
+  const label = name === "qq" ? "QQ" : name === "wechat" ? "微信" : "Telegram";
+  if (args.length === 3 && (name === "qq" || name === "wechat") && action === "login") {
+    prepareHome(home);
+    try {
+      await (name === "qq" ? loginQQ : loginWechat)(home);
+    } catch {
+      console.error(`${label}登录未完成。请用交互终端重新扫码，并确认是同一账号。`);
+      process.exitCode = 1;
+    }
+  } else if (
+    args.length === 3 &&
+    valid &&
+    action &&
+    (name === "telegram" ? queries : channelQueries).includes(action)
+  ) {
+    try {
+      console.log(await inspect(name === "telegram" ? home : join(home, name), action));
+    } catch {
+      console.error(`${label}渠道未连接。请检查 pia logs 和渠道配置。`);
+      process.exitCode = 1;
+    }
+  } else {
+    console.log(channelUsage);
+    if (args.length !== 1 && !(args.length === 2 && name === "--help")) process.exitCode = 1;
   }
 } else if (args[0] === "emit" && args[1] && args[2] && args.length <= 4) {
   try {
@@ -114,7 +129,7 @@ if (im && args.length === 2 && args[1] === "login") {
   }
 } else {
   console.log(
-    `Usage: pia [serve | qq login | qq status | wechat login | wechat status | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)`,
+    `Usage: pia [serve | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }
