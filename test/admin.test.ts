@@ -65,6 +65,15 @@ test("owner-only local queries observe live state without claiming, stopping or 
     await stop();
     stop = start();
     expect(await inspect(home, "status")).toContain("current");
+    const installed = process.env.PIA_VERSION;
+    try {
+      process.env.PIA_VERSION = "v999.0.1";
+      expect(await inspect(home, "status")).toContain("已安装 v999.0.1，服务仍运行");
+      expect(await inspect(home, "tasks")).not.toContain("已安装");
+    } finally {
+      if (installed === undefined) delete process.env.PIA_VERSION;
+      else process.env.PIA_VERSION = installed;
+    }
     expect(inbox.nextOutput()?.body).toBe("private reply");
     expect(tasks.get(1).state).toBe("pending");
     expect(inbox.status()).toBe("正在处理。");

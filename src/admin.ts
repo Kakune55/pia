@@ -140,7 +140,12 @@ export async function inspect(home: string, query: string) {
     redirect: "error",
   });
   if (!result.ok) throw Error("服务查询失败。");
-  return (await result.text()).replace(/[\p{Cc}]/gu, (c) => (c === "\n" ? c : ""));
+  const text = (await result.text()).replace(/[\p{Cc}]/gu, (c) => (c === "\n" ? c : ""));
+  const installed = process.env.PIA_VERSION;
+  const running = query === "status" && /^pia (v\d+\.\d+\.\d+|source) ·/.exec(text)?.[1];
+  if (running && installed && installed !== running)
+    return `${text}\n已安装 ${installed}，服务仍运行 ${running}。请确认空闲后重启 pia。`;
+  return text;
 }
 
 export async function requestModel(home: string, command: string): Promise<ModelResult> {

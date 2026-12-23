@@ -51,11 +51,11 @@ export class RestartApproval {
     )[0];
   }
 
-  delivered(id: number) {
+  delivered(id: number, now = Date.now()) {
     this.expires = 0;
     if (id === this.question) {
       this.question = undefined;
-      this.expires = Date.now() + 120000;
+      this.expires = now + 120000;
     } else if (id === this.ack) {
       this.ack = undefined;
       this.service.commit(this.inbox);

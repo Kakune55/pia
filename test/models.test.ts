@@ -426,6 +426,25 @@ test("session stats and thinking apply on the next model request without changin
   }
 });
 
+test("expired restart approval cannot be reused", () => {
+  const service = new Restarts(() => {
+    throw Error("unexpected restart");
+  });
+  const remove = service.register(inbox, () => undefined);
+  try {
+    inbox.restart?.ask();
+    const question = inbox.nextOutput();
+    if (!question) throw Error("missing question");
+    inbox.delivery(question.id, "sent", question.id);
+    inbox.restart?.delivered(question.id, Date.now() - 120001);
+    inbox.accept([input(1, "确认重启")]);
+    inbox.restart?.flush();
+    expect(inbox.nextOutput()?.body).toContain("没有有效");
+  } finally {
+    remove();
+  }
+});
+
 test("restart needs fresh direct owner consent and checks other channels again after delivery", () => {
   let stops = 0;
   let busy = false;
