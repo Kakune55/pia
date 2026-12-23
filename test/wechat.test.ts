@@ -7,7 +7,7 @@ import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
-import { localPeer, pairWechat, Wechat, wechatAccount } from "../src/wechat";
+import { displayWechatQr, localPeer, pairWechat, Wechat, wechatAccount } from "../src/wechat";
 
 const account = {
   owner: "user@im.wechat",
@@ -66,6 +66,12 @@ test("QR pairing uses the verified scanner and rejects untrusted credential dest
     signal,
   );
   expect(display).toBe(qr.qrcode_img_content);
+  let rendered = "";
+  displayWechatQr(display, (code) => {
+    rendered = code;
+  });
+  expect(rendered).toContain("█");
+  expect(rendered).not.toContain(display);
   expect(urls[2]).toEndWith("qrcode=code%26test&verify_code=123456");
   expect(result).toEqual(account);
   for (const bad of [

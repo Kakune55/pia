@@ -86,6 +86,7 @@ test("wizard discovers local chat models, masks the key, and stores it separatel
       { id: "org/large", input: ["text", "image"], contextWindow: 65536, reasoning: false },
     ]);
     expect(statSync(join(home, "models.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(home, "settings.json")).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))).toMatchObject({
       defaultProvider: "demo",
       defaultModel: "org/large",

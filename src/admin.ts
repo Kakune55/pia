@@ -197,13 +197,12 @@ export async function doctor(
     ["bash", "执行命令"],
     ["rg", "记忆搜索需要 ripgrep"],
     ["fd", "文件查找"],
-    ["qrencode", "终端显示二维码"],
     ["journalctl", "查看服务日志"],
   ] as const) {
     const path = Bun.which(tool) ?? (tool === "fd" ? Bun.which("fdfind") : null);
     row(path ? "ok" : tool === "bash" ? "warn" : "optional", tool, path ?? `未安装 · ${usage}`);
   }
-  lines.push("", "配置文件");
+  const filesStart = lines.length;
   for (const name of [
     "auth.json",
     "models.json",
@@ -215,8 +214,9 @@ export async function doctor(
     "mcp-auth.json",
   ]) {
     const info = lstatSync(join(home, name), { throwIfNoEntry: false });
-    if (!info) row("optional", name, "未配置");
-    else if (!info.isFile()) row("warn", name, "非常规文件");
+    if (!info) continue;
+    if (lines.length === filesStart) lines.push("", "配置文件");
+    if (!info.isFile()) row("warn", name, "非常规文件");
     else if (info.uid !== process.getuid?.()) row("warn", name, "所有者与当前用户不同");
     else if (info.mode & 0o077) row("warn", name, "建议收紧权限到 600");
     else row("ok", name, "权限正常");

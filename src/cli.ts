@@ -12,6 +12,8 @@ import { localSession, openRuntime, prepareHome } from "./session";
 import { loginWechat } from "./wechat";
 
 const args = Bun.argv.slice(2);
+// Pi creates settings.json using the process umask. Match the service's private defaults.
+process.umask(process.umask() | 0o077);
 const home = resolve(process.env.PIA_HOME || join(homedir(), ".pia"));
 // Pi's TUI also uses process-wide paths for config, credentials and logs.
 process.env.PI_CODING_AGENT_DIR = home;

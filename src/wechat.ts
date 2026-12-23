@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as pause } from "node:timers/promises";
+import qr from "qrcode-terminal";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import type { Inbox } from "./inbox";
 
@@ -183,6 +184,10 @@ export async function pairWechat(
   }
 }
 
+export function displayWechatQr(url: string, display: (code: string) => void = console.log) {
+  qr.generate(url, { small: true }, display);
+}
+
 export async function loginWechat(home: string) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error("请在交互终端中登录");
   const previous = wechatAccount(home);
@@ -193,13 +198,7 @@ export async function loginWechat(home: string) {
       fetch,
       (url) => {
         console.log("用自己的微信扫码并确认。请勿分享登录二维码。");
-        const qr = Bun.which("qrencode");
-        if (
-          !qr ||
-          !Bun.spawnSync([qr, "-t", "ANSIUTF8"], { stdin: Buffer.from(url), stdout: "inherit" })
-            .success
-        )
-          console.log(url);
+        displayWechatQr(url);
       },
       () => rl.question("请输入微信显示的数字：", { signal }),
       signal,

@@ -47,7 +47,7 @@ bun run pia serve
 
 参考腾讯发布的 [OpenClaw 微信插件](https://github.com/Tencent/openclaw-weixin) 2.4.10 实现 iLink HTTPS 长轮询。pia 直接连接微信服务，无需安装 OpenClaw 或开放公网端口。独立客户端的兼容性、登录有效期和主动消息限制以微信实际行为为准。
 
-在运行服务的同一账户、同一 `PIA_HOME` 下使用交互终端。建议安装 `qrencode` 以便直接显示登录二维码。
+在运行服务的同一账户、同一 `PIA_HOME` 下使用交互终端。微信和 QQ 均可直接在终端显示登录二维码，无需额外安装系统工具。
 
 ```sh
 pia channel wechat login

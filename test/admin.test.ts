@@ -8,13 +8,15 @@ import { prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
 import { Terminal } from "../src/terminal";
 
-test("doctor distinguishes optional files from warnings without leaking ANSI into plain output", async () => {
+test("doctor hides absent configuration files and reports existing file permissions", async () => {
   const home = mkdtempSync(join(tmpdir(), "pia-doctor-"));
   try {
+    expect((await doctor(home, false)).text).not.toContain("配置文件");
     writeFileSync(join(home, "settings.json"), "{}");
     chmodSync(join(home, "settings.json"), 0o644);
     const { text } = await doctor(home, false);
-    expect(text).toContain("○ 可选  models.json");
+    for (const absent of ["models.json", "telegram.env", "wechat.json", "qq.json", "qrencode"])
+      expect(text).not.toContain(absent);
     expect(text).toContain("! 警告  settings.json");
     expect(text).toContain("建议收紧权限到 600");
     expect(text).not.toContain("\x1b[");
