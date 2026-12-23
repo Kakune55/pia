@@ -161,17 +161,7 @@ export async function mcpCLI(home: string, args: string[]) {
       else if (object(entry)) entry.enabled = action === "enable";
       else throw Error();
     } else return fail(mcpUsage);
-    const path = pathOf(home);
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, format(config), { flag: "wx", mode: 0o600 });
-    let saved = false;
-    try {
-      if (read(home) !== original) return fail("配置已被修改，请重试。");
-      renameSync(tmp, path);
-      saved = true;
-    } finally {
-      if (!saved) unlinkSync(tmp);
-    }
+    saveMcp(home, original, config);
     return {
       ok: true,
       text: `已更新 ${name}。常驻服务运行 pia reload 生效，终端会话输入 /reload。`,
@@ -179,4 +169,40 @@ export async function mcpCLI(home: string, args: string[]) {
   } catch {
     return fail("无法管理 MCP，请检查 mcp.json 的 JSON 格式、所有者和写入权限。");
   }
+}
+
+function saveMcp(home: string, original: string, config: Record<string, unknown>) {
+  const path = pathOf(home);
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, format(config), { flag: "wx", mode: 0o600 });
+  let saved = false;
+  try {
+    if (read(home) !== original) throw Error("配置已被修改，请重试。");
+    renameSync(tmp, path);
+    saved = true;
+  } finally {
+    if (!saved) unlinkSync(tmp);
+  }
+}
+export function mcpChoices(home: string) {
+  const { original, config, servers } = readMcp(home);
+  const options = Object.entries(servers).map(([value, c]) => {
+    if (!validName(value) || !object(c)) throw Error();
+    return { value, label: value, enabled: c.enabled !== false };
+  });
+  return {
+    options,
+    save(selected: string[]) {
+      let changed = false;
+      for (const item of options) {
+        const entry = servers[item.value];
+        const enabled = selected.includes(item.value);
+        if (item.enabled !== enabled && object(entry)) {
+          entry.enabled = enabled;
+          changed = true;
+        }
+      }
+      if (changed) saveMcp(home, original, config);
+    },
+  };
 }

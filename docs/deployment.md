@@ -1,26 +1,51 @@
 # Debian / systemd 常驻部署
 
-以下安装方式复用容器内 root 的 Bun 和 `~/.pia`，不创建新账户。**仅适用于愿意把整个容器交给 Agent 使用的环境**。避免挂载宿主敏感目录、容器管理套接字或共享凭据。普通账户也可以直接按[渠道指南](channels.md)中的方式运行 `bun run pia serve`。
+## 安装向导
 
-在固定源码目录（例如 `/opt/pia`）中运行：
+先安装 [Bun](https://bun.sh/)（项目使用 1.5.0）。在可信、可写、路径不含空格的源码目录中，以自己的账户运行：
 
 ```sh
 sh deploy/install.sh
-pia                     # 首次配置模型，或直接配置 ~/.pia 下的 Pi 模型与认证文件
-pia -p "回复 pia 就绪"
 ```
 
-将[Telegram 环境变量](channels.md#telegram)写入 `/root/.pia/telegram.env` 并设为 `600`。安装后的 `pia` 不自动加载当前目录的 `.env`；服务由 systemd 读取该文件。手动运行 `pia serve` 时需要自行导出变量。
+不要给整个安装命令加 `sudo`，否则当前用户就是 root。向导会按需请求 sudo，无法取得所需权限时终止。安装前请取消自定义 `PIA_HOME`。安装中会下载锁定的依赖。
 
-安装脚本生成的服务要求 `/root/.pia/telegram.env` 存在。如果只使用微信或 QQ，先按[渠道指南](channels.md)扫码绑定，再用 `touch /root/.pia/telegram.env` 创建空文件，执行 `chmod 600 /root/.pia/telegram.env`。
+| 选择 | 服务和命令入口 | 数据目录 |
+| --- | --- | --- |
+| 当前用户是 root | 系统服务，`/usr/local/bin/pia` | `/root/.pia` |
+| 当前用户是普通账户 | `systemctl --user`，`~/.local/bin/pia` | `~/.pia` |
+| 专用用户 pia | 创建禁止直接登录的 `pia` 账户，系统服务以 `User=pia` 运行，入口为 `/usr/local/bin/pia` | `/home/pia/.pia` |
+
+当前用户方式直接使用源码目录和当前 Bun，请保留二者。root 方式只建议在专用容器中使用。普通用户方式无需 sudo，需在能连接用户 systemd 的登录会话中运行，确保 `~/.local/bin` 在 PATH 中。默认随用户登录启动；可选的 **linger** 会允许该账户的所有用户服务在开机后、退出登录后继续运行，向导通过 sudo 执行 `loginctl enable-linger`。
+
+专用账户方式需要 root 或 sudo，会把 Bun 和程序复制到 `/home/pia/.local/share/pia`，并以 pia 身份安装生产依赖。管理员运行 `pia` 会切换到专用账户，普通用户需要 `sudo -u pia` 的权限。不会迁移原账户的数据，也不会接管同名账户、其他账户的系统服务或手写的同名入口。切换安装方式前请自行备份并迁移。
+
+## 初始化和启动
+
+安装后自动进入 `pia setup`，也可以单独运行它补充设置。按提示[配置模型](models.md)、[绑定渠道](channels.md)和[选择 MCP](mcp.md)。多选使用空格切换、回车保存。已完成的步骤会保留。已有配置时可只修改其中一项。检查只确认本地模型和绑定配置，不调用模型发送测试消息。
+
+安装向导检测到模型和渠道后会询问是否启用服务。只用微信或 QQ 时无需创建 `telegram.env`。安装入口不加载当前目录的 `.env`。当前用户的服务可用 `~/.pia/telegram.env` 设置环境；专用账户由程序以 pia 身份只读取其中的 Telegram 配置，其他环境变量请通过 systemd 服务覆盖文件设置。
 
 ```sh
+# 系统服务（普通管理员按需加 sudo）
 systemctl enable --now pia
 systemctl status pia
-journalctl -u pia -f
+
+# 普通用户自己的服务
+systemctl --user enable --now pia
+systemctl --user status pia
 ```
 
-更新时在同一目录重新运行安装脚本，再执行 `systemctl restart pia`。脚本只更新生产依赖、入口和服务定义，保留已有认证、会话和数据库。复制容器快照时避免两个实例同时轮询同一 Bot。
+## 更新
+
+在原源码目录更新代码后运行与原方式相同的命令。以下命令不进入配置向导、不自动重启：
+
+```sh
+sh deploy/install.sh --current --no-setup  # 当前账户
+sh deploy/install.sh --pia --no-setup      # 专用账户
+```
+
+确认各渠道空闲后执行 `systemctl restart pia` 或 `systemctl --user restart pia`。仅修改 MCP 可用 `pia reload`。复制容器快照时避免两个实例同时轮询同一 Bot。
 
 ## 查看常驻服务
 

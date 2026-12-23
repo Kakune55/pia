@@ -22,7 +22,7 @@ if (args[0] !== "serve") {
 const channelQueries = queries.filter((q) => q !== "events" && q !== "event-history");
 const channelUsage = `  pia channel <qq|wechat> login
   pia channel <telegram|qq|wechat> <${channelQueries.join("|")}>
-  Telegram 使用 PIA_TELEGRAM_TOKEN 和 PIA_TELEGRAM_OWNER 配置。`;
+  Telegram 用 pia setup 配对，或设置 PIA_TELEGRAM_TOKEN 和 PIA_TELEGRAM_OWNER。`;
 async function modelCLI(args: string[]) {
   const usage = { ok: false, text: modelUsage };
   if (!args.length || args[0] === "--help") return { ok: true, text: modelUsage };
@@ -79,7 +79,10 @@ if (
     console.warn("pia: 无法初始化 MCP，继续启动。");
   }
 }
-if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
+if (args[0] === "setup" && (args.length === 1 || (args.length === 2 && args[1] === "--install"))) {
+  const { setup } = await import("./setup");
+  process.exitCode = await setup(home, args[1] === "--install");
+} else if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
   if (args[0] === "mcp") prepareHome(home);
   const result =
     args[0] === "reload" ? await reloadChannels(home) : await mcpCLI(home, args.slice(1));
@@ -161,7 +164,18 @@ if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
     process.exitCode = 1;
   } else {
     const child = Bun.spawn(
-      [journal, "-u", "pia", "--no-pager", "-n", "80", "-g", "^pia: ", ...args.slice(1)],
+      [
+        journal,
+        ...(process.env.PIA_SERVICE_SCOPE === "user" ? ["--user"] : []),
+        "-u",
+        "pia",
+        "--no-pager",
+        "-n",
+        "80",
+        "-g",
+        "^pia: ",
+        ...args.slice(1),
+      ],
       { stdout: "inherit", stderr: "inherit" },
     );
     process.exitCode = await child.exited;
@@ -212,7 +226,7 @@ if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
   }
 } else {
   console.log(
-    `Usage: pia [serve | reload | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
+    `Usage: pia [setup | serve | reload | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

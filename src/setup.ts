@@ -1,0 +1,239 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, linkSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import * as ui from "@clack/prompts";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { doctor } from "./admin";
+import { initMcp, mcpChoices } from "./mcp";
+import { addModel } from "./model-wizard";
+import { loginQQ, qqAccount } from "./qq";
+import { prepareHome } from "./session";
+import { Telegram, telegramConfig, telegramFile, waitForPair } from "./telegram";
+import { loginWechat, wechatAccount } from "./wechat";
+
+const cancelled = Symbol();
+function answer<T>(value: T): Exclude<T, symbol>;
+function answer(value: unknown) {
+  if (typeof value === "symbol") throw cancelled;
+  return value;
+}
+class SetupError extends Error {}
+async function pair(home: string) {
+  const file = join(home, "telegram.env");
+  if (existsSync(file)) throw new SetupError("已有 telegram.env，未覆盖。请先检查现有配置。");
+  ui.log.warn("请使用新建的专用 Bot。配对会轮询并确认该 Bot 的更新，请先停用其他轮询程序。");
+  const token = answer(
+    await ui.password({
+      message: "BotFather 提供的 Bot Token",
+      validate: (v) => (/^[1-9]\d*:[\w-]+$/.test(v ?? "") ? undefined : "请检查令牌格式"),
+    }),
+  );
+  const api = new Telegram(token);
+  const signal = AbortSignal.timeout(180000);
+  const bot = await api.me(signal);
+  if (existsSync(join(home, `telegram-${bot.id}.sqlite`)))
+    throw new SetupError("发现已有 Bot 的聊天数据库，未改绑。请恢复原有 telegram.env。");
+  const code = randomBytes(12).toString("hex");
+  const name = bot.username && /^\w+$/.test(bot.username) ? `@${bot.username}` : `Bot ${bot.id}`;
+  ui.note(`/start ${code}`, `3 分钟内私聊 ${name} 发送以下内容，勿转发`);
+  const { owner, offset } = await waitForPair(api, code, signal);
+  if (
+    !answer(
+      await ui.confirm({
+        message: `确认 Telegram 账号 ${owner} 是本人，并授权其使用本机工具？`,
+        initialValue: false,
+      }),
+    )
+  )
+    return;
+  const tmp = join(home, `.pair-${randomBytes(12).toString("hex")}`);
+  writeFileSync(
+    tmp,
+    `PIA_TELEGRAM_TOKEN=${token}\nPIA_TELEGRAM_OWNER=${owner}\nPIA_TELEGRAM_OFFSET=${offset}\n`,
+    { mode: 0o600, flag: "wx" },
+  );
+  try {
+    linkSync(tmp, file);
+  } finally {
+    unlinkSync(tmp);
+  }
+  ui.log.success("Telegram 已绑定。");
+}
+function bound(home: string) {
+  const result: string[] = [];
+  const env = telegramFile(home);
+  if (env?.PIA_TELEGRAM_TOKEN) {
+    telegramConfig(env);
+    result.push("Telegram");
+  }
+  if (wechatAccount(home)) result.push("微信");
+  if (qqAccount(home)) result.push("QQ");
+  return result;
+}
+async function channels(home: string) {
+  const existing = bound(home);
+  const options = [
+    { value: "telegram", label: "Telegram" },
+    { value: "wechat", label: "微信" },
+    { value: "qq", label: "QQ" },
+  ].filter((o) => !existing.includes(o.label));
+  if (!options.length) {
+    ui.log.info("渠道均已配置。");
+    return;
+  }
+  const selected = answer(
+    await ui.multiselect({
+      message: "添加聊天渠道 · 空格多选，回车跳过",
+      options,
+      required: false,
+    }),
+  );
+  for (const name of selected)
+    await (name === "telegram" ? pair : name === "wechat" ? loginWechat : loginQQ)(home);
+}
+async function mcp(home: string) {
+  ui.log.info("启用的 MCP 会在会话启动时连接。调用时会向第三方发送搜索词、网址等参数。");
+  initMcp(home);
+  const { options, save } = mcpChoices(home);
+  if (!options.length) {
+    ui.log.info("暂无服务，可用 pia mcp add 添加。");
+    return;
+  }
+  const selected = answer(
+    await ui.multiselect({
+      message: "启用 MCP · 空格切换，回车保存",
+      options: options.map(({ value, label }) => ({
+        value,
+        label,
+        hint:
+          value === "exa"
+            ? "联网搜索与网页提取"
+            : value === "context7"
+              ? "技术文档查询"
+              : undefined,
+      })),
+      initialValues: options.filter((o) => o.enabled).map((o) => o.value),
+      required: false,
+    }),
+  );
+  save(selected);
+  ui.log.success(`已启用 ${selected.length} 项。常驻服务用 pia reload 重载。`);
+}
+async function hasModel(home: string) {
+  const runtime = await ModelRuntime.create({
+    authPath: join(home, "auth.json"),
+    modelsPath: join(home, "models.json"),
+    allowModelNetwork: false,
+  });
+  try {
+    return !runtime.getError() && runtime.getAvailableSnapshot().length > 0;
+  } finally {
+    await runtime.dispose();
+  }
+}
+async function model(home: string) {
+  const result = await addModel(home);
+  if (!result.ok) throw new SetupError(result.text);
+}
+export async function setup(home: string, install: boolean) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.error("请在私人交互终端运行 pia setup。");
+    return 1;
+  }
+  ui.intro("pia · 初始化");
+  let step = "配置";
+  try {
+    prepareHome(home);
+    ui.log.info(
+      `Bun ${Bun.version} · 数据目录 ${home}\n${Bun.which("rg") ? "已安装 ripgrep" : "建议安装 ripgrep 以启用记忆搜索"}`,
+    );
+    let action = "all";
+    const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
+    if (
+      ["auth.json", "models.json", "mcp.json", "telegram.env", "qq.json", "wechat.json"].some((n) =>
+        existsSync(join(home, n)),
+      )
+    ) {
+      action = answer(
+        await ui.select({
+          message: "检测到已有配置，选择要设置的项目",
+          options: [
+            { value: "all", label: "继续初始化", hint: "保留已有配置" },
+            { value: "model", label: "添加模型" },
+            { value: "channels", label: "添加聊天渠道" },
+            { value: "mcp", label: "MCP 服务" },
+            ...(!install && scope ? [{ value: "service", label: "后台服务" }] : []),
+            { value: "doctor", label: "环境检查" },
+            { value: "quit", label: "退出" },
+          ],
+        }),
+      );
+    }
+    if (action === "quit") throw cancelled;
+    if (action === "doctor") {
+      ui.note((await doctor(home)).text);
+      ui.outro("检查结束。");
+      return install ? 2 : 0;
+    }
+    step = "模型";
+    if (
+      action === "model" ||
+      (action === "all" &&
+        !(await hasModel(home)) &&
+        answer(await ui.confirm({ message: "现在配置模型？" })))
+    )
+      await model(home);
+    step = "聊天渠道";
+    if (action === "channels" || action === "all") await channels(home);
+    step = "MCP";
+    if (action === "mcp" || action === "all") await mcp(home);
+    step = "配置检查";
+    const names = bound(home);
+    const available = await hasModel(home);
+    ui.log.info(
+      `本地模型：${available ? "可用" : "未发现可用模型"} · 已配置渠道：${names.join("、") || "无"}`,
+    );
+    const ready = available && names.length > 0;
+    if (!install && action === "service" && scope) {
+      const ctl = scope === "user" ? ["systemctl", "--user"] : ["systemctl"];
+      const active = Bun.spawnSync([...ctl, "is-active", "--quiet", "pia.service"]).success;
+      ui.log.info(`后台服务：${active ? "运行中" : "未运行"}`);
+      if (
+        ready &&
+        scope !== "dedicated" &&
+        answer(
+          await ui.confirm({
+            message:
+              scope === "user" ? "登录时自动启动并立即启用服务？" : "开机自动启动并立即启用服务？",
+            initialValue: false,
+          }),
+        )
+      ) {
+        if (
+          !Bun.spawnSync([...ctl, "enable", "--now", "pia.service"], { stderr: "inherit" }).success
+        )
+          throw new SetupError("启用失败，请检查 systemd 权限。");
+        ui.log.success("已启用。已运行的服务不会自动重启。");
+      }
+    }
+    if (!install && ready && (action !== "service" || scope === "dedicated")) {
+      ui.log.info(
+        scope
+          ? `请${scope === "dedicated" ? "以管理员身份" : ""}启用服务：systemctl ${scope === "user" ? "--user " : ""}enable --now pia。新增渠道需在空闲时重启服务。`
+          : "前台启动：bun run pia serve",
+      );
+    }
+    ui.outro(ready ? "配置完成。" : "已保留当前进度，随时可再运行 pia setup。");
+    return install && !ready ? 2 : 0;
+  } catch (e) {
+    if (e === cancelled) {
+      ui.cancel("已取消，已保存的步骤保留。");
+      return install ? 2 : 0;
+    }
+    ui.cancel(
+      e instanceof SetupError ? e.message : `${step}设置未完成，请检查文件权限、配置和网络后重试。`,
+    );
+    return 1;
+  }
+}

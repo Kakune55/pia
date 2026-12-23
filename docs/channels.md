@@ -6,7 +6,7 @@
 
 从源码运行时，把下文命令开头的 `pia` 换成 `bun run pia`。扫码完成后运行 `bun run pia serve`，保持前台进程运行，在另一终端查询状态。新增绑定后在空闲时按 Ctrl+C 停止并重新启动。
 
-如果使用 [systemd 常驻部署](deployment.md)，首次启动请按部署指南启用服务。新增绑定后先确认各渠道没有活跃任务，再执行 `systemctl restart pia`。
+如果使用 [systemd 常驻部署](deployment.md)，首次启动请按部署指南启用服务。新增绑定后先确认各渠道没有活跃任务，再执行 `systemctl restart pia`（用户服务用 `systemctl --user restart pia`）。
 
 用 `pia channel --help` 查看用法。`pia channel <telegram|wechat|qq> status` 查询对应渠道，也可将 `status` 换为 `tasks`、`jobs`、`schedules`、`runs` 或 `outbox`。`pia status` 等原有查询仍指向 Telegram。Telegram 使用下文的环境变量配置，微信和 QQ 使用扫码登录。
 
@@ -14,7 +14,9 @@
 
 先在 TUI 里确认模型可用，再通过 [BotFather](https://t.me/BotFather) 创建专用 Bot。使用 Long Polling，无需公网端口。请确保该 Bot 没有启用 Webhook，也没有其他程序在轮询。
 
-在启动环境中设置两个变量（本地开发可用 Bun 自动读取的 `.env`，请限制文件权限）：
+运行 `pia setup`，选择添加聊天渠道，在 Telegram 上按空格选中后回车。隐藏输入 Bot Token，按提示在 3 分钟内用本人账号私聊 Bot 发送完整的 `/start 配对码`。不要转发或分享配对码。回到终端确认账号 ID 和授权后，向导将令牌、账号 ID 和起始位置写入 `~/.pia/telegram.env`（权限 `600`）。配对会确认此前的更新，请使用新建的专用 Bot。已有配置文件或同一个 Bot 的聊天数据库时不会覆盖或改绑。
+
+也可手动在 `~/.pia/telegram.env` 或启动环境中设置以下变量。已设置环境变量 `PIA_TELEGRAM_TOKEN` 时使用启动环境，否则 `pia serve` 读取文件。文件应归当前运行账户所有，权限设为 `600`。
 
 ```dotenv
 PIA_TELEGRAM_TOKEN=<BotFather 提供的令牌>

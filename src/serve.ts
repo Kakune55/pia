@@ -14,7 +14,7 @@ import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
-import { Telegram, telegramConfig } from "./telegram";
+import { Telegram, telegramConfig, telegramFile } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
 import { Wechat, wechatAccount } from "./wechat";
 
@@ -459,8 +459,8 @@ export async function serve(home: string, signal: AbortSignal) {
   process.chdir(cwd);
   const stop = new AbortController();
   const closed = AbortSignal.any([stop.signal, signal]);
-  const telegram = !!process.env.PIA_TELEGRAM_TOKEN;
-  const main = telegram ? serveTelegram(home, closed) : undefined;
+  const telegram = process.env.PIA_TELEGRAM_TOKEN ? process.env : telegramFile(home);
+  const main = telegram?.PIA_TELEGRAM_TOKEN ? serveTelegram(home, closed, telegram) : undefined;
   async function privateChat(name: "wechat" | "qq") {
     const account = name === "wechat" ? wechatAccount(home) : qqAccount(home);
     if (!account) return;
@@ -526,15 +526,21 @@ export async function serve(home: string, signal: AbortSignal) {
   }
 }
 
-async function serveTelegram(home: string, signal: AbortSignal) {
-  const { token, owner, proxy } = telegramConfig(process.env);
+async function serveTelegram(
+  home: string,
+  signal: AbortSignal,
+  env: Record<string, string | undefined>,
+) {
+  const { token, owner, proxy } = telegramConfig(env);
+  const offset = Number(env.PIA_TELEGRAM_OFFSET ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw Error("无效的 Telegram 起始位置。");
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
   const api = new Telegram(token, fetch, proxy);
   const bot = await channelRead("getMe", signal, () => api.me(signal));
   if (!bot || signal.aborted) return;
   const { cwd, sessions } = prepareHome(home);
-  const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner);
+  const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner, "Telegram", offset);
   try {
     const manager = SessionManager.continueRecent(
       cwd,

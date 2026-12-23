@@ -1,7 +1,47 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { type Channel, ChannelError, type Update } from "./channel";
 import type { Entity } from "./format";
 
 export type { Attachment, Update } from "./channel";
+
+export function telegramFile(home: string) {
+  const file = join(home, "telegram.env");
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return;
+  if (!info.isFile() || info.uid !== process.getuid?.() || info.mode & 0o077)
+    throw Error("请检查 telegram.env 的所有者和权限（600）。");
+  try {
+    return parseEnv(readFileSync(file, "utf8"));
+  } catch {
+    throw Error("无法解析 telegram.env。");
+  }
+}
+
+export async function waitForPair(api: Pick<Telegram, "poll">, code: string, signal: AbortSignal) {
+  let offset = 0;
+  while (!signal.aborted) {
+    for (const { update_id: id, message: m } of await api.poll(offset, signal)) {
+      if (id < offset) continue;
+      offset = id + 1;
+      if (
+        m?.chat.type === "private" &&
+        m.from?.is_bot === false &&
+        m.chat.id === m.from.id &&
+        Number.isSafeInteger(m.from.id) &&
+        m.from.id > 0 &&
+        !m.forward_origin &&
+        !m.reply_to_message &&
+        m.text === `/start ${code}`
+      ) {
+        signal.throwIfAborted();
+        return { owner: m.from.id, offset };
+      }
+    }
+  }
+  throw Error("配对已过期");
+}
 
 export function telegramConfig(env: Record<string, string | undefined>) {
   const token = env.PIA_TELEGRAM_TOKEN ?? "";
@@ -97,7 +137,7 @@ export class Telegram implements Channel {
   }
 
   async me(signal: AbortSignal) {
-    const bot = await this.call<{ id: number }>("getMe", {}, signal);
+    const bot = await this.call<{ id: number; username?: string }>("getMe", {}, signal);
     if (!Number.isSafeInteger(bot?.id) || bot.id <= 0)
       throw new TelegramError(0, undefined, "invalid response");
     return bot;

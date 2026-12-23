@@ -1,0 +1,217 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Inbox } from "../src/inbox";
+import { telegramFile, type Update, waitForPair } from "../src/telegram";
+
+let home: string;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "pia-setup-"));
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+function env() {
+  return {
+    HOME: home,
+    PIA_HOME: home,
+    PI_OFFLINE: "1",
+    TERM: "xterm-256color",
+    PATH: process.env.PATH,
+  };
+}
+async function dialog(steps: [string, string][], command = "src/cli.ts", args = ["setup"]) {
+  const decoder = new TextDecoder();
+  let all = "",
+    current = "";
+  const preload = join(home, "mock.ts");
+  const proc = Bun.spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      ...(existsSync(preload) ? ["--preload", preload] : []),
+      command,
+      ...args,
+    ],
+    {
+      env: { ...env(), PIA_HOME: command === "src/cli.ts" ? home : undefined },
+      timeout: 7500,
+      terminal: {
+        cols: 125,
+        rows: 38,
+        data(term, bytes) {
+          const text = decoder.decode(bytes, { stream: true });
+          all += text;
+          current += text;
+          const code = all.match(/\/start ([a-f0-9]{24})/);
+          if (code && existsSync(preload))
+            writeFileSync(join(home, "challenge"), code[1] as string);
+          const step = steps[0];
+          if (step && current.includes(step[0])) {
+            steps.shift();
+            current = "";
+            term.write(step[1]);
+          }
+        },
+      },
+    },
+  );
+  try {
+    const code = await proc.exited;
+    expect(all).not.toContain("fake-secret");
+    expect(steps.map((s) => s[0])).toEqual([]);
+    expect(code).toBe(0);
+    return all;
+  } finally {
+    proc.terminal?.close();
+  }
+}
+test("setup can skip channels and models, disable Exa, and resume without replacing secrets", async () => {
+  await dialog([
+    ["现在配置模型", "n"],
+    ["添加聊天渠道", "\r"],
+    ["启用 MCP", " \r"],
+  ]);
+  const path = join(home, "mcp.json");
+  const conf = JSON.parse(readFileSync(path, "utf8"));
+  expect(conf.mcpServers.exa.enabled).toBe(false);
+  const file = join(home, "telegram.env");
+  const data = "PIA_TELEGRAM_TOKEN=123:fake-secret\nPIA_TELEGRAM_OWNER=99\n";
+  writeFileSync(file, data, { mode: 0o600 });
+  await dialog([
+    ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
+    ["启用 MCP", "\x1b[B \r"],
+  ]);
+  expect(readFileSync(file, "utf8")).toBe(data);
+  expect(JSON.parse(readFileSync(path, "utf8")).mcpServers.context7.enabled).toBe(true);
+}, 18000);
+test("setup verifies a private Telegram challenge before writing a masked, owner-only binding", async () => {
+  writeFileSync(
+    join(home, "mock.ts"),
+    `
+    globalThis.fetch=async url=>{
+      if(url==="https://api.telegram.org/bot42:fake-secret/getMe")
+        return Response.json({ok:true,result:{id:42,username:"fixture_bot"}});
+      if(url!=="https://api.telegram.org/bot42:fake-secret/getUpdates")throw Error("unexpected request");
+      const file=Bun.file(process.env.HOME+"/challenge");
+      while(!await file.exists())await Bun.sleep(5);
+      return Response.json({ok:true,result:[{update_id:100,message:{message_id:1,chat:{type:"private",id:72},from:{id:72,is_bot:false},text:"/start "+await file.text()}}]});
+    };
+  `,
+  );
+  await dialog([
+    ["现在配置模型", "n"],
+    ["添加聊天渠道", " \r"],
+    ["BotFather 提供", "42:fake-secret\r"],
+    ["确认 Telegram 账号 72", "y"],
+    ["启用 MCP", "\r"],
+  ]);
+  expect(telegramFile(home)?.PIA_TELEGRAM_OWNER).toBe("72");
+  expect(telegramFile(home)?.PIA_TELEGRAM_OFFSET).toBe("101");
+  expect(statSync(join(home, "telegram.env")).mode & 0o777).toBe(0o600);
+}, 10000);
+test("installer cancels before provisioning and never requests sudo for cancellation", async () => {
+  await dialog(
+    [
+      ["安装到哪个账户", "\x1b[B\r"],
+      ["确认安装", "n"],
+    ],
+    "scripts/install.ts",
+    [],
+  );
+  expect(existsSync(join(home, ".pia"))).toBe(false);
+}, 10000);
+test.skipIf(process.getuid?.() === 0)(
+  "dedicated install stops before provisioning without sudo",
+  () => {
+    const child = Bun.spawnSync(
+      [process.execPath, "--no-env-file", "scripts/install.ts", "--pia", "--no-setup"],
+      { env: { HOME: home, PATH: home } },
+    );
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString() + child.stderr.toString()).toContain("缺少 sudo 权限");
+    expect(existsSync(join(home, ".pia"))).toBe(false);
+  },
+);
+test("pairing only accepts a direct private challenge, and the cursor is applied once", async () => {
+  const msg = (id: number, overrides: Partial<NonNullable<Update["message"]>> = {}): Update => ({
+    update_id: id,
+    message: {
+      message_id: id,
+      chat: { type: "private", id: 42 },
+      from: { id: 42, is_bot: false },
+      text: "/start fixture",
+      ...overrides,
+    },
+  });
+  const offsets: number[] = [];
+  const result = await waitForPair(
+    {
+      async poll(offset) {
+        offsets.push(offset);
+        return offset
+          ? [msg(7), msg(8, { text: "next" })]
+          : [
+              msg(1, { from: { id: 42, is_bot: true } }),
+              msg(2, { forward_origin: {} }),
+              msg(3, { chat: { type: "group", id: 42 } }),
+              msg(4, { from: { id: 9, is_bot: false } }),
+              msg(5, { text: "wrong" }),
+              msg(6, { reply_to_message: { message_id: 1 } }),
+            ];
+      },
+    },
+    "fixture",
+    AbortSignal.timeout(1000),
+  );
+  expect(result).toEqual({ owner: 42, offset: 8 });
+  expect(offsets).toEqual([0, 7]);
+  const file = join(home, "bot.sqlite");
+  const inbox = new Inbox(file, 42, "Telegram", result.offset);
+  try {
+    inbox.accept([msg(7), msg(8, { text: "next" })], 0);
+    expect(inbox.nextBatch(10000)).toMatchObject({ id: 8, text: "[#8] next" });
+  } finally {
+    inbox.close();
+  }
+  const reopened = new Inbox(file, 42, "Telegram", 100);
+  try {
+    expect(reopened.offset).toBe(9);
+  } finally {
+    reopened.close();
+  }
+  const envFile = join(home, "telegram.env");
+  writeFileSync(envFile, "PIA_TELEGRAM_OWNER=42\n", { mode: 0o600 });
+  expect(telegramFile(home)?.PIA_TELEGRAM_OWNER).toBe("42");
+  chmodSync(envFile, 0o644);
+  expect(() => telegramFile(home)).toThrow("600");
+});
+test("user provision uses only the user manager and refuses to overwrite unmanaged files", () => {
+  const bin = join(home, "stub");
+  mkdirSync(bin);
+  for (const [name, body] of Object.entries({
+    id: "echo 1001",
+    getent: 'echo "user:x:1001:1001::$HOME:/bin/sh"',
+    systemctl: 'test "$1" = --user || exit 1\necho "$*" >> "$HOME/calls"',
+  }))
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  const run = () =>
+    Bun.spawnSync(["/bin/sh", "deploy/provision.sh", "current", process.execPath], {
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+    });
+  expect(run().success).toBe(true);
+  expect(readFileSync(join(home, "calls"), "utf8")).toContain("--user daemon-reload");
+  const unit = join(home, ".config/systemd/user/pia.service");
+  expect(readFileSync(unit, "utf8")).toContain("WantedBy=default.target");
+  writeFileSync(unit, "custom");
+  expect(run().success).toBe(false);
+  expect(readFileSync(unit, "utf8")).toBe("custom");
+});

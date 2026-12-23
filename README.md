@@ -20,7 +20,11 @@
 > pia 可以用运行账户的权限读写文件、执行系统命令，访问范围不限于工作目录。请只绑定自己的账号，建议在专用容器或权限合适的账户下运行。对话和文件内容可能发送给你选择的模型服务。
 > 默认连接 [Exa 搜索](docs/mcp.md)，调用时查询词或网址会发给 Exa。可在启动前运行 `bun run pia mcp disable exa` 关闭。
 
-准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行：
+准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
+
+**Linux 常驻安装**：运行 `sh deploy/install.sh`，选择当前账户或创建专用 `pia` 用户。向导会引导你配置模型、聊天渠道、MCP 和自启动。之后用 `pia setup` 修改配置。详见[安装指南](docs/deployment.md)。
+
+**只在终端试用**：
 
 ```sh
 bun install --frozen-lockfile
@@ -36,11 +40,11 @@ bun run pia
 
 | 渠道 | 支持的消息 | 连接方式 |
 | --- | --- | --- |
-| [Telegram](docs/channels.md#telegram) | 文字、图片、文件 | 通过 [BotFather](https://t.me/BotFather) 创建机器人，配置令牌和本人的数字 ID |
+| [Telegram](docs/channels.md#telegram) | 文字、图片、文件 | 通过 [BotFather](https://t.me/BotFather) 创建机器人，用 `pia setup` 配对 |
 | [微信](docs/channels.md#微信)（实验性） | 文字 | `bun run pia channel wechat login`，用手机微信扫码 |
 | [QQ](docs/channels.md#qq)（实验性） | 文字 | `bun run pia channel qq login`，用手机 QQ 扫码 |
 
-配置好任一渠道后，在项目根目录启动服务：
+如果没有启用常驻服务，配置好任一渠道后，可在项目根目录前台启动：
 
 ```sh
 bun run pia serve

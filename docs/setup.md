@@ -2,7 +2,9 @@
 
 ## 安装和选择模型
 
-使用 Bun 1.5.0，在交互式终端中运行：
+[常驻安装向导](deployment.md)支持当前用户和专用 pia 账户。已安装后可运行 `pia setup`；直接从源码配置可用 `bun run pia setup`。
+
+只体验本地对话，可使用 Bun 1.5.0，在交互式终端中运行：
 
 ```sh
 bun install --frozen-lockfile

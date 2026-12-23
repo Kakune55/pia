@@ -39,6 +39,7 @@ export class Inbox {
     file: string,
     private readonly owner: number,
     readonly channel: "Telegram" | "微信" | "QQ" = "Telegram",
+    initialOffset = 0,
   ) {
     const db = new Database(file, { create: true, strict: true });
     this.db = db;
@@ -86,7 +87,7 @@ export class Inbox {
         db.exec("ALTER TABLE channel ADD COLUMN sendAfter INTEGER NOT NULL DEFAULT 0");
       if (!db.query("SELECT 1 FROM pragma_table_info('receipts') WHERE name='document'").get())
         db.exec("ALTER TABLE receipts ADD COLUMN document INTEGER");
-      db.run("INSERT OR IGNORE INTO channel(owner,offset) VALUES (?,0)", [owner]);
+      db.run("INSERT OR IGNORE INTO channel(owner,offset) VALUES (?,?)", [owner, initialOffset]);
       this.schedules = new Schedules(this);
       db.transaction(() => {
         const interrupted = db.run("UPDATE inbox SET state='interrupted' WHERE state='running'");
