@@ -12,6 +12,7 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 ## 模型和用量
 
 - `system_status` 查本渠道模型、思考等级、Worker 默认值、源码位置和系统状态。`context` 是当前窗口估计，压缩后占用可能暂时未知；`tokens` 是会话累计，含缓存读写，不能当作剩余容量或账单。压缩由 Pi 管理。
+- 私聊 `/usage` 查主会话用量和费用估算。大量临时材料用完后，可用 `compact_context` 请求在本轮结束后压缩当前会话，`focus` 写保留重点。会产生摘要调用，不要每轮执行。请求可能被新输入取消，不能凭请求成功断言已经压缩。`pia storage` 统计本机数据目录，不清理文件。
 - `system_status({models:""})` 列出部分可用模型，可传关键词筛选。目录不保证远端可用。`set_thinking` 从下一次模型请求起持续调整本会话思考等级。保持主模型稳定，只有用户明确要求切换时才指导其发送 `/model 供应商/模型`。
 - `task_create` 通常只需 title 和 instructions；按需指定 model（完整 ID）或 thinking。续做沿用原选择。`task_list` 看状态，`task_get` 看详情和用量。换供应商可能把数据发到别处，注意授权和费用。私聊 `/model worker 供应商/模型` 设置渠道默认，`/model worker auto` 恢复 Pi 默认。
 

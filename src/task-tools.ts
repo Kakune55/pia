@@ -1,5 +1,6 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { compactionTool } from "./compaction";
 import type { TaskManager } from "./tasks";
 
 const taskId = Type.Integer({ minimum: 1 });
@@ -142,6 +143,7 @@ export function workerTools(
   finish: (decision: Decision) => void,
 ): ExtensionFactory {
   return (pi) => {
+    compactionTool(pi);
     pi.on("tool_call", () => {
       if (stopped()) return { block: true, terminate: true, reason: "Task already stopped" };
     });

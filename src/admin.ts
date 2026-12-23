@@ -4,6 +4,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
 import type { ModelResult } from "./models";
+import { processStatus } from "./resources";
 import type { TaskManager } from "./tasks";
 import type { Terminal } from "./terminal";
 
@@ -81,7 +82,7 @@ export function startAdmin(
             .get();
           return new Response(
             [
-              `pia · PID ${process.pid} · 运行 ${Math.floor(process.uptime())} 秒 · 服务时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+              `${processStatus()} · PID ${process.pid} · 服务时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
               `${inbox.channel} 主会话 ${session.sessionId} · ${inbox.status()}`,
               inbox.connectionStatus(),
               `模型 ${session.model?.provider}/${session.model?.id}`,

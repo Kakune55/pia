@@ -13,9 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { type AgentSessionRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { deliveryTools, snapshotExport } from "../src/attachments";
+import { deliveryTools, prepareAttachments, snapshotExport } from "../src/attachments";
 import { shellRisk } from "../src/guard";
 import { Inbox } from "../src/inbox";
+import { defaults } from "../src/resources";
 import { runTelegram } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { Telegram, TelegramError } from "../src/telegram";
@@ -66,6 +67,67 @@ function tg(id: number, text: string) {
     },
   };
 }
+
+test("vision previews respect the configured edge, while original and crop only reach the current run", async () => {
+  const { session, faux } = await open("assistant", localSession(home), true);
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const data = await new Bun.Image(pixel).resize(800, 400).png().bytes();
+  const cwd = join(home, "workspace");
+  const preview = await prepareAttachments(
+    {
+      async *download() {
+        yield data;
+      },
+    },
+    cwd,
+    [{ fileId: "x", messageId: 1, photo: true }],
+    true,
+    new AbortController().signal,
+    undefined,
+    { ...defaults, previewMaxEdge: 256 },
+  );
+  expect(
+    await new Bun.Image(Buffer.from(preview.images[0]?.data ?? "", "base64")).metadata(),
+  ).toMatchObject({ width: 256, height: 128 });
+  const path = join(cwd, "uploads", readdirSync(join(cwd, "uploads"))[0] ?? "", "1.png");
+  const results: string[] = [];
+  let after = "";
+  faux.setResponses([
+    reply(fauxToolCall("view_image", { path, detail: "original" }), { stopReason: "toolUse" }),
+    (ctx) => {
+      results.push(JSON.stringify(ctx.messages.at(-1)));
+      return reply(
+        fauxToolCall("view_image", { path, crop: { x: 10, y: 20, width: 120, height: 80 } }),
+        { stopReason: "toolUse" },
+      );
+    },
+    (ctx) => {
+      results.push(JSON.stringify(ctx.messages.at(-1)));
+      return reply("done");
+    },
+    (ctx) => {
+      after = JSON.stringify(ctx.messages);
+      return reply("next");
+    },
+  ]);
+  await session.prompt("check details");
+  await session.prompt("next");
+  expect(results).toHaveLength(2);
+  for (const [i, result] of results.entries()) {
+    const image = JSON.parse(result).content.find((p: { type: string }) => p.type === "image");
+    expect(image?.mimeType).toBe("image/png");
+    expect(await new Bun.Image(Buffer.from(image.data, "base64")).metadata()).toMatchObject(
+      i ? { width: 120, height: 80 } : { width: 800, height: 400 },
+    );
+    expect(after).not.toContain(image.data);
+    expect(readFileSync(session.sessionManager.getSessionFile() ?? "", "utf8")).not.toContain(
+      image.data,
+    );
+  }
+});
 
 test("queued Telegram photos, documents and selected quotes reach the same Pi turn after restart", async () => {
   const db = join(home, "test.sqlite");
@@ -326,7 +388,11 @@ test("polling reconnects at the durable cursor while queued delivery stays avail
     expect(offsets).toEqual([5, 5, 7]);
     expect(inbox.pollFailures).toBe(0);
     expect(inbox.lastPoll).toBeDefined();
-    expect(sent).toEqual(["当前空闲。", "当前空闲。"]);
+    expect(sent).toHaveLength(2);
+    for (const text of sent) {
+      expect(text).toStartWith("当前空闲。");
+      expect(text).toContain("进程 RSS");
+    }
     expect(inbox.receipts()).toContain("Telegram #102");
     expect(faux.state.callCount).toBe(0);
   } finally {

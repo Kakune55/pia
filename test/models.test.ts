@@ -57,6 +57,126 @@ function input(id: number, text: string, owner = 42, forward = false) {
   };
 }
 
+test("model-requested compaction waits for the answer and usage stays local", async () => {
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({ compaction: { keepRecentTokens: 256 } }),
+  );
+  const faux = provider();
+  const runtime = await open(faux);
+  const session = runtime.session;
+  const stop = new AbortController();
+  const sent: string[] = [];
+  let summary = "";
+  const compacted = Promise.withResolvers<void>();
+  session.subscribe((event) => {
+    if (event.type === "compaction_end") compacted.resolve();
+  });
+  try {
+    faux.setResponses([
+      reply("old"),
+      reply("recent"),
+      reply(fauxToolCall("compact_context", { focus: "preserve XYZ" }), { stopReason: "toolUse" }),
+      reply("done"),
+      (ctx) => {
+        summary = JSON.stringify(ctx.messages);
+        return reply("summary XYZ");
+      },
+      reply("turn summary"),
+    ]);
+    await session.prompt("early material ".repeat(200));
+    await session.prompt("recent notes ".repeat(100));
+    inbox.accept([input(1, "finish")], 0);
+    await runChannel(
+      {
+        async poll(offset, signal) {
+          if (offset === 2) {
+            await compacted.promise;
+            return [input(2, "/usage")];
+          }
+          return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          );
+        },
+        async send(_, text) {
+          sent.push(text);
+          if (sent.length === 2) stop.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
+    );
+    expect(sent[0]).toBe("done");
+    expect(sent[1]).toContain("Token");
+    expect(summary).toContain("preserve XYZ");
+    expect(session.sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(
+      true,
+    );
+    expect([5, 6]).toContain(faux.state.callCount);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("new input interrupts requested compaction, remains queued and is answered once", async () => {
+  const faux = provider();
+  const runtime = await open(faux);
+  const session = runtime.session;
+  const stop = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  let aborted = false;
+  session.compact = async () => {
+    started.resolve();
+    return new Promise<never>((_, reject) => {
+      session.abortCompaction = () => {
+        aborted = true;
+        reject(Error("cancelled"));
+      };
+    });
+  };
+  try {
+    faux.setResponses([
+      reply(fauxToolCall("compact_context", {}), { stopReason: "toolUse" }),
+      reply("first"),
+      reply("second"),
+    ]);
+    inbox.accept([input(1, "finish")], 0);
+    await runChannel(
+      {
+        async poll(offset, signal) {
+          if (offset === 2) {
+            await started.promise;
+            return [input(2, "next"), input(3, "/status")];
+          }
+          return new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          );
+        },
+        async send(_, text) {
+          sent.push(text);
+          if (text === "second") stop.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
+    );
+    expect(aborted).toBe(true);
+    expect(sent).toHaveLength(3);
+    expect(sent[1]).toContain("正在压缩上下文");
+    expect(sent[2]).toBe("second");
+    expect(faux.state.callCount).toBe(3);
+  } finally {
+    await runtime.dispose();
+  }
+}, 10000);
+
 test("authorized model commands separate turns, preserve history, and stay out of model context", async () => {
   const faux = provider();
   const runtime = await open(faux);

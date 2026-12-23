@@ -5,11 +5,13 @@ import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-age
 import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments, promptWithAttachments } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
+import { compactIdle, takeCompaction } from "./compaction";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
 import { ModelControl } from "./models";
 import { QQ, qqAccount } from "./qq";
+import { LowSpace } from "./resources";
 import { localTime, scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
@@ -267,7 +269,9 @@ export async function runChannel(
     }
   }
   let download: AbortController | undefined;
+  let compacting: AbortController | undefined;
   function cancelTurn() {
+    compacting?.abort();
     download?.abort();
     stopTyping();
     cancelled = true;
@@ -305,6 +309,7 @@ export async function runChannel(
       const minId = inbox.offset;
       const consume = (batch: Update[]) => inbox.accept(batch, Date.now(), tasks, terminal);
       const cancel = Array.isArray(updates) ? consume(updates) : updates.accept(consume);
+      if (compacting && inbox.busy()) compacting.abort();
       if (cancel) cancelTurn();
       else if (userTurn && !cancelled && session.isStreaming) {
         submitting = steer(minId);
@@ -374,20 +379,24 @@ export async function runChannel(
             session.settingsManager.getImageAutoResize()
               ? session.model?.inputLimits?.images?.resize
               : false,
+            inbox.limits,
           );
           if (inbox.activity) inbox.activity.stage = "正在处理消息";
           if (!cancelled && !closed.aborted)
             reply = await answer(session, `${user.text}\n\n${media.notes}`, media.images);
         } catch (error) {
           reply =
-            error instanceof ChannelError && error.code === 413
-              ? "这批附件超过 20 MiB，未执行本批请求。请拆分或压缩后重发。"
-              : "附件下载或保存失败，未执行本批请求。请重新发送附件和说明。";
+            error instanceof LowSpace
+              ? error.message
+              : error instanceof ChannelError && error.code === 413
+                ? `这批附件超过 ${inbox.limits.maxReceiveMiB} MiB，未执行本批请求。请拆分或压缩后重发。`
+                : "附件下载或保存失败，未执行本批请求。请重新发送附件和说明。";
         } finally {
           download = undefined;
         }
       } else reply = await answer(session, user?.text ?? reports);
       userTurn = false;
+      const focus = takeCompaction(session);
       inbox.activity = undefined;
       const last = session.messages.at(-1);
       const consumed =
@@ -439,14 +448,25 @@ export async function runChannel(
       output.wake();
       if (
         user &&
-        models.reloadRequested &&
         ids?.length &&
         last?.role === "assistant" &&
         last.stopReason === "stop" &&
         reply === session.getLastAssistantText()?.trim()
       ) {
-        if (models.pending) await models.pending;
-        if (!closed.aborted) inbox.notify((await models.run("/reload")).text);
+        if (focus !== undefined && !inbox.busy() && !models.pending && !closed.aborted) {
+          compacting = new AbortController();
+          inbox.activity = { started: performance.now(), stage: "正在压缩上下文" };
+          try {
+            await compactIdle(session, focus, compacting.signal);
+          } finally {
+            compacting = undefined;
+            inbox.activity = undefined;
+          }
+        }
+        if (models.reloadRequested) {
+          if (models.pending) await models.pending;
+          if (!closed.aborted) inbox.notify((await models.run("/reload")).text);
+        }
       }
     }
   }
@@ -481,6 +501,13 @@ export async function runChannel(
           try {
             sent = await api.sendDocument(owner, payload.name, source, closed, next.id);
           } catch (error) {
+            if (error instanceof LowSpace) {
+              inbox.delivery(next.id, "failed");
+              inbox.notify(
+                `文件 #${next.id} 未发送。${error.message}清理后可用 /resend ${next.id}。`,
+              );
+              continue;
+            }
             if (error instanceof ChannelError) throw error;
             throw new ChannelError(0, undefined, "file transport");
           }

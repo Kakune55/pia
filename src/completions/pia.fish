@@ -2,7 +2,7 @@ function __pia_candidates
     set -l args (commandline -opc)
     set -e args[1]
     if not count $args >/dev/null
-        string split ' ' 'setup update uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+        string split ' ' 'setup update uninstall serve reload model mcp channel completion emit storage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
         return
     end
     switch "$args[1]"

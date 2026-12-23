@@ -108,6 +108,14 @@ function setThinking(s: AgentSession, value: string) {
 export class ModelControl {
   pending?: Promise<ModelResult>;
   reloadRequested = false;
+  usageText() {
+    const { tokens, contextUsage: c, cost } = this.session.getSessionStats();
+    const context =
+      c && c.tokens !== null
+        ? `${c.tokens} / ${c.contextWindow}（${((100 * c.tokens) / c.contextWindow).toFixed(1)}%）`
+        : "暂不可估算";
+    return `当前主会话 · 上下文 ${context}\n累计 ${tokens.total} Token · 输入 ${tokens.input} · 输出 ${tokens.output}\n缓存读取 ${tokens.cacheRead} · 写入 ${tokens.cacheWrite}\n${cost > 0 ? `按模型标价估算 $${cost.toFixed(4)}` : "无有效费用估算"}`;
+  }
   constructor(
     private session: AgentSession,
     private inbox: Inbox,

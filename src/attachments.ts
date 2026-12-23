@@ -13,9 +13,8 @@ import { Type } from "typebox";
 import { type Attachment, type Channel, ChannelError } from "./channel";
 import { credentialPath } from "./guard";
 import type { Inbox } from "./inbox";
-import { batchLimit, fileDigest } from "./media";
-
-const visionLimit = 8 * 1024 * 1024;
+import { fileDigest } from "./media";
+import { defaults, MiB, requireSpace } from "./resources";
 
 export async function snapshotExport(
   inbox: Inbox,
@@ -34,7 +33,12 @@ export async function snapshotExport(
   try {
     let digest: string;
     try {
-      digest = await fileDigest(filePath, signal, output);
+      digest = await fileDigest(filePath, signal, {
+        output,
+        dir: inbox.spool,
+        maxMiB: inbox.limits.maxSendMiB,
+        reserveMiB: inbox.limits.minFreeMiB,
+      });
       await output.sync();
     } finally {
       await output.close();
@@ -68,8 +72,7 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
     pi.registerTool({
       name: "send_file",
       label: "发送文件",
-      description:
-        "仅按用户要求发送图片或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 20 MiB。只发给绑定用户，禁止发送凭据或无关私人信息。",
+      description: `仅按用户要求发送图片或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 ${inbox.limits.maxSendMiB} MiB。只发给绑定用户，禁止发送凭据或无关私人信息。`,
       parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 4096 }) }),
       async execute(_, args, signal) {
         const id = await snapshotExport(inbox, cwd, args.name, signal);
@@ -140,12 +143,13 @@ export async function prepareAttachments(
   vision: boolean,
   signal: AbortSignal,
   resize?: Parameters<typeof resizeImage>[2] | false,
+  limits = defaults,
 ) {
   const images: ImageContent[] = [];
   const notes: string[] = [];
   const dir = join(cwd, "uploads", crypto.randomUUID());
-  let remaining = batchLimit;
-  let inline = vision ? visionLimit : 0;
+  let remaining = limits.maxReceiveMiB * MiB;
+  let inline = vision ? limits.visionBudgetMiB * MiB : 0;
   if (files.reduce((n, f) => n + (f.size ?? 0), 0) > remaining) throw new ChannelError(413);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   try {
@@ -155,11 +159,18 @@ export async function prepareAttachments(
       const temp = join(dir, `.download-${index}`);
       let size = 0;
       const limit = remaining;
+      await requireSpace(dir, file.size || Math.min(limit, MiB), limits.minFreeMiB);
       async function* chunks() {
+        let checked = 0;
         for await (const chunk of api.download(file.fileId, limit, signal)) {
           signal.throwIfAborted();
           size += chunk.length;
           if (size > limit) throw new ChannelError(413);
+          if (size > checked) {
+            const window = Math.min(limit - (size - chunk.length), Math.max(MiB, chunk.length));
+            await requireSpace(dir, window, limits.minFreeMiB);
+            checked = size - chunk.length + window;
+          }
           yield chunk;
         }
       }
@@ -178,13 +189,25 @@ export async function prepareAttachments(
       if (type && size <= inline) {
         const data = await Bun.file(path).bytes();
         const mimeType = `image/${type}`;
+        const meta =
+          resize === false
+            ? undefined
+            : await new Bun.Image(data, { maxPixels: 16_000_000 })
+                .metadata()
+                .catch(() => undefined);
         const image =
           resize === false
             ? {
                 mimeType,
                 data: Buffer.from(data.buffer, data.byteOffset, data.length).toString("base64"),
               }
-            : await resizeImage(data, mimeType, resize);
+            : meta && meta.width * meta.height <= 16_000_000
+              ? await resizeImage(data, mimeType, {
+                  ...resize,
+                  maxWidth: Math.min(resize?.maxWidth ?? Infinity, limits.previewMaxEdge),
+                  maxHeight: Math.min(resize?.maxHeight ?? Infinity, limits.previewMaxEdge),
+                })
+              : null;
         inline -= size;
         if (image) {
           images.push({ type: "image", mimeType: image.mimeType, data: image.data });

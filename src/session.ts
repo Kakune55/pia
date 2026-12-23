@@ -18,6 +18,7 @@ import { guard } from "./guard";
 import { usableMcp } from "./mcp";
 import { memoryTools } from "./memory";
 import { localTime } from "./schedules";
+import { visionTools } from "./vision";
 
 export function prepareHome(home: string) {
   const cwd = join(home, "workspace");
@@ -147,6 +148,7 @@ export function openRuntime({
           extensionFactories: [
             guard(home),
             ...(role === "assistant" ? [attachmentContext] : []),
+            ...(!tools ? [visionTools(home)] : []),
             refresh,
             ...(!tools &&
             process.env.PIA_NO_MCP !== "1" &&

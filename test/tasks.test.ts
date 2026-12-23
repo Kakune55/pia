@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
@@ -22,12 +22,17 @@ function tool(name: string, args: Record<string, string | number>) {
   return reply(fauxToolCall(name, args), { stopReason: "toolUse" });
 }
 
-function setup() {
+function setup(onCompact?: () => void) {
   inbox = new Inbox(join(home, "inbox.sqlite"), 42);
   worker = fauxProvider({ tokensPerSecond: 100000 });
   tasks = new TaskManager(home, inbox, {
     model: worker.getModel(),
-    extensions: [(pi) => pi.registerProvider(worker.provider)],
+    extensions: [
+      (pi) => {
+        pi.registerProvider(worker.provider);
+        if (onCompact) pi.on("session_compact", onCompact);
+      },
+    ],
   });
   event = Promise.withResolvers<void>();
 }
@@ -232,6 +237,33 @@ test("old results, artifact paths and supplements survive continued work and res
   });
   expect(entries.find((e) => e.kind === "supplement")?.body).toBe("include January");
   expect(entries[0]).toMatchObject({ kind: "failed", generation: 2 });
+});
+
+test("Worker requests compaction of its own history only after submitting the result", async () => {
+  await tasks.close();
+  inbox.close();
+  const compacted = Promise.withResolvers<void>();
+  setup(() => compacted.resolve());
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({ compaction: { keepRecentTokens: 24 } }),
+  );
+  const summarized = Promise.withResolvers<string>();
+  worker.setResponses([
+    tool("compact_context", { focus: "keep worker paths" }),
+    tool("task_complete", { summary: "delivered" }),
+    (ctx) => {
+      summarized.resolve(JSON.stringify(ctx.messages));
+      return reply("worker summary");
+    },
+    reply("turn summary"),
+  ]);
+  start();
+  tasks.create({ ...request, instructions: "investigate ".repeat(150) }, "compact");
+  await event.promise;
+  expect(tasks.get(1).state).toBe("completed");
+  expect(await summarized.promise).toContain("keep worker paths");
+  await compacted.promise;
 });
 
 test("Pi compaction can omit a waiting question; the assistant recovers it by ID without injecting task text", async () => {

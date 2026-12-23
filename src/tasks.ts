@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { compactIdle, takeCompaction } from "./compaction";
 import { TaskHistory } from "./history";
 import type { Inbox } from "./inbox";
 import { selectWorker, usage } from "./models";
@@ -351,6 +352,14 @@ export class TaskManager {
       run.session = session;
       console.info(`pia: task ${task.id} -> worker ${session.sessionId}`);
       await session.prompt(this.get(task.id).input, { expandPromptTemplates: false });
+      const focus = takeCompaction(session);
+      if (
+        !run.stopped &&
+        run.submitted &&
+        focus !== undefined &&
+        this.get(task.id).state !== "failed"
+      )
+        await compactIdle(session, focus);
       if (!run.stopped && !run.submitted)
         this.settle(task.id, "interrupted", "Worker 未明确提交结果，请核查后决定是否继续。");
     } finally {

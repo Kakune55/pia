@@ -3,6 +3,7 @@ import { loadavg, uptime } from "node:os";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { calendarNext, type Timing, timing, timingSchema } from "./calendar";
+import { compactionTool } from "./compaction";
 import type { Inbox } from "./inbox";
 import type { TaskManager } from "./tasks";
 
@@ -355,6 +356,7 @@ export class Schedules {
 const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 export function scheduleTools(plans: Schedules): ExtensionFactory {
   return (pi) => {
+    compactionTool(pi);
     let legacyCheck = false;
     let background = false;
     const allowed = new Set([

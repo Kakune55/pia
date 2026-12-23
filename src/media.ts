@@ -3,17 +3,24 @@ import { constants } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
 import { ChannelError } from "./channel";
 
-export const batchLimit = 20 * 1024 * 1024;
+import { MiB, requireSpace } from "./resources";
 
 // Wait for the destination before reusing the buffer. Check the same open inode
 // before and after reading, including when verifying a queued snapshot.
-export async function fileDigest(path: string, signal?: AbortSignal, output?: FileHandle) {
+export async function fileDigest(
+  path: string,
+  signal?: AbortSignal,
+  copy?: { output: FileHandle; dir: string; maxMiB: number; reserveMiB: number },
+) {
   signal?.throwIfAborted();
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > batchLimit)
-      throw Error("仅可发送不超过 20 MiB 的非空普通文件，不允许硬链接。");
+    const limit = copy?.maxMiB ?? 100;
+    if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > limit * MiB)
+      throw Error(`仅可发送不超过 ${limit} MiB 的非空普通文件，不允许硬链接。`);
+    if (copy) await requireSpace(copy.dir, stat.size, copy.reserveMiB);
+    const output = copy?.output;
     const hash = createHash("sha256");
     const buf = Buffer.allocUnsafe(Math.min(stat.size, 128 * 1024));
     let pos = 0;

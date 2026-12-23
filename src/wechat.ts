@@ -17,6 +17,7 @@ import { imageType } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import type { Inbox } from "./inbox";
 import { downloadMedia, mediaUrl } from "./media";
+import { requireSpace } from "./resources";
 
 // Wire format: Tencent's @tencent-weixin/openclaw-weixin 2.4.10.
 const origin = "https://ilinkai.weixin.qq.com";
@@ -464,6 +465,7 @@ export class Wechat implements Channel {
     const temp = join(dirname(data), `${crypto.randomUUID()}.upload`);
     try {
       const source = Bun.file(data);
+      await requireSpace(dirname(data), source.size + 16, this.inbox.limits.minFreeMiB);
       const image = !!imageType(Buffer.from(await source.slice(0, 12).bytes()));
       async function* encrypt() {
         for await (const chunk of source.stream()) {

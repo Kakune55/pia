@@ -105,7 +105,10 @@ export function guard(home: string): ExtensionFactory {
       let risk: string | undefined;
       if (event.toolName === "bash" && typeof command === "string")
         risk = shellRisk(command, ctx.cwd, home);
-      if (["read", "edit", "write"].includes(event.toolName) && typeof path === "string") {
+      if (
+        ["read", "edit", "write", "view_image"].includes(event.toolName) &&
+        typeof path === "string"
+      ) {
         const raw = path.replace(/^@/, "");
         let file: string;
         try {

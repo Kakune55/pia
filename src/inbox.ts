@@ -6,6 +6,7 @@ import type { Attachment, Update } from "./channel";
 import { type Entity, formatReply, sliceEntities } from "./format";
 import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
+import { attachmentLimits, defaults, type Limits, processStatus } from "./resources";
 import { Schedules } from "./schedules";
 import type { Terminal } from "./terminal";
 
@@ -31,6 +32,7 @@ export function batchDelay(first: number, last: number, now: number) {
 
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
+  readonly limits: Limits;
   private readonly disk?: string;
   private temporary?: string;
   get spool() {
@@ -57,6 +59,15 @@ export class Inbox {
     readonly channel: "Telegram" | "微信" | "QQ" = "Telegram",
     initialOffset = 0,
   ) {
+    const limits = file === ":memory:" ? defaults : attachmentLimits(dirname(file));
+    this.limits =
+      channel === "Telegram"
+        ? {
+            ...limits,
+            maxReceiveMiB: Math.min(20, limits.maxReceiveMiB),
+            maxSendMiB: Math.min(50, limits.maxSendMiB),
+          }
+        : limits;
     const db = new Database(file, { create: true, strict: true });
     this.db = db;
     if (file !== ":memory:") this.disk = join(dirname(file), "outbox", basename(file));
@@ -250,16 +261,18 @@ export class Inbox {
           const reports = this.db.run(
             "UPDATE reports SET state='interrupted' WHERE state='running'",
           );
-          const stopped = cleared.changes || reports.changes;
+          const stopped = cleared.changes || reports.changes || this.activity;
           replyText(
             (stopped ? "已请求停止，待处理消息已清空。" : "当前没有需要停止的回复。") +
               this.background(tasks, terminal),
           );
         } else if (text === "/status") {
-          replyText(this.status() + this.background(tasks, terminal));
+          replyText(`${this.status()}${this.background(tasks, terminal)}\n${processStatus()}`);
+        } else if (text === "/usage") {
+          replyText(this.models?.usageText() ?? "会话用量暂不可用。");
         } else if (text === "/start" || text === "/help") {
           replyText(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
           );
         } else {
           const reply = m.reply_to_message;
@@ -313,6 +326,7 @@ export class Inbox {
   }
 
   status() {
+    if (this.activity?.stage === "正在压缩上下文") return "正在压缩上下文。";
     const state = this.busy();
     if (state === "running" && this.activity) {
       const seconds = Math.floor((performance.now() - this.activity.started) / 1000);
