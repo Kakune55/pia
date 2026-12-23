@@ -22,11 +22,18 @@ afterEach(() => {
 const read = () => JSON.parse(readFileSync(file, "utf8"));
 test("MCP presets and CLI preserve custom entries and never print credentials", async () => {
   const cli = (...args: string[]) => mcpCLI(home, args);
-  expect((await cli("list")).text).toContain("context7 · 停用");
+  expect((await cli("list")).text).toBe(
+    "exa      · 启用 · HTTP · 直接加载\ncontext7 · 停用 · HTTP · 按需发现",
+  );
   expect(read().mcpServers.exa.enabled).toBe(true);
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(credentialPath(home, file)).toBe(true);
   const conf = read();
+  conf.mcpServers.local = { command: "example", enabled: false };
+  writeFileSync(file, JSON.stringify(conf));
+  expect((await cli("status")).text).toStartWith(
+    "exa      · 启用 · HTTP  · 直接加载\ncontext7 · 停用 · HTTP  · 按需发现\nlocal    · 停用 · stdio · 代码调用\n",
+  );
   conf.mcpServers.exa.headers = { "x-api-key": "private-key" };
   conf.extra = 123;
   writeFileSync(file, JSON.stringify(conf));

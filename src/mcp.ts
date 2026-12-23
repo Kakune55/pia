@@ -81,7 +81,7 @@ async function wizard() {
     message: "工具加载方式",
     options: [
       { value: "deferred", label: "按需发现" },
-      { value: "direct", label: "直接提供给模型" },
+      { value: "direct", label: "直接加载" },
     ],
   });
   if (
@@ -119,11 +119,21 @@ export async function mcpCLI(home: string, args: string[]) {
     if (!object(servers)) throw Error();
     const [action = "", id = "", address = ""] = args;
     if (args.length === 1 && (action === "list" || action === "status")) {
-      const rows = Object.entries(servers).map(([name, c]) => {
+      const entries = Object.entries(servers);
+      const nameWidth = entries.reduce(
+        (width, [name]) => (validName(name) ? Math.max(width, name.length) : width),
+        0,
+      );
+      const transportWidth = entries.some(([, c]) => object(c) && "command" in c) ? 5 : 4;
+      const labels = { direct: "直接加载", deferred: "按需发现", codemode: "代码调用" };
+      const rows = entries.map(([name, c]) => {
         if (!validName(name) || !object(c) || !("url" in c || "command" in c))
           return "无效条目，请检查 mcp.json";
         const mode = c.exposure ?? "codemode";
-        return `${name} · ${c.enabled === false ? "停用" : "启用"} · ${"url" in c ? "HTTP" : "stdio"} · ${mode === "direct" || mode === "deferred" || mode === "codemode" ? mode : "未知"}`;
+        const label =
+          mode === "direct" || mode === "deferred" || mode === "codemode" ? labels[mode] : "未知";
+        const transport = "url" in c ? "HTTP" : "stdio";
+        return `${name.padEnd(nameWidth)} · ${c.enabled === false ? "停用" : "启用"} · ${transport.padEnd(transportWidth)} · ${label}`;
       });
       if (action === "status") rows.push(`主助理已注册的 MCP 工具：\n${await live(home)}`);
       return { ok: true, text: rows.join("\n") || "未配置 MCP。" };
