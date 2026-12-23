@@ -60,7 +60,7 @@ export class Schedules {
     return due === undefined ? undefined : Math.max(1, Math.min(60000, due - now));
   }
   private readonly db;
-  constructor(private readonly inbox: Inbox) {
+  constructor(readonly inbox: Inbox) {
     this.db = inbox.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS schedules (
       id INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT UNIQUE NOT NULL,
@@ -386,13 +386,15 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
     pi.registerTool({
       name: "system_status",
       label: "查看系统状态",
-      description: "查询根分区容量和使用率、系统负载与运行时间，无需 Shell。",
-      parameters: Type.Object({}),
-      async execute() {
+      description:
+        "查询当前渠道、模型、思考等级、上下文占用、会话累计 Token、磁盘和负载。可选 models 传关键词或空串列出至多 20 个可用模型。",
+      parameters: Type.Object({ models: Type.Optional(Type.String({ maxLength: 200 })) }),
+      async execute(_, args) {
         const disk = statfsSync("/");
         const used = disk.blocks - disk.bfree;
         return result(
           JSON.stringify({
+            session: legacyCheck ? undefined : plans.inbox.models?.status(args.models),
             root: {
               availableBytes: disk.bavail * disk.bsize,
               totalBytes: disk.blocks * disk.bsize,
@@ -402,6 +404,30 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
             uptimeSeconds: uptime(),
           }),
         );
+      },
+    });
+    pi.registerTool({
+      name: "set_thinking",
+      label: "调整思考等级",
+      description:
+        "调整本渠道主助理会话的思考等级，从下一次模型请求起持续生效，保留模型。可选等级见 system_status。",
+      parameters: Type.Object({ level: Type.String({ minLength: 1 }) }),
+      async execute(_, { level }) {
+        const control = plans.inbox.models;
+        if (!control || background) throw Error("仅当前私聊可用");
+        return result(`思考等级：${control.thinking(level)}`);
+      },
+    });
+    pi.registerTool({
+      name: "self_reload",
+      label: "回复后重载",
+      description: "本轮成功回复后重载当前渠道的 Pi 配置、已发现的资源和 MCP。结果另行通知。",
+      parameters: Type.Object({}),
+      async execute() {
+        const control = plans.inbox.models;
+        if (!control || background) throw Error("仅当前私聊可用");
+        control.reloadRequested = true;
+        return result("已安排，尚未重载。");
       },
     });
     pi.registerTool({

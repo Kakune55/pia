@@ -6,6 +6,7 @@ import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@eare
 import { reloadChannels, requestModel, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
 import { catalog, ModelControl } from "../src/models";
+import { scheduleTools } from "../src/schedules";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
@@ -38,7 +39,7 @@ async function open(faux: ReturnType<typeof provider>, resume = false) {
     role: "assistant",
     manager: localSession(home),
     model: resume ? undefined : faux.getModel(),
-    extensions: [(pi) => pi.registerProvider(faux.provider)],
+    extensions: [(pi) => pi.registerProvider(faux.provider), scheduleTools(inbox.schedules)],
   });
   await runtime.session.bindExtensions({});
   return runtime;
@@ -224,6 +225,179 @@ test("a switch received during generation waits for that turn and blocks subsequ
     release.resolve();
     await runtime.dispose();
   }
+});
+
+const call = (name: string, args: Record<string, string> = {}) =>
+  reply(fauxToolCall(name, args), { stopReason: "toolUse" });
+
+test("session stats and thinking apply on the next model request without changing defaults", async () => {
+  const faux = provider();
+  const runtime = await open(faux);
+  const s = runtime.session;
+  const control = new ModelControl(s, inbox);
+  inbox.models = control;
+  try {
+    await control.run("/model example/org/large");
+    s.setThinkingLevel("low");
+    const original = s.settingsManager.getDefaultThinkingLevel();
+    const seen: unknown[] = [];
+    faux.setResponses([
+      call("set_thinking", { level: "high" }),
+      (_, opts) => {
+        seen.push(opts?.reasoning);
+        return call("system_status", { models: "large" });
+      },
+      call("set_thinking", { level: "invalid" }),
+      reply("done"),
+    ]);
+    await s.prompt("test");
+    expect(seen).toEqual(["high"]);
+    expect(s.thinkingLevel).toBe("high");
+    expect(s.settingsManager.getDefaultThinkingLevel()).toBe(original);
+    const status = control.status("large");
+    expect(status.models?.map((m) => m.model)).toEqual(["example/org/large"]);
+    expect(status.context?.tokens).toBeGreaterThan(0);
+    expect(status.tokens.total).toBeGreaterThan(0);
+    const messages = JSON.stringify(s.messages.filter((m) => m.role === "toolResult"));
+    expect(messages).toContain("cacheRead");
+    expect(messages).not.toContain("baseUrl");
+    expect(messages).toContain("当前模型可选");
+    faux.setResponses([
+      call("set_thinking", { level: "low" }),
+      call("self_reload"),
+      call("system_status", { models: "" }),
+      reply("done"),
+    ]);
+    const start = s.messages.length;
+    await s.sendCustomMessage(
+      { customType: "pia:scheduled", display: false, content: "test", details: {} },
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
+    expect(control.reloadRequested).toBe(false);
+    expect(s.thinkingLevel).toBe("high");
+    expect(JSON.stringify(s.messages.slice(start))).not.toContain('cacheRead\\"');
+    const leaf = s.sessionManager.getLeafId();
+    if (!leaf) throw Error("missing history");
+    s.sessionManager.appendCompaction("summary", leaf, 123);
+    expect(control.status().context?.tokens).toBeNull();
+    expect(control.status().tokens.total).toBeGreaterThanOrEqual(status.tokens.total);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("deferred reload runs once after reply, before queued input; failed turns discard it", async () => {
+  const faux = provider();
+  const runtime = await open(faux);
+  const s = runtime.session;
+  const stop = new AbortController();
+  const output: string[] = [];
+  const reload = s.reload.bind(s);
+  let calls = 0;
+  s.reload = async () => {
+    calls++;
+    if (calls === 2) throw Error("private failure");
+    await reload();
+  };
+  faux.setResponses([
+    call("self_reload"),
+    call("self_reload"),
+    reply("first"),
+    call("self_reload"),
+    reply("second"),
+    call("self_reload"),
+    reply("", { stopReason: "error", errorMessage: "invalid" }),
+    reply("last"),
+  ]);
+  inbox.accept(
+    [
+      input(1, "start"),
+      input(2, "/thinking"),
+      input(3, "more"),
+      input(4, "/thinking"),
+      input(5, "error"),
+      input(6, "/thinking"),
+      input(7, "next"),
+    ],
+    0,
+  );
+  try {
+    await runChannel(
+      {
+        async poll(_, signal) {
+          return new Promise((resolve) => signal.addEventListener("abort", () => resolve([])));
+        },
+        async send(_, text) {
+          output.push(text);
+          if (text === "last") stop.abort();
+          return { message_id: output.length };
+        },
+      },
+      42,
+      s,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(4000)]),
+    );
+    expect(output[0]).toBe("first");
+    expect(output[1]).toContain("已重载");
+    expect(output[3]).toBe("second");
+    expect(output[4]).toContain("重载失败");
+    expect(output.at(-1)).toBe("last");
+    expect(calls).toBe(2);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("queued Worker selection and usage survive reopen and continuation, invalid choices never prompt", async () => {
+  const faux = provider();
+  const openTasks = () =>
+    new TaskManager(home, inbox, {
+      model: faux.getModel(),
+      extensions: [(pi) => pi.registerProvider(faux.provider)],
+    });
+  let tasks = openTasks();
+  const request = {
+    title: "work",
+    instructions: "test",
+    model: "example/org/large",
+    thinking: "high",
+  };
+  tasks.create(request, "a");
+  await tasks.close();
+  const seen: string[] = [];
+  faux.setResponses(
+    [1, 2].map(() => (_c, o, _s, m) => {
+      seen.push(`${m.id}:${o?.reasoning}`);
+      return call("task_complete", { summary: "ok" });
+    }),
+  );
+  for (let i = 0; i < 2; i++) {
+    tasks = openTasks();
+    inbox.saveModel("worker", "example/small");
+    if (i) tasks.resume(1, "more");
+    const done = Promise.withResolvers<void>();
+    tasks.start(() => done.resolve());
+    await done.promise;
+    await tasks.close();
+    expect(tasks.details(1)).toMatchObject({
+      state: "completed",
+      model: request.model,
+      thinking: "high",
+    });
+    expect(tasks.details(1).usage.tokens.total).toBeGreaterThan(0);
+  }
+  tasks = openTasks();
+  tasks.create({ ...request, model: "missing/id" }, "b");
+  tasks.create({ ...request, thinking: "invalid" }, "c");
+  const done = Promise.withResolvers<void>();
+  tasks.start(() => {
+    if (tasks.list().filter((t) => t.state === "interrupted").length === 2) done.resolve();
+  });
+  await done.promise;
+  await tasks.close();
+  expect(seen).toEqual(["org/large:high", "org/large:high"]);
+  expect(faux.state.callCount).toBe(2);
 });
 
 test("worker overrides persist independently and apply to actual new tasks", async () => {

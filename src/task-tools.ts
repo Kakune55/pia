@@ -71,6 +71,16 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
         title: Type.String({ minLength: 1, maxLength: 120 }),
         instructions: Type.String({ minLength: 1, maxLength: 16000 }),
         cwd: Type.Optional(Type.String({ minLength: 1 })),
+        model: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 512,
+            description: "可省略。仅本任务使用的 provider/model-id，换供应商须在授权范围内。",
+          }),
+        ),
+        thinking: Type.Optional(
+          Type.String({ minLength: 1, maxLength: 32, description: "可省略。仅本任务的思考等级。" }),
+        ),
       }),
       async execute(callId, args, _signal, _update, ctx) {
         const key = `${ctx.sessionManager.getSessionId()}:${ctx.sessionManager.getLeafId()}:${callId}`;
@@ -89,22 +99,10 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
     pi.registerTool({
       name: "task_get",
       label: "查看任务详情",
-      description: "按编号查看任务详情、等待原因、结果和产物位置。",
+      description: "按编号查看任务详情、模型、上下文和累计用量、等待原因、结果和产物位置。",
       parameters: Type.Object({ id: taskId }),
       async execute(_, args) {
-        const { id, title, state, detail, instructions, cwd, generation, input } = tasks.get(
-          args.id,
-        );
-        return result({
-          id,
-          title,
-          state,
-          detail,
-          instructions,
-          cwd,
-          generation,
-          currentInput: input === instructions ? undefined : input,
-        });
+        return result(tasks.details(args.id));
       },
     });
     pi.registerTool({

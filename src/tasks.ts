@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { TaskHistory } from "./history";
 import type { Inbox } from "./inbox";
-import { selectWorker } from "./models";
+import { selectWorker, usage } from "./models";
 import { openRuntime } from "./session";
 import { type Decision, workerTools } from "./task-tools";
 
@@ -11,6 +11,8 @@ interface Request {
   title: string;
   instructions: string;
   cwd?: string;
+  model?: string | null;
+  thinking?: string | null;
 }
 interface Task extends Request {
   id: number;
@@ -20,6 +22,7 @@ interface Task extends Request {
   detail: string;
   file: string | null;
   input: string;
+  stats: string | null;
 }
 interface Run {
   done: Promise<void>;
@@ -52,6 +55,9 @@ export class TaskManager {
     this.history = this.db.transaction(() => {
       if (!this.db.query("SELECT 1 FROM pragma_table_info('tasks') WHERE name='generation'").get())
         this.db.exec("ALTER TABLE tasks ADD COLUMN generation INTEGER NOT NULL DEFAULT 1");
+      for (const column of ["model", "thinking", "stats"])
+        if (!this.db.query("SELECT 1 FROM pragma_table_info('tasks') WHERE name=?").get(column))
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
       const history = new TaskHistory(this.db);
       const rows = this.db
         .query<{ id: number }, []>("SELECT id FROM tasks WHERE state='running'")
@@ -76,9 +82,31 @@ export class TaskManager {
 
   list() {
     return this.db
-      .query<Pick<Task, "id" | "title" | "state">, []>(`SELECT id,title,state FROM tasks
+      .query<
+        Pick<Task, "id" | "title" | "state" | "model" | "thinking">,
+        []
+      >(`SELECT id,title,state,model,thinking FROM tasks
       ORDER BY state IN ('running','pending','waiting') DESC,id DESC LIMIT 30`)
       .all();
+  }
+
+  details(id: number) {
+    const { title, state, detail, instructions, cwd, generation, input, model, thinking, stats } =
+      this.get(id);
+    const session = this.active.get(id)?.session;
+    return {
+      id,
+      title,
+      state,
+      detail,
+      instructions,
+      cwd,
+      generation,
+      currentInput: input === instructions ? undefined : input,
+      model,
+      thinking,
+      usage: session ? usage(session) : stats ? JSON.parse(stats) : undefined,
+    };
   }
 
   summary(query?: string) {
@@ -103,14 +131,14 @@ export class TaskManager {
     return task;
   }
 
-  private enqueue({ title, instructions, cwd }: Request, key: string) {
+  private enqueue({ title, instructions, cwd, model, thinking }: Request, key: string) {
     if (this.closing) throw Error("服务正在退出");
     const path = resolve(this.home, "workspace", cwd ?? ".");
     if (!statSync(path).isDirectory()) throw Error("需要一个已存在的目录");
     this.db.run(
-      `INSERT OR IGNORE INTO tasks(request,title,instructions,cwd,state,input)
-      VALUES (?,?,?,?,'pending',?)`,
-      [key, title, instructions, path, instructions],
+      `INSERT OR IGNORE INTO tasks(request,title,instructions,cwd,state,input,model,thinking)
+      VALUES (?,?,?,?,'pending',?,?,?)`,
+      [key, title, instructions, path, instructions, model ?? null, thinking ?? null],
     );
     const task = this.db
       .query<{ id: number; state: string }, [string]>("SELECT id,state FROM tasks WHERE request=?")
@@ -274,7 +302,8 @@ export class TaskManager {
         run.submitted = true;
       },
     );
-    const workerModel = !task.file && this.inbox.modelPreference("worker")?.model;
+    const workerModel =
+      task.model ?? (task.file ? undefined : this.inbox.modelPreference("worker")?.model);
     const runtime = await openRuntime({
       ...this.options,
       home: this.home,
@@ -286,32 +315,46 @@ export class TaskManager {
       const session = runtime.session;
       await session.bindExtensions({});
       if (run.stopped) return;
-      if (workerModel) {
-        try {
-          await selectWorker(session, workerModel);
-        } catch {
-          if (!run.stopped)
-            this.settle(
-              task.id,
-              "interrupted",
-              "指定的 Worker 模型不可用，请用 /model worker auto 或重新选择模型后再继续。",
-            );
-          return;
-        }
-        if (run.stopped) return;
+      let selected: Awaited<ReturnType<typeof selectWorker>>;
+      try {
+        selected = await selectWorker(session, workerModel, task.thinking);
+      } catch {
+        if (!run.stopped)
+          this.settle(
+            task.id,
+            "interrupted",
+            task.model || task.thinking
+              ? "任务的模型或思考等级不可用，请核对配置后续做，或另建任务。"
+              : "指定的 Worker 模型不可用，请用 /model worker auto 或重新选择模型后再继续。",
+          );
+        return;
       }
+      if (run.stopped) return;
       session.subscribe((event) => {
         if (event.type === "tool_execution_start")
           console.info(`pia: task ${task.id} tool ${event.toolName}`);
       });
-      this.db.run("UPDATE tasks SET file=? WHERE id=?", [file, task.id]);
+      this.db.run("UPDATE tasks SET file=?,model=?,thinking=? WHERE id=?", [
+        file,
+        selected.model ?? null,
+        selected.thinking,
+        task.id,
+      ]);
       run.session = session;
       console.info(`pia: task ${task.id} -> worker ${session.sessionId}`);
       await session.prompt(this.get(task.id).input, { expandPromptTemplates: false });
       if (!run.stopped && !run.submitted)
         this.settle(task.id, "interrupted", "Worker 未明确提交结果，请核查后决定是否继续。");
     } finally {
-      await runtime.dispose();
+      try {
+        if (run.session)
+          this.db.run("UPDATE tasks SET stats=? WHERE id=?", [
+            JSON.stringify(usage(run.session)),
+            task.id,
+          ]);
+      } finally {
+        await runtime.dispose();
+      }
     }
   }
 

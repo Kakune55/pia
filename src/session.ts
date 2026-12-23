@@ -105,7 +105,12 @@ export function openRuntime({ home, role, manager, model, tools, extensions }: S
           }),
           noExtensions: true,
           noSkills: true,
-          additionalSkillPaths: resourceFiles(home, "skills"),
+          additionalSkillPaths: tools
+            ? []
+            : [
+                join(import.meta.dir, "../prompts/pia-self/SKILL.md"),
+                ...resourceFiles(home, "skills"),
+              ],
           additionalExtensionPaths:
             tools || process.env.PIA_NO_EXTENSIONS === "1" ? [] : resourceFiles(home, "extensions"),
           noPromptTemplates: true,

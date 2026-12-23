@@ -603,6 +603,7 @@ test("Pi discovers only explicitly installed skill files for both roles", async 
   for (const role of ["assistant", "worker"] as const) {
     const { session, runtime } = await open(role, SessionManager.create(cwd, sessions));
     expect(runtime.services.resourceLoader.getSkills().skills.map((s) => s.name)).toEqual([
+      "pia-self",
       "daily",
     ]);
     expect(session.systemPrompt).toContain("Use for daily");

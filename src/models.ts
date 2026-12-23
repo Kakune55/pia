@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   getAgentDir,
@@ -68,12 +69,64 @@ export type ModelResult = { ok: boolean; text: string };
 const ok = (text: string) => ({ ok: true, text });
 const fail = (text: string) => ({ ok: false, text });
 
+export function usage(s: AgentSession) {
+  const { tokens, contextUsage, toolCalls, totalMessages } = s.getSessionStats();
+  return { context: contextUsage ?? null, tokens, toolCalls, totalMessages };
+}
+
+function setThinking(s: AgentSession, value: string) {
+  const levels = s.getAvailableThinkingLevels();
+  const level = levels.find((l) => l === value);
+  if (!level) throw Error(`当前模型可选思考等级：${levels.join("、")}`);
+  s.setThinkingLevel(level);
+}
+
 export class ModelControl {
   pending?: Promise<ModelResult>;
+  reloadRequested = false;
   constructor(
     private session: AgentSession,
     private inbox: Inbox,
   ) {}
+
+  status(search?: string) {
+    const s = this.session;
+    const matches =
+      search === undefined
+        ? undefined
+        : s.modelRuntime
+            .getAvailableSnapshot()
+            .filter((m) => key(m).toLowerCase().includes(search.toLowerCase()));
+    const settings = s.settingsManager;
+    const provider = settings.getDefaultProvider(),
+      model = settings.getDefaultModel();
+    return {
+      role: "assistant",
+      channel: this.inbox.channel,
+      source: join(import.meta.dir, ".."),
+      model: s.model && key(s.model),
+      thinking: s.thinkingLevel,
+      levels: s.getAvailableThinkingLevels(),
+      workerDefault:
+        this.inbox.modelPreference("worker")?.model ??
+        (provider && model ? `${provider}/${model}` : "auto"),
+      ...usage(s),
+      modelCount: matches?.length,
+      models: matches?.slice(0, 20).map((m) => ({
+        model: key(m),
+        input: m.input,
+        contextWindow: m.contextWindow,
+        levels: getSupportedThinkingLevels(m),
+      })),
+    };
+  }
+
+  thinking(value: string) {
+    const s = this.session;
+    setThinking(s, value);
+    if (s.model) this.inbox.saveModel("assistant", key(s.model), s.thinkingLevel);
+    return s.thinkingLevel;
+  }
 
   // Pi only writes a transcript after the first conversation message.
   async restore() {
@@ -125,10 +178,9 @@ export class ModelControl {
     if (cmd === "/thinking") {
       const levels = s.getAvailableThinkingLevels();
       if (arg) {
-        const level = levels.find((l) => l === arg);
-        if (!level || value) return fail(`当前模型可选思考等级：${levels.join("、")}`);
-        s.setThinkingLevel(level);
-        if (s.model) this.inbox.saveModel("assistant", key(s.model), s.thinkingLevel);
+        if (value || !levels.some((l) => l === arg))
+          return fail(`当前模型可选思考等级：${levels.join("、")}`);
+        this.thinking(arg);
       }
       return ok(`思考等级：${s.thinkingLevel} · 可选：${levels.join("、")}`);
     }
@@ -173,8 +225,17 @@ export class ModelControl {
   }
 }
 
-export async function selectWorker(session: AgentSession, id: string) {
-  const model = resolve(session.modelRuntime, id);
-  if (!model) throw Error("Worker model unavailable");
-  await session.setModel(model, { persist: false });
+export async function selectWorker(
+  session: AgentSession,
+  id?: string | null,
+  thinking?: string | null,
+) {
+  if (id) {
+    const model = resolve(session.modelRuntime, id);
+    if (!model) throw Error("Worker model unavailable");
+    if (!session.model || key(session.model) !== id)
+      await session.setModel(model, { persist: false });
+  }
+  if (thinking) setThinking(session, thinking);
+  return { model: session.model && key(session.model), thinking: session.thinkingLevel };
 }

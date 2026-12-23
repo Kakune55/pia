@@ -309,6 +309,7 @@ export async function runChannel(
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       const started = performance.now();
       cancelled = false;
+      models.reloadRequested = false;
       startedJobs.clear();
       readJobs.clear();
       userTurn = !!user;
@@ -384,6 +385,17 @@ export async function runChannel(
         `pia: ${source} -> ${ids?.length ? `outbox ${ids.join(",")}` : "no reply"} turnMs=${Math.round(performance.now() - started)}`,
       );
       output.wake();
+      if (
+        user &&
+        models.reloadRequested &&
+        ids?.length &&
+        last?.role === "assistant" &&
+        last.stopReason === "stop" &&
+        reply === session.getLastAssistantText()?.trim()
+      ) {
+        if (models.pending) await models.pending;
+        if (!closed.aborted) inbox.notify((await models.run("/reload")).text);
+      }
     }
   }
 
