@@ -10,6 +10,7 @@ import { Inbox } from "../src/inbox";
 import { QQ, qqAccount, verifyPeer } from "../src/qq";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
+import { collect } from "./collect";
 
 const account = { appId: "123", appSecret: "test", userOpenid: "owner" };
 const original = process.env.PI_CODING_AGENT_DIR;
@@ -151,16 +152,20 @@ test("QQ restores signed attachments and sends image and file replies through th
     expect(batch.text).not.toContain("secret");
     expect(batch.attachments).toHaveLength(2);
     for (const file of batch.attachments)
-      expect((await resumed.download(file.fileId, 3, s)).toString()).toBe("abc");
-    await expect(resumed.download("https://qq.com.invalid/a", 5, s)).rejects.toMatchObject({
-      code: 400,
-    });
-    await expect(resumed.download("https://file.qq.com/a", 2, s)).rejects.toMatchObject({
+      expect((await collect(resumed.download(file.fileId, 3, s))).toString()).toBe("abc");
+    await expect(collect(resumed.download("https://qq.com.invalid/a", 5, s))).rejects.toMatchObject(
+      {
+        code: 400,
+      },
+    );
+    await expect(collect(resumed.download("https://file.qq.com/a", 2, s))).rejects.toMatchObject({
       code: 413,
     });
     for (const data of [Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("abc")]) {
       const id = inbox.document("a.txt", data);
-      expect(await resumed.sendDocument(localPeer, "a.txt", data, s, id)).toEqual({
+      const path = join(home, "snapshot");
+      writeFileSync(path, data);
+      expect(await resumed.sendDocument(localPeer, "a.txt", path, s, id)).toEqual({
         message_id: `qq:sent${posts.length}`,
       });
     }

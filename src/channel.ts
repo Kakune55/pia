@@ -50,11 +50,11 @@ export interface Channel {
   ): Promise<{ message_id: number | string }>;
   typing?(owner: number, signal: AbortSignal): Promise<boolean>;
   readonly typingIntervalMs?: number;
-  download?(fileId: string, limit: number, signal: AbortSignal): Promise<Buffer>;
+  download?(fileId: string, limit: number, signal: AbortSignal): AsyncIterable<Uint8Array>;
   sendDocument?(
     owner: number,
     name: string,
-    data: Uint8Array,
+    data: Uint8Array | string,
     signal?: AbortSignal,
     outbox?: number,
   ): Promise<{ message_id: number | string }>;

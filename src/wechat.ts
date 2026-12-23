@@ -1,7 +1,16 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import qr from "qrcode-terminal";
 import { imageType } from "./attachments";
@@ -403,33 +412,97 @@ export class Wechat implements Channel {
     );
   }
 
-  async download(id: string, limit: number, signal: AbortSignal) {
+  async *download(id: string, limit: number, signal: AbortSignal) {
     const { media, hex }: { media: Media; hex?: string } = JSON.parse(id);
     const url = mediaUrl(
       media.full_url ||
         `${cdn}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`,
       ["weixin.qq.com"],
     );
-    if (!hex && !media.aes_key) return downloadMedia(this.request, url, limit, signal);
+    if (!hex && !media.aes_key) {
+      yield* downloadMedia(this.request, url, limit, signal);
+      return;
+    }
     const raw = hex ? Buffer.from(hex) : Buffer.from(media.aes_key ?? "", "base64");
     const key = /^[a-f0-9]{32}$/i.test(raw.toString()) ? Buffer.from(raw.toString(), "hex") : raw;
     if (key.length !== 16) throw new ChannelError(400);
-    const encrypted = await downloadMedia(this.request, url, limit + 16, signal);
     const cipher = createDecipheriv("aes-128-ecb", key, null);
-    const data = Buffer.concat([cipher.update(encrypted), cipher.final()]);
-    if (!data.length || data.length > limit) throw new ChannelError(data.length ? 413 : 400);
-    return data;
+    let size = 0;
+    for await (const chunk of downloadMedia(this.request, url, limit + 16, signal)) {
+      const data = cipher.update(chunk);
+      size += data.length;
+      if (size > limit) throw new ChannelError(413);
+      if (data.length) yield data;
+    }
+    const tail = cipher.final();
+    size += tail.length;
+    if (!size || size > limit) throw new ChannelError(size ? 413 : 400);
+    if (tail.length) yield tail;
   }
 
-  async sendDocument(peer: number, name: string, data: Uint8Array, signal?: AbortSignal) {
+  async sendDocument(peer: number, name: string, data: Uint8Array | string, signal?: AbortSignal) {
     if (peer !== localPeer || !this.state().context) throw new ChannelError(400);
-    const { base, token, owner } = this.account;
-    const image = imageType(Buffer.from(data));
     const key = randomBytes(16);
     const aeskey = key.toString("hex");
-    const filekey = randomBytes(16).toString("hex");
     const cipher = createCipheriv("aes-128-ecb", key, null);
-    const body = Buffer.concat([cipher.update(data), cipher.final()]);
+    const hash = createHash("md5");
+    if (typeof data !== "string") {
+      const body = Buffer.concat([cipher.update(data), cipher.final()]);
+      return this.upload(
+        peer,
+        name,
+        !!imageType(Buffer.from(data.subarray(0, 12))),
+        data.length,
+        hash.update(data).digest("hex"),
+        aeskey,
+        body,
+        body.length,
+        signal,
+      );
+    }
+    // The CDN ticket requires the plaintext digest and a fixed ciphertext length.
+    const temp = join(dirname(data), `${crypto.randomUUID()}.upload`);
+    try {
+      const source = Bun.file(data);
+      const image = !!imageType(Buffer.from(await source.slice(0, 12).bytes()));
+      async function* encrypt() {
+        for await (const chunk of source.stream()) {
+          hash.update(chunk);
+          yield cipher.update(chunk);
+        }
+        yield cipher.final();
+      }
+      await pipeline(encrypt(), createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
+      const body = Bun.file(temp);
+      return await this.upload(
+        peer,
+        name,
+        image,
+        source.size,
+        hash.digest("hex"),
+        aeskey,
+        body,
+        body.size,
+        signal,
+      );
+    } finally {
+      await unlink(temp).catch(() => {});
+    }
+  }
+
+  private async upload(
+    peer: number,
+    name: string,
+    image: boolean,
+    rawsize: number,
+    rawfilemd5: string,
+    aeskey: string,
+    body: BodyInit,
+    filesize: number,
+    signal?: AbortSignal,
+  ) {
+    const { base, token, owner } = this.account;
+    const filekey = randomBytes(16).toString("hex");
     const ticket = await call(
       this.request,
       base,
@@ -440,9 +513,9 @@ export class Wechat implements Channel {
         aeskey,
         to_user_id: owner,
         media_type: image ? 1 : 3,
-        rawsize: data.length,
-        rawfilemd5: createHash("md5").update(data).digest("hex"),
-        filesize: body.length,
+        rawsize,
+        rawfilemd5,
+        filesize,
         no_need_thumb: true,
       },
       token,
@@ -475,8 +548,8 @@ export class Wechat implements Channel {
     return this.deliver(
       peer,
       image
-        ? { type: 2, image_item: { media, mid_size: body.length } }
-        : { type: 4, file_item: { media, file_name: name, len: String(data.length) } },
+        ? { type: 2, image_item: { media, mid_size: filesize } }
+        : { type: 4, file_item: { media, file_name: name, len: String(rawsize) } },
       signal,
     );
   }

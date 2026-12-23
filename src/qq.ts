@@ -6,6 +6,7 @@ import { type QrConnectCredentials, qrConnect } from "@tencent-connect/qqbot-con
 import {
   ApiError,
   MemoryRefIndexStore,
+  type MessageResponse,
   QQBot,
   type QQBotInboundMessage,
 } from "@tencent-connect/qqbot-nodejs";
@@ -252,19 +253,19 @@ export class QQ implements Channel {
     return true;
   }
 
-  async download(id: string, limit: number, signal: AbortSignal) {
+  async *download(id: string, limit: number, signal: AbortSignal) {
     const url = mediaUrl(id, ["qpic.cn", "qq.com", "qqbot.cn", "qq.com.cn"]);
-    return downloadMedia(this.request, url, limit, signal);
+    yield* downloadMedia(this.request, url, limit, signal);
   }
 
   sendDocument(
     peer: number,
     name: string,
-    data: Uint8Array,
+    data: Uint8Array | string,
     signal?: AbortSignal,
     outbox?: number,
   ) {
-    return this.deliver(peer, name, signal, outbox, Buffer.from(data));
+    return this.deliver(peer, name, signal, outbox, data);
   }
 
   async send(
@@ -282,7 +283,7 @@ export class QQ implements Channel {
     text: string,
     signal?: AbortSignal,
     outbox?: number,
-    buffer?: Buffer,
+    data?: Uint8Array | string,
   ) {
     if (peer !== localPeer) throw new ChannelError(400);
     if (signal?.aborted) throw new ChannelError(0);
@@ -300,12 +301,20 @@ export class QQ implements Channel {
         targetId: this.account.userOpenid,
         msgId: reply?.remote,
       };
-      const sent = buffer
-        ? (imageType(buffer)
-            ? await this.bot.sendImage(target, { buffer })
-            : await this.bot.sendFile(target, { buffer }, { fileName: text })
-          ).message
-        : await this.bot.sendText(target, text);
+      let sent: MessageResponse | undefined;
+      if (data) {
+        const head =
+          typeof data === "string"
+            ? await Bun.file(data).slice(0, 12).bytes()
+            : data.subarray(0, 12);
+        const source =
+          typeof data === "string" ? { localPath: data } : { buffer: Buffer.from(data) };
+        sent = (
+          imageType(Buffer.from(head))
+            ? await this.bot.sendImage(target, source)
+            : await this.bot.sendFile(target, source, { fileName: text })
+        ).message;
+      } else sent = await this.bot.sendText(target, text);
       if (typeof sent?.id !== "string" || !sent.id.trim())
         throw new ChannelError(0, undefined, "missing receipt");
       this.refs.set(sent.ext_info?.ref_idx ?? sent.id, {

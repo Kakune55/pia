@@ -1,6 +1,15 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareAttachments, snapshotExport } from "../src/attachments";
@@ -8,6 +17,7 @@ import { formatReply } from "../src/format";
 import { Inbox } from "../src/inbox";
 import { telegramRead } from "../src/serve";
 import { Telegram, TelegramError, telegramConfig, type Update } from "../src/telegram";
+import { collect } from "./collect";
 
 const owner = 7123456789;
 let dir: string;
@@ -48,9 +58,12 @@ test("delivery accepts regular paths and rejects links and pia credentials", asy
   writeFileSync(join(dir, "report"), "report data");
   writeFileSync(join(dir, "auth.json"), "private");
   symlinkSync(dir, join(cwd, "alias"));
-  expect((await snapshotExport(cwd, "../report")).toString()).toBe("report data");
+  const id = await snapshotExport(inbox, cwd, "../report");
+  expect(await Bun.file(join(inbox.spool, inbox.payload(id)?.snapshot ?? "")).text()).toBe(
+    "report data",
+  );
   for (const path of ["../auth.json", "alias/auth.json", join(dir, "auth.json")])
-    await expect(snapshotExport(cwd, path)).rejects.toThrow("凭据");
+    await expect(snapshotExport(inbox, cwd, path)).rejects.toThrow("凭据");
 });
 
 test("exports reject links; a retry uses the original bytes after restart", async () => {
@@ -61,9 +74,9 @@ test("exports reject links; a retry uses the original bytes after restart", asyn
   symlinkSync(secret, join(out, "link"));
   linkSync(secret, join(out, "hard"));
   for (const name of ["../private", "link", "hard", ".hidden", "sub/file"])
-    await expect(snapshotExport(dir, name)).rejects.toThrow();
+    await expect(snapshotExport(inbox, dir, name)).rejects.toThrow();
   writeFileSync(join(out, "test.txt"), "original");
-  const id = inbox.document("test.txt", await snapshotExport(dir, "test.txt"));
+  const id = await snapshotExport(inbox, dir, "test.txt");
   writeFileSync(join(out, "test.txt"), "updated");
   inbox.nextOutput();
   inbox.delivery(id, "unknown");
@@ -71,9 +84,82 @@ test("exports reject links; a retry uses the original bytes after restart", asyn
   inbox = new Inbox(file, owner);
   inbox.accept([message(1, `/resend ${id}`)]);
   expect(inbox.nextOutput()?.id).toBe(id);
-  expect(new TextDecoder().decode(inbox.payload(id)?.data ?? undefined)).toBe("original");
+  expect(inbox.payload(id)?.data).toBeNull();
+  const path = await inbox.verifySnapshot(
+    inbox.payload(id)?.snapshot ?? "",
+    new AbortController().signal,
+  );
+  expect(await Bun.file(path).text()).toBe("original");
   inbox.delivery(id, "sent");
+  expect(await Bun.file(path).exists()).toBe(false);
   expect(inbox.payload(id)).toBeNull();
+});
+
+test("private snapshots survive interrupted delivery; orphan cleanup is channel scoped", async () => {
+  const source = join(dir, "large.bin");
+  const data = Buffer.alloc(512 * 1024 + 19, 42);
+  data[data.length - 1] = 96;
+  writeFileSync(source, data);
+  await expect(snapshotExport(inbox, dir, source, AbortSignal.abort())).rejects.toThrow();
+  expect(readdirSync(inbox.spool)).toEqual([]);
+  const id = await snapshotExport(inbox, dir, source);
+  const key = inbox.payload(id)?.snapshot;
+  if (!key) throw Error("missing snapshot");
+  const path = join(inbox.spool, key);
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(await Bun.file(path).bytes()).toEqual(new Uint8Array(data));
+  for (const ext of ["part", "upload", "a".repeat(64)])
+    writeFileSync(join(inbox.spool, `${crypto.randomUUID()}.${ext}`), "orphan");
+  const other = new Inbox(join(dir, "other.sqlite"), owner);
+  const otherPath = join(other.spool, `${crypto.randomUUID()}.part`);
+  writeFileSync(otherPath, "in progress");
+  other.close();
+  inbox.nextOutput();
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  expect(readdirSync(inbox.spool)).toEqual([key]);
+  expect(await Bun.file(otherPath).text()).toBe("in progress");
+  const signal = new AbortController().signal;
+  expect(await inbox.verifySnapshot(key, signal)).toBe(path);
+  writeFileSync(path, "modified");
+  await expect(inbox.verifySnapshot(key, signal)).rejects.toThrow("Modified");
+  rmSync(path);
+  symlinkSync(source, path);
+  await expect(inbox.verifySnapshot(key, signal)).rejects.toThrow();
+  await expect(inbox.verifySnapshot("../large.bin", signal)).rejects.toThrow();
+});
+
+test("existing BLOB attachments remain deliverable after schema upgrade", () => {
+  inbox.close();
+  const old = new Database(file);
+  old.exec(`ALTER TABLE payloads DROP COLUMN snapshot;
+    INSERT INTO outbox(id,body,state) VALUES(77,'old','pending');
+    INSERT INTO payloads(message,name,data) VALUES(77,'old.txt',x'616263');`);
+  old.close();
+  inbox = new Inbox(file, owner);
+  expect(inbox.nextOutput()?.id).toBe(77);
+  expect(Buffer.from(inbox.payload(77)?.data ?? []).toString()).toBe("abc");
+  inbox.delivery(77, "sent", 44);
+  expect(inbox.payload(77)).toBeNull();
+});
+
+test("streamed batches remove partial and completed files together on failure", async () => {
+  const files = [1, 2].map((messageId) => ({ messageId, photo: false, fileId: String(messageId) }));
+  await expect(
+    prepareAttachments(
+      {
+        async *download(id) {
+          yield Buffer.from("abc");
+          if (id === "2") throw Error("incomplete");
+        },
+      },
+      dir,
+      files,
+      false,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("incomplete");
+  expect(readdirSync(join(dir, "uploads"))).toEqual([]);
 });
 
 test("Markdown formatting keeps UTF-16 ranges, preserves code and ignores raw HTML", () => {
@@ -130,8 +216,14 @@ test("Bot API sends multipart documents and falls back to plain text only for re
       return Response.json({ ok: false, error_code: 400 }, { status: 400 });
     return Response.json({ ok: true, result: { message_id: 5 } });
   });
-  await api.sendDocument(owner, "test.txt", Buffer.from("sample"));
-  const body = requests[0]?.body as FormData;
+  const snapshot = join(dir, "snapshot");
+  writeFileSync(snapshot, "sample");
+  await api.sendDocument(owner, "结果.txt", snapshot);
+  const response = new Response(requests[0]?.body, { headers: requests[0]?.headers });
+  const bytes = await response.bytes();
+  expect(bytes.length).toBe(Number(response.headers.get("content-length")));
+  const body = await new Response(bytes, { headers: response.headers }).formData();
+  expect((body.get("document") as File).name).toBe("结果.txt");
   expect(body.get("chat_id")).toBe(String(owner));
   expect(await (body.get("document") as File).text()).toBe("sample");
   await api.send(owner, "ok", [{ type: "bold", offset: 0, length: 2 }]);
@@ -491,9 +583,9 @@ test("oversized batches fail before fetching and text-only models receive file p
   const small = { messageId: 1, fileId: "a", photo: true, size: 12 };
   let downloads = 0;
   const api = {
-    async download() {
+    async *download() {
       downloads++;
-      return Buffer.from("ffd8ff", "hex");
+      yield Buffer.from("ffd8ff", "hex");
     },
   };
   const signal = new AbortController().signal;
@@ -523,14 +615,14 @@ test("Telegram downloads use the proxy, bound streaming size and hide token-bear
     },
     "http://proxy:3128",
   );
-  expect((await api.download("x", 5, signal)).toString()).toBe("hello");
+  expect((await collect(api.download("x", 5, signal))).toString()).toBe("hello");
   expect(paths[0]).toBe("https://api.telegram.org/file/bot42:fake/documents/file_1.txt");
-  await expect(api.download("x", 4, signal)).rejects.toThrow("413");
+  await expect(collect(api.download("x", 4, signal))).rejects.toThrow("413");
   path = "../other";
-  await expect(api.download("x", 5, signal)).rejects.toThrow("transport failure");
+  await expect(collect(api.download("x", 5, signal))).rejects.toThrow("transport failure");
   expect(paths.length).toBe(2);
   path = "fail";
-  await expect(api.download("x", 5, signal)).rejects.toThrow(
+  await expect(collect(api.download("x", 5, signal))).rejects.toThrow(
     /^Telegram transport failure: check DNS, TLS and PIA_TELEGRAM_PROXY$/,
   );
 });

@@ -1,6 +1,10 @@
 import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import type { Attachment, Update } from "./channel";
 import { type Entity, formatReply, sliceEntities } from "./format";
+import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
 import { Schedules } from "./schedules";
 import type { Terminal } from "./terminal";
@@ -27,6 +31,16 @@ export function batchDelay(first: number, last: number, now: number) {
 
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
+  private readonly disk?: string;
+  private temporary?: string;
+  get spool() {
+    if (!this.disk) {
+      this.temporary ??= mkdtempSync(join(tmpdir(), "pia-outbox-"));
+      return this.temporary;
+    }
+    mkdirSync(this.disk, { recursive: true, mode: 0o700 });
+    return this.disk;
+  }
   readonly db: Database;
   models?: ModelControl;
   activity?: { started: number; stage: string };
@@ -45,6 +59,7 @@ export class Inbox {
   ) {
     const db = new Database(file, { create: true, strict: true });
     this.db = db;
+    if (file !== ":memory:") this.disk = join(dirname(file), "outbox", basename(file));
     try {
       db.exec(`
         PRAGMA locking_mode=EXCLUSIVE;
@@ -66,6 +81,28 @@ export class Inbox {
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
       if (binding && binding.owner !== owner)
         throw Error("Telegram owner differs from stored binding.");
+      if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='snapshot'").get())
+        db.exec("ALTER TABLE payloads ADD COLUMN snapshot TEXT");
+      // Only sweep this database's private files while holding its exclusive lock.
+      if (this.disk && existsSync(this.disk)) {
+        const live = new Set(
+          db
+            .query<{ snapshot: string }, []>(
+              "SELECT snapshot FROM payloads WHERE snapshot IS NOT NULL",
+            )
+            .all()
+            .map((row) => row.snapshot),
+        );
+        for (const name of readdirSync(this.disk)) {
+          if (live.has(name) || !/^([a-f0-9-]{36})\.(upload|part|[a-f0-9]{64})$/.test(name))
+            continue;
+          try {
+            unlinkSync(join(this.disk, name));
+          } catch {
+            console.warn("pia: orphan snapshot cleanup deferred");
+          }
+        }
+      }
       if (!db.query("SELECT 1 FROM pragma_table_info('inbox') WHERE name='attachment'").get())
         db.exec("ALTER TABLE inbox ADD COLUMN attachment TEXT");
       if (!db.query("SELECT 1 FROM pragma_table_info('inbox') WHERE name='command'").get())
@@ -445,16 +482,18 @@ export class Inbox {
     return this.notify(text, undefined, entities);
   }
 
-  document(name: string, data: Uint8Array) {
+  // Small generated webhook credentials stay transactional with their rule.
+  document(name: string, data: Uint8Array | string) {
     const id = this.db.transaction(() => {
       const { lastInsertRowid } = this.db.run(
         "INSERT INTO outbox(body,state) VALUES (?,'pending')",
         [`文件：${name}`],
       );
-      this.db.run("INSERT INTO payloads(message,name,data) VALUES (?,?,?)", [
+      this.db.run("INSERT INTO payloads(message,name,data,snapshot) VALUES (?,?,?,?)", [
         lastInsertRowid,
         name,
-        data,
+        typeof data === "string" ? null : data,
+        typeof data === "string" ? data : null,
       ]);
       const current = this.db
         .query<{ id: number }, []>(
@@ -470,10 +509,27 @@ export class Inbox {
 
   payload(id: number) {
     return this.db
-      .query<{ name: string | null; data: Uint8Array | null; entities: string | null }, [number]>(
-        "SELECT name,data,entities FROM payloads WHERE message=?",
-      )
+      .query<
+        {
+          name: string | null;
+          data: Uint8Array | null;
+          entities: string | null;
+          snapshot: string | null;
+        },
+        [number]
+      >("SELECT name,data,entities,snapshot FROM payloads WHERE message=?")
       .get(id);
+  }
+
+  private snapshotPath(key: string) {
+    if (!/^[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(key)) throw Error("Invalid snapshot");
+    return join(this.spool, key);
+  }
+
+  async verifySnapshot(key: string, signal: AbortSignal) {
+    const path = this.snapshotPath(key);
+    if (!key.endsWith(`.${await fileDigest(path, signal)}`)) throw Error("Modified snapshot");
+    return path;
   }
 
   notify(text: string, reminder?: { id: number; due: number }, entities: Entity[] = []) {
@@ -568,6 +624,11 @@ export class Inbox {
     telegramId?: number | string,
   ) {
     if (state === "sent") {
+      const key = this.db
+        .query<{ snapshot: string | null }, [number]>(
+          "SELECT snapshot FROM payloads WHERE message=?",
+        )
+        .get(id)?.snapshot;
       this.db.transaction(() => {
         if (telegramId !== undefined) {
           this.db.run(
@@ -582,6 +643,13 @@ export class Inbox {
         this.db.run("DELETE FROM payloads WHERE message=?", [id]);
         this.db.run("DELETE FROM outbox WHERE id=?", [id]);
       })();
+      if (key) {
+        try {
+          unlinkSync(this.snapshotPath(key));
+        } catch {
+          console.warn("pia: snapshot cleanup deferred");
+        }
+      }
       this.db.run(`DELETE FROM reminder_delivery WHERE message IN
         (SELECT message FROM reminder_delivery LEFT JOIN outbox ON id=message
         WHERE id IS NULL ORDER BY message DESC LIMIT -1 OFFSET 50)`);
@@ -590,5 +658,6 @@ export class Inbox {
 
   close() {
     this.db.close();
+    if (this.temporary) rmSync(this.temporary, { recursive: true, force: true });
   }
 }

@@ -13,6 +13,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { attachmentContext } from "./attachments";
 import { guard } from "./guard";
 import { usableMcp } from "./mcp";
 import { memoryTools } from "./memory";
@@ -145,6 +146,7 @@ export function openRuntime({
           noThemes: true,
           extensionFactories: [
             guard(home),
+            ...(role === "assistant" ? [attachmentContext] : []),
             refresh,
             ...(!tools &&
             process.env.PIA_NO_MCP !== "1" &&

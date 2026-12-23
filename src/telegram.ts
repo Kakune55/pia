@@ -72,6 +72,44 @@ export class TelegramError extends ChannelError {
   }
 }
 
+// Bun 1.5 buffers FormData even for disk-backed files. Keep a known request
+// length for proxies while reading the multipart body one chunk at a time.
+class DocumentUpload {
+  readonly headers;
+  readonly body;
+  constructor(chatId: number, name: string, data: Uint8Array | string) {
+    const boundary = `pia-${crypto.randomUUID()}`;
+    const filename = name.replace(/["\r\n]/g, (c) => encodeURIComponent(c));
+    const head = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+    );
+    const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+    const file = typeof data === "string" ? Bun.file(data) : new Blob([new Uint8Array(data)]);
+    this.headers = {
+      "content-type": `multipart/form-data; boundary=${boundary}`,
+      "content-length": String(head.length + file.size + tail.length),
+    };
+    const reader = file.stream().getReader();
+    this.body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(head);
+      },
+      async pull(controller) {
+        const part = await reader.read();
+        if (!part.done) {
+          controller.enqueue(part.value);
+          return;
+        }
+        controller.enqueue(tail);
+        controller.close();
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+  }
+}
+
 export class Telegram implements Channel {
   constructor(
     private readonly token: string,
@@ -99,8 +137,8 @@ export class Telegram implements Channel {
       const response = await this.request(`https://api.telegram.org/bot${this.token}/${method}`, {
         method: "POST",
         redirect: "error",
-        ...(body instanceof FormData
-          ? { body }
+        ...(body instanceof DocumentUpload
+          ? { body: body.body, headers: body.headers }
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         ...(this.proxy ? { proxy: this.proxy } : {}),
@@ -161,7 +199,7 @@ export class Telegram implements Channel {
     return updates;
   }
 
-  async download(fileId: string, limit: number, signal: AbortSignal) {
+  async *download(fileId: string, limit: number, signal: AbortSignal) {
     const info = await this.call<{ file_path?: string; file_size?: number }>(
       "getFile",
       { file_id: fileId },
@@ -181,15 +219,13 @@ export class Telegram implements Channel {
         },
       );
       if (!response.ok || !response.body) throw new TelegramError(response.status);
-      const chunks: Uint8Array[] = [];
       let length = 0;
       for await (const chunk of response.body) {
         length += chunk.length;
         if (length > limit) throw new TelegramError(413);
-        chunks.push(chunk);
+        yield chunk;
       }
       if (info.file_size !== undefined && length !== info.file_size) throw new TelegramError(0);
-      return Buffer.concat(chunks, length);
     } catch (error) {
       if (error instanceof TelegramError) throw error;
       throw new TelegramError(0);
@@ -221,10 +257,7 @@ export class Telegram implements Channel {
     }
   }
 
-  sendDocument(chatId: number, name: string, data: Uint8Array, signal?: AbortSignal) {
-    const form = new FormData();
-    form.set("chat_id", String(chatId));
-    form.set("document", new Blob([new Uint8Array(data)]), name);
-    return this.sendWithReceipt("sendDocument", form, signal);
+  sendDocument(chatId: number, name: string, data: Uint8Array | string, signal?: AbortSignal) {
+    return this.sendWithReceipt("sendDocument", new DocumentUpload(chatId, name, data), signal);
   }
 }

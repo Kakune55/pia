@@ -9,6 +9,7 @@ import { Inbox } from "../src/inbox";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
 import { displayWechatQr, localPeer, pairWechat, Wechat, wechatAccount } from "../src/wechat";
+import { collect } from "./collect";
 
 const account = {
   owner: "user@im.wechat",
@@ -153,7 +154,7 @@ test("iLink round trips encrypted media, preserves mixed captions and isolates C
       expect(init.redirect).toBe("error");
       expect(new Headers(init.headers).has("authorization")).toBe(false);
       if (init.method === "POST") {
-        blobs.push(Buffer.from(init.body as Uint8Array));
+        blobs.push(Buffer.from(await new Response(init.body).arrayBuffer()));
         return new Response(null, { headers: { "x-encrypted-param": `private${blobs.length}` } });
       }
       return new Response(Uint8Array.from(blobs[Number(url.slice(-1)) - 1] ?? []));
@@ -181,7 +182,9 @@ test("iLink round trips encrypted media, preserves mixed captions and isolates C
   await poll();
   const png = Buffer.from("89504e470d0a1a0a", "hex");
   await api.sendDocument(localPeer, "a.png", png, signal);
-  await api.sendDocument(localPeer, "a.txt", Buffer.from("abc"), signal);
+  const path = join(home, "snapshot");
+  writeFileSync(path, "abc");
+  await api.sendDocument(localPeer, "a.txt", path, signal);
   expect(items[0]).toMatchObject({ type: 2, image_item: { mid_size: 16 } });
   expect(items[1]).toMatchObject({ type: 4, file_item: { file_name: "a.txt", len: "3" } });
   await poll();
@@ -190,7 +193,7 @@ test("iLink round trips encrypted media, preserves mixed captions and isolates C
   if (!batch || !("text" in batch) || !batch.attachments) throw Error("missing media");
   expect(batch.attachments).toHaveLength(2);
   expect(batch.text).not.toContain("private");
-  const result = await prepareAttachments(api, home, batch.attachments, true, signal);
+  const result = await prepareAttachments(api, home, batch.attachments, true, signal, false);
   expect(result.images[0]?.data).toBe(png.toString("base64"));
   expect(result.notes).toContain("a.txt");
   expect(result.notes).not.toContain("private");
@@ -198,12 +201,12 @@ test("iLink round trips encrypted media, preserves mixed captions and isolates C
   expect(disk.images).toHaveLength(0);
   expect(disk.notes).toContain("仅保存到磁盘");
   await expect(
-    api.download(batch.attachments[0]?.fileId ?? "", 8, AbortSignal.abort()),
+    collect(api.download(batch.attachments[0]?.fileId ?? "", 8, AbortSignal.abort())),
   ).rejects.toThrow();
   const file = batch.attachments[1];
   if (!file) throw Error("missing file");
-  expect((await api.download(file.fileId, 3, signal)).toString()).toBe("abc");
-  await expect(api.download(file.fileId, 2, signal)).rejects.toMatchObject({
+  expect((await collect(api.download(file.fileId, 3, signal))).toString()).toBe("abc");
+  await expect(collect(api.download(file.fileId, 2, signal))).rejects.toMatchObject({
     code: 413,
   });
 });

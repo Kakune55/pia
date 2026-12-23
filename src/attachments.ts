@@ -1,43 +1,53 @@
-import { constants } from "node:fs";
-import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, open, rename, rm, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import {
+  type AgentSession,
+  type ExtensionFactory,
+  formatDimensionNote,
+  resizeImage,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type Attachment, type Channel, ChannelError } from "./channel";
 import { credentialPath } from "./guard";
 import type { Inbox } from "./inbox";
+import { batchLimit, fileDigest } from "./media";
 
-const batchLimit = 20 * 1024 * 1024;
 const visionLimit = 8 * 1024 * 1024;
 
-export async function snapshotExport(cwd: string, path: string) {
+export async function snapshotExport(
+  inbox: Inbox,
+  cwd: string,
+  path: string,
+  signal?: AbortSignal,
+) {
   const name = basename(path);
   if (!name.trim() || /[\\\p{Cc}\p{Cf}]/u.test(path) || Buffer.byteLength(name) > 200)
     throw Error("文件名无效。");
   const filePath = resolve(cwd, path.includes("/") ? path : `exports/${path}`);
   if (credentialPath(dirname(cwd), filePath)) throw Error("不能发送 pia 凭据配置。");
-  const file = await open(
-    filePath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const id = crypto.randomUUID();
+  let temp = join(inbox.spool, `${id}.part`);
+  const output = await open(temp, "wx", 0o600);
   try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > batchLimit)
-      throw Error("仅可发送不超过 20 MiB 的非空普通文件，不允许硬链接。");
-    const data = Buffer.alloc(stat.size);
-    let pos = 0;
-    while (pos < data.length) {
-      const { bytesRead } = await file.read(data, pos, data.length - pos, pos);
-      if (!bytesRead) throw Error("文件读取中断。");
-      pos += bytesRead;
+    let digest: string;
+    try {
+      digest = await fileDigest(filePath, signal, output);
+      await output.sync();
+    } finally {
+      await output.close();
     }
-    const after = await file.stat();
-    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs)
-      throw Error("文件仍在变化，请稍后再试。");
-    return data;
-  } finally {
-    await file.close();
+    const key = `${id}.${digest}`;
+    const dest = join(inbox.spool, key);
+    await rename(temp, dest);
+    temp = dest;
+    signal?.throwIfAborted();
+    return inbox.document(name, key);
+  } catch (error) {
+    await unlink(temp).catch(() => {});
+    throw error;
   }
 }
 
@@ -62,9 +72,7 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
         "仅按用户要求发送图片或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 20 MiB。只发给绑定用户，禁止发送凭据或无关私人信息。",
       parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 4096 }) }),
       async execute(_, args, signal) {
-        const data = await snapshotExport(cwd, args.name);
-        signal?.throwIfAborted();
-        const id = inbox.document(basename(args.name), data);
+        const id = await snapshotExport(inbox, cwd, args.name, signal);
         return {
           content: [
             {
@@ -86,12 +94,52 @@ export function imageType(data: Buffer) {
     return "webp";
 }
 
+// Only the trusted receive path can register images. Never resolve paths supplied in text.
+const active = new WeakMap<object, { input: string; images: ImageContent[] }>();
+export const attachmentContext: ExtensionFactory = (pi) => {
+  pi.on("context", ({ messages }, ctx) => {
+    const turn = active.get(ctx.sessionManager);
+    if (!turn) return;
+    const index = messages.findLastIndex(
+      (m) =>
+        m.role === "user" &&
+        (typeof m.content === "string"
+          ? m.content === turn.input
+          : m.content.some((p) => p.type === "text" && p.text === turn.input)),
+    );
+    const message = messages[index];
+    if (message?.role !== "user") return;
+    const content =
+      typeof message.content === "string"
+        ? [{ type: "text" as const, text: message.content }]
+        : message.content;
+    const result = messages.slice();
+    result[index] = { ...message, content: [...content, ...turn.images] };
+    return { messages: result };
+  });
+};
+
+export async function promptWithAttachments(
+  session: AgentSession,
+  input: string,
+  images?: ImageContent[],
+) {
+  const manager = session.sessionManager;
+  if (images?.length) active.set(manager, { input, images });
+  try {
+    await session.prompt(input, { expandPromptTemplates: false });
+  } finally {
+    active.delete(manager);
+  }
+}
+
 export async function prepareAttachments(
   api: Required<Pick<Channel, "download">>,
   cwd: string,
   files: Attachment[],
   vision: boolean,
   signal: AbortSignal,
+  resize?: Parameters<typeof resizeImage>[2] | false,
 ) {
   const images: ImageContent[] = [];
   const notes: string[] = [];
@@ -104,24 +152,48 @@ export async function prepareAttachments(
     const seen = new Set<number>();
     for (const [index, file] of files.entries()) {
       signal.throwIfAborted();
-      const data = await api.download(file.fileId, remaining, signal);
-      remaining -= data.length;
-      const type = imageType(data);
+      const temp = join(dir, `.download-${index}`);
+      let size = 0;
+      const limit = remaining;
+      async function* chunks() {
+        for await (const chunk of api.download(file.fileId, limit, signal)) {
+          signal.throwIfAborted();
+          size += chunk.length;
+          if (size > limit) throw new ChannelError(413);
+          yield chunk;
+        }
+      }
+      await pipeline(chunks(), createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
+      if (!size) throw new ChannelError(0);
+      remaining -= size;
+      const type = imageType(Buffer.from(await Bun.file(temp).slice(0, 12).bytes()));
       const ext = extname(file.name ?? "");
       const path = join(
         dir,
         `${file.messageId}${seen.has(file.messageId) ? `-${index + 1}` : ""}${type ? `.${type}` : /^\.[A-Za-z0-9]{1,12}$/.test(ext) ? ext : ".bin"}`,
       );
       seen.add(file.messageId);
-      await writeFile(path, data, { mode: 0o600, flag: "wx", signal });
+      await rename(temp, path);
       let label = "文件";
-      if (type && data.length <= inline) {
-        images.push({ type: "image", mimeType: `image/${type}`, data: data.toString("base64") });
-        inline -= data.length;
-        label = `随附图片 ${images.length}`;
+      if (type && size <= inline) {
+        const data = await Bun.file(path).bytes();
+        const mimeType = `image/${type}`;
+        const image =
+          resize === false
+            ? {
+                mimeType,
+                data: Buffer.from(data.buffer, data.byteOffset, data.length).toString("base64"),
+              }
+            : await resizeImage(data, mimeType, resize);
+        inline -= size;
+        if (image) {
+          images.push({ type: "image", mimeType: image.mimeType, data: image.data });
+          const note = "originalWidth" in image ? formatDimensionNote(image) : undefined;
+          label = `随附图片 ${images.length}${note ? ` ${note}` : ""}`;
+        } else label = "图片仅保存到磁盘，无法缩放到模型限制内";
       } else if (type || file.photo) label = "图片仅保存到磁盘，未附加视觉输入";
       notes.push(
-        `[#${file.messageId} ${label}] ${JSON.stringify({ path, originalName: file.name, bytes: data.length })}`,
+        `[#${file.messageId} ${label}] ${JSON.stringify({ path, originalName: file.name, bytes: size })}`,
       );
     }
     signal.throwIfAborted();

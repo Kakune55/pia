@@ -1,4 +1,51 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { type FileHandle, open } from "node:fs/promises";
 import { ChannelError } from "./channel";
+
+export const batchLimit = 20 * 1024 * 1024;
+
+// Wait for the destination before reusing the buffer. Check the same open inode
+// before and after reading, including when verifying a queued snapshot.
+export async function fileDigest(path: string, signal?: AbortSignal, output?: FileHandle) {
+  signal?.throwIfAborted();
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > batchLimit)
+      throw Error("仅可发送不超过 20 MiB 的非空普通文件，不允许硬链接。");
+    const hash = createHash("sha256");
+    const buf = Buffer.allocUnsafe(Math.min(stat.size, 128 * 1024));
+    let pos = 0;
+    while (pos < stat.size) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await file.read(buf, 0, Math.min(buf.length, stat.size - pos), pos);
+      if (!bytesRead) throw Error("文件读取中断。");
+      hash.update(buf.subarray(0, bytesRead));
+      if (output) {
+        let start = 0;
+        while (start < bytesRead) {
+          const { bytesWritten } = await output.write(buf, start, bytesRead - start, pos + start);
+          if (!bytesWritten) throw Error("快照写入中断。");
+          start += bytesWritten;
+        }
+      }
+      pos += bytesRead;
+    }
+    const after = await file.stat();
+    if (
+      after.size !== stat.size ||
+      after.mtimeMs !== stat.mtimeMs ||
+      after.ctimeMs !== stat.ctimeMs ||
+      after.nlink !== 1
+    )
+      throw Error("文件仍在变化，请稍后再试。");
+    signal?.throwIfAborted();
+    return hash.digest("hex");
+  } finally {
+    await file.close();
+  }
+}
 
 export type MediaRequest = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -16,7 +63,7 @@ export function mediaUrl(raw: string, hosts: string[]) {
   return url.href;
 }
 
-export async function downloadMedia(
+export async function* downloadMedia(
   request: MediaRequest,
   url: string,
   limit: number,
@@ -34,13 +81,11 @@ export async function downloadMedia(
     await res.body.cancel();
     throw new ChannelError(413);
   }
-  const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of res.body) {
     size += chunk.length;
     if (size > limit) throw new ChannelError(413);
-    chunks.push(chunk);
+    yield chunk;
   }
   if (!size) throw new ChannelError(0);
-  return Buffer.concat(chunks, size);
 }

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { type AgentSessionRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { deliveryTools } from "../src/attachments";
+import { deliveryTools, snapshotExport } from "../src/attachments";
 import { shellRisk } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { runTelegram } from "../src/serve";
@@ -71,6 +71,7 @@ test("queued Telegram photos, documents and selected quotes reach the same Pi tu
   const db = join(home, "test.sqlite");
   let inbox = new Inbox(db, 42);
   const { session, faux } = await open("assistant", localSession(home), true);
+  writeFileSync(join(home, "workspace", "sample.txt"), "tool read succeeded");
   const photo = tg(1, "");
   const document = tg(2, "");
   inbox.accept(
@@ -118,9 +119,14 @@ test("queued Telegram photos, documents and selected quotes reach the same Pi tu
   const controller = new AbortController();
   const ids: string[] = [];
   let context = "";
+  let afterTool = "";
   faux.setResponses([
     (ctx) => {
       context = JSON.stringify(ctx.messages.at(-1));
+      return reply(fauxToolCall("read", { path: "sample.txt" }), { stopReason: "toolUse" });
+    },
+    (ctx) => {
+      afterTool = JSON.stringify(ctx.messages);
       return reply("ok");
     },
   ]);
@@ -135,9 +141,9 @@ test("queued Telegram photos, documents and selected quotes reach the same Pi tu
           new Promise<never>((_, reject) =>
             signal.addEventListener("abort", () => reject(Error("closed"))),
           ),
-        async download(id) {
+        async *download(id) {
           ids.push(id);
-          return id === "large" ? png : Buffer.from("doc content");
+          yield id === "large" ? png : Buffer.from("doc content");
         },
         async send() {
           controller.abort();
@@ -152,6 +158,22 @@ test("queued Telegram photos, documents and selected quotes reach the same Pi tu
     expect(ids).toEqual(["large", "doc"]);
     expect(context).toContain("image/png");
     expect(context).toContain(png.toString("base64"));
+    expect(afterTool.split(png.toString("base64"))).toHaveLength(2);
+    expect(afterTool).toContain("tool read succeeded");
+    expect(JSON.stringify(session.messages)).not.toContain(png.toString("base64"));
+    const history = session.sessionManager.getSessionFile();
+    if (!history) throw Error("missing history");
+    expect(readFileSync(history, "utf8")).not.toContain(png.toString("base64"));
+    let follow = "";
+    faux.setResponses([
+      (ctx) => {
+        follow = JSON.stringify(ctx.messages);
+        return reply("ok");
+      },
+    ]);
+    await session.prompt("next");
+    expect(follow).not.toContain(png.toString("base64"));
+    expect(follow).toContain("1.png");
     expect(context).toContain("看这张");
     expect(context).toContain("selected quote");
     expect(context).not.toContain("not selected");
@@ -196,7 +218,8 @@ test("download failure does not run a partial instruction, /stop interrupts a do
               signal.addEventListener("abort", () => reject(Error("closed"))),
             );
           },
-          async download(_, __, signal) {
+          async *download(_, __, signal) {
+            yield Buffer.from("partial");
             if (!stop) throw Error("private error");
             entered.resolve();
             return new Promise<never>((_, reject) =>
@@ -311,12 +334,53 @@ test("polling reconnects at the durable cursor while queued delivery stays avail
   }
 });
 
+test("damaged snapshots fail without sending bytes or stopping the delivery loop", async () => {
+  const inbox = new Inbox(join(home, "upload.sqlite"), 42);
+  const { session } = await open("assistant", localSession(home));
+  const controller = new AbortController();
+  try {
+    const path = join(home, "report.txt");
+    writeFileSync(path, "initial");
+    const id = await snapshotExport(inbox, home, path);
+    writeFileSync(join(inbox.spool, inbox.payload(id)?.snapshot ?? ""), "changed");
+    let attempted = false;
+    let notice = "";
+    await runTelegram(
+      {
+        poll: async (_, signal) =>
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          ),
+        async sendDocument() {
+          attempted = true;
+          throw Error("unexpected upload");
+        },
+        async send(_, text) {
+          notice = text;
+          controller.abort();
+          return { message_id: 9 };
+        },
+      },
+      42,
+      session,
+      inbox,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+    );
+    expect(attempted).toBe(false);
+    expect(notice).toContain("校验失败");
+  } finally {
+    inbox.close();
+  }
+});
+
 test("shutdown cancels a stalled Telegram upload and preserves it for explicit recovery", async () => {
   const file = join(home, "upload.sqlite");
   let inbox = new Inbox(file, 42);
   const { session } = await open("assistant", localSession(home));
   const controller = new AbortController();
-  const id = inbox.document("sample.txt", Buffer.from("sample"));
+  const source = join(home, "sample.txt");
+  writeFileSync(source, "sample");
+  const id = await snapshotExport(inbox, home, source);
   const api = new Telegram(
     "42:offline",
     async (url, options) =>
@@ -426,7 +490,8 @@ test("a Pi tool delivers a file to the bound owner, followed by a formatted repl
           );
         },
         async sendDocument(owner, name, data) {
-          sent.push([owner, name, Buffer.from(data).toString()]);
+          if (typeof data !== "string") throw Error("expected disk snapshot");
+          sent.push([owner, name, await Bun.file(data).text()]);
           return { message_id: 2 };
         },
         async send(owner, text, entities) {

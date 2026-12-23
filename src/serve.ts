@@ -3,7 +3,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { startAdmin } from "./admin";
-import { deliveryTools, prepareAttachments } from "./attachments";
+import { deliveryTools, prepareAttachments, promptWithAttachments } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
@@ -49,7 +49,7 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
         new Date(previous.timestamp).toDateString() !== new Date(now).toDateString()
       )
         input = `[上次用户消息记录于 ${localTime(previous.timestamp)}，本轮已跨日。]\n${input}`;
-      await session.prompt(input, { expandPromptTemplates: false, images });
+      await promptWithAttachments(session, input, images);
     } else {
       const kind =
         input[0]?.taskId === eventReport
@@ -371,6 +371,9 @@ export async function runChannel(
             user.attachments,
             !!session.model?.input.includes("image"),
             download.signal,
+            session.settingsManager.getImageAutoResize()
+              ? session.model?.inputLimits?.images?.resize
+              : false,
           );
           if (inbox.activity) inbox.activity.stage = "正在处理消息";
           if (!cancelled && !closed.aborted)
@@ -459,9 +462,28 @@ export async function runChannel(
         const started = performance.now();
         const payload = inbox.payload(next.id);
         let sent: { message_id: number | string };
-        if (payload?.name && payload.data) {
+        if (payload?.name) {
           if (!api.sendDocument) throw new ChannelError(400);
-          sent = await api.sendDocument(owner, payload.name, payload.data, closed, next.id);
+          let source: string | Uint8Array | null = payload.data;
+          if (payload.snapshot) {
+            try {
+              source = await inbox.verifySnapshot(payload.snapshot, closed);
+            } catch {
+              if (closed.aborted) return;
+              inbox.delivery(next.id, "failed");
+              inbox.notify(
+                `文件 #${next.id} 的发送副本无法读取或校验失败，未发送。请从原文件重新发起发送。`,
+              );
+              continue;
+            }
+          }
+          if (!source) throw new ChannelError(400);
+          try {
+            sent = await api.sendDocument(owner, payload.name, source, closed, next.id);
+          } catch (error) {
+            if (error instanceof ChannelError) throw error;
+            throw new ChannelError(0, undefined, "file transport");
+          }
         } else
           sent = await api.send(
             owner,
