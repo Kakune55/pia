@@ -16,6 +16,8 @@
 
 ## 管理
 
+交互终端直接运行 `pia mcp`，空格切换多选项，回车保存，Esc 取消。`pia mcp --help` 查看完整命令。
+
 ```sh
 pia mcp list                 # 只看文件配置
 pia mcp status               # 同时查看各在线渠道主助理已注册的工具

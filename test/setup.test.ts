@@ -76,6 +76,80 @@ async function dialog(steps: [string, string][], command = "src/cli.ts", args = 
     proc.terminal?.close();
   }
 }
+test("terminal model menus search display names, route Worker and thinking changes and cancel safely", async () => {
+  const run = (args: string[], steps: [string, string][]) => dialog(steps, "src/cli.ts", args);
+  writeFileSync(
+    join(home, "models.json"),
+    JSON.stringify({
+      providers: {
+        fixture: {
+          api: "openai-completions",
+          apiKey: "fake-secret",
+          baseUrl: "http://model.invalid/v1",
+          models: [{ id: "a" }, { id: "org/b", name: "Banana" }],
+        },
+      },
+    }),
+  );
+  await run(
+    ["model"],
+    [
+      ["模型管理", "\r"],
+      ["输入关键词搜索", "Banana\r"],
+    ],
+  );
+  const settings = () => JSON.parse(readFileSync(join(home, "settings.json"), "utf8"));
+  expect(settings().defaultModel).toBe("org/b");
+  await run(["model", "default"], [["输入关键词搜索", "\x1b"]]);
+  expect(settings().defaultModel).toBe("org/b");
+  const commands: string[] = [];
+  const servers = ["wechat", "qq"].map((name) => {
+    mkdirSync(join(home, name, "run"), { recursive: true });
+    return Bun.serve({
+      unix: join(home, name, "run", "admin.sock"),
+      async fetch(req) {
+        const command = await req.text();
+        commands.push(`${name}:${command}`);
+        return Response.json({
+          ok: true,
+          text: "测试渠道",
+          levels: ["low", "high"],
+          current: "low",
+        });
+      },
+    });
+  });
+  try {
+    await run(
+      ["model", "use", "--role", "worker"],
+      [
+        ["选择要调整的渠道", "\x1b[B\r"],
+        ["输入关键词搜索", "Banana\r"],
+      ],
+    );
+    await run(
+      ["model"],
+      [
+        ["模型管理", "\x1b[B\x1b[B\r"],
+        ["选择要调整的渠道", "\r"],
+        ["选择思考等级", "\x1b[B\r"],
+      ],
+    );
+    expect(commands).toEqual([
+      "qq:/model status",
+      "qq:/model worker fixture/org/b",
+      "wechat:/thinking",
+      "wechat:/thinking high",
+    ]);
+    await run(["channel", "qq"], [["选择操作", "\x1b"]]);
+    await run(["mcp"], [["启用 MCP", "\x1b[B \r"]]);
+    expect(
+      JSON.parse(readFileSync(join(home, "mcp.json"), "utf8")).mcpServers.context7.enabled,
+    ).toBe(true);
+  } finally {
+    for (const server of servers) server.stop(true);
+  }
+}, 30000);
 test("Escape walks back through first setup and nested menus without saving secrets", async () => {
   await dialog([
     ["网络代理（可选）", "\r"],

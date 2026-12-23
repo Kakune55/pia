@@ -133,7 +133,7 @@ async function channels(home: string, escaped: () => boolean): Promise<void> {
     throw e;
   }
 }
-async function mcp(home: string) {
+export async function mcp(home: string, standalone = false) {
   ui.log.info("启用的 MCP 会在会话启动时连接。调用时会向第三方发送搜索词、网址等参数。");
   initMcp(home);
   const { options, save } = mcpChoices(home);
@@ -141,25 +141,27 @@ async function mcp(home: string) {
     ui.log.info("暂无服务，可用 pia mcp add 添加。");
     return;
   }
-  const selected = answer(
-    await ui.multiselect({
-      message: "启用 MCP · 空格切换，回车保存",
-      options: options.map(({ value, label, browser }) => ({
-        value,
-        label,
-        hint:
-          value === "exa"
-            ? "联网搜索与网页提取"
-            : value === "context7"
-              ? "技术文档查询"
-              : browser
-                ? "本地浏览器 · 首次启用下载 Chrome 和 agent-browser，含 Skill"
-                : undefined,
-      })),
-      initialValues: options.filter((o) => o.enabled).map((o) => o.value),
-      required: false,
-    }),
-  );
+  const selected = await ui.multiselect({
+    message: "启用 MCP · 空格切换，回车保存",
+    options: options.map(({ value, label, browser }) => ({
+      value,
+      label,
+      hint:
+        value === "exa"
+          ? "联网搜索与网页提取"
+          : value === "context7"
+            ? "技术文档查询"
+            : browser
+              ? "本地浏览器 · 首次启用下载 Chrome 和 agent-browser，含 Skill"
+              : undefined,
+    })),
+    initialValues: options.filter((o) => o.enabled).map((o) => o.value),
+    required: false,
+  });
+  if (ui.isCancel(selected)) {
+    if (standalone) return;
+    throw cancelled;
+  }
   await save(selected);
   ui.log.success(`已启用 ${selected.length} 项。常驻服务用 pia reload 重载。`);
 }

@@ -100,7 +100,8 @@ const presets = {
     timeout: 20,
   },
 } satisfies Record<string, McpServerConfig>;
-export const mcpUsage = `  pia mcp list | status
+export const mcpUsage = `  pia mcp                       # 交互勾选服务
+  pia mcp list | status
   pia mcp enable <名称> | disable <名称>
   pia mcp add [名称 URL] | remove <名称>`;
 const pathOf = (home: string) => join(home, "mcp.json");

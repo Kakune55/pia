@@ -160,7 +160,7 @@ export async function requestModel(home: string, command: string): Promise<Model
   return response.json();
 }
 
-function channels(home: string) {
+export function channels(home: string) {
   return ["telegram", "wechat", "qq"]
     .map((name) => ({ name, root: name === "telegram" ? home : join(home, name) }))
     .filter(({ root }) => lstatSync(socket(root), { throwIfNoEntry: false })?.isSocket());

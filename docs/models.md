@@ -30,13 +30,17 @@ Telegram、微信和 QQ 分别保存选择。切换主助理不会改变 Worker�
 
 从源码运行时，将 `pia` 换成 `bun run pia`。使用与服务相同的系统账户和 `PIA_HOME`。
 
+直接输入 `pia model` 打开菜单。在线时可切换主助理、设置新 Worker、调整思考等级或查看渠道设置；未启动服务也能管理默认模型、添加供应商和刷新目录。只有一个在线渠道时自动选中，多个时先选渠道。模型列表可输入供应商、ID 或显示名搜索，方向键移动、回车确认、Esc 取消。
+
+也可以直接进入某一步：`pia model use`、`pia model use --role worker`、`pia model default`、`pia model refresh`。完整参数命令仍直接执行。输入或输出重定向时不会打开菜单，`pia model --help` 始终显示用法。
+
 ```sh
 pia model add                   # 交互式添加供应商或追加模型
 pia model list                  # 查看本地已配置认证的模型
 pia model list large            # 按关键词筛选
 pia model default demo/org/large  # 设置新会话默认模型，已有对话不变
 
-pia model status                # 查看运行中的 Telegram 助理
+pia model status                # 查看在线渠道的设置
 pia model use demo/org/large    # 切换该助理
 pia model thinking              # 查询可选等级
 pia model thinking high

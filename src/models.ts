@@ -20,7 +20,8 @@ const missing =
   "未找到可用模型。请用 /model list 查看完整 ID，并在终端检查 /login 和 models.json。";
 const help =
   "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | worker auto]，/thinking [等级]";
-export const modelUsage = `  pia model add
+export const modelUsage = `  pia model                     # 交互管理；use、default、refresh 可省略目标搜索选择
+  pia model add
   pia model list [关键词]
   pia model refresh <供应商>
   pia model default <供应商/模型>
@@ -51,23 +52,38 @@ function resolve(runtime: ModelRuntime, id: string) {
   return runtime.getAvailableSnapshot().find((m) => key(m) === id);
 }
 
-export async function modelIds(home: string) {
+export async function modelOptions(home: string, interactive = false) {
   // Avoid creating Pi credential and catalog files just because someone pressed Tab.
   const authPath = join(home, "auth.json");
   const runtime = await ModelRuntime.create({
     authPath,
     credentials: existsSync(authPath) ? undefined : new InMemoryCredentialStore(),
-    modelsStore: existsSync(join(home, "models-store.json"))
-      ? undefined
-      : new InMemoryModelsStore(),
+    modelsStore:
+      interactive || existsSync(join(home, "models-store.json"))
+        ? undefined
+        : new InMemoryModelsStore(),
     modelsPath: join(home, "models.json"),
-    allowModelNetwork: false,
+    allowModelNetwork: interactive,
   });
   try {
-    return runtime.getAvailableSnapshot().map(key).sort();
+    if (interactive) await updateCatalog(runtime);
+    return {
+      models: runtime
+        .getAvailableSnapshot()
+        .map((m) => ({ value: key(m), label: m.name === m.id ? key(m) : `${key(m)} · ${m.name}` }))
+        .sort((a, b) => a.value.localeCompare(b.value)),
+      providers: runtime
+        .getProviders()
+        .filter((p) => p.refreshModels && runtime.getProviderAuthStatus(p.id).configured)
+        .map((p) => p.id)
+        .sort(),
+    };
   } finally {
     await runtime.dispose();
   }
+}
+export async function modelIds(home: string) {
+  return (await modelOptions(home)).models.map((m) => m.value).sort();
 }
 
 // Only Pi's public catalog overlays. Personalized catalogs require an explicit refresh.
@@ -143,7 +159,13 @@ export async function catalog(home: string, action: "list" | "default" | "refres
   }
 }
 
-export type ModelResult = { ok: boolean; text: string };
+export type ModelResult = {
+  ok: boolean;
+  text: string;
+  levels?: string[];
+  current?: string;
+  worker?: string;
+};
 const ok = (text: string) => ({ ok: true, text });
 const fail = (text: string) => ({ ok: false, text });
 
@@ -277,7 +299,11 @@ export class ModelControl {
           return fail(`当前模型可选思考等级：${levels.join("、")}`);
         this.thinking(arg);
       }
-      return ok(`思考等级：${s.thinkingLevel} · 可选：${levels.join("、")}`);
+      return {
+        ...ok(`思考等级：${s.thinkingLevel} · 可选：${levels.join("、")}`),
+        levels,
+        current: s.thinkingLevel,
+      };
     }
     if (cmd !== "/model" || (value && arg !== "worker" && arg !== "list")) return fail(help);
     if (arg === "worker" && value === "auto") {
@@ -301,9 +327,13 @@ export class ModelControl {
           ? `${settings.getDefaultProvider()}/${settings.getDefaultModel()}`
           : "Pi 自动选择";
       const status = `${this.inbox.channel} 主助理：${s.model ? key(s.model) : "未选择"} · 思考 ${s.thinkingLevel}\n新 Worker：${this.inbox.modelPreference("worker")?.model ?? "跟随默认"}\n新会话默认：${def}`;
-      return ok(
-        arg === "status" ? status : `${status}\n${list(s.modelRuntime, value, 20)}\n${help}`,
-      );
+      if (arg === "status")
+        return {
+          ...ok(status),
+          current: s.model && key(s.model),
+          worker: this.inbox.modelPreference("worker")?.model ?? "auto",
+        };
+      return ok(`${status}\n${list(s.modelRuntime, value, 20)}\n${help}`);
     }
     const id = arg === "worker" ? value : arg;
     if (!id) return fail(help);

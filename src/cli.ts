@@ -12,7 +12,7 @@ import {
   reloadChannels,
   requestModel,
 } from "./admin";
-import { initMcp, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
+import { BrowserInstallError, initMcp, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
 import { loginQQ } from "./qq";
 import { applyProxy, storage } from "./resources";
@@ -23,6 +23,7 @@ import { savePrintUsage } from "./usage-index";
 import { loginWechat } from "./wechat";
 
 const args = Bun.argv.slice(2);
+const interactive = process.stdin.isTTY && process.stdout.isTTY;
 // Pi creates settings.json using the process umask. Match the service's private defaults.
 process.umask(process.umask() | 0o077);
 const home = resolve(process.env.PIA_HOME || join(homedir(), ".pia"));
@@ -35,11 +36,16 @@ if (args[0] !== "serve") {
   delete process.env.PIA_TELEGRAM_PROXY;
 }
 const channelQueries = queries.filter((q) => q !== "events" && q !== "event-history");
-const channelUsage = `  pia channel <qq|wechat> login
+const channelUsage = `  pia channel [渠道]           # 交互选择渠道和操作
+  pia channel <qq|wechat> login
   pia channel <telegram|qq|wechat> <${channelQueries.join("|")}>
   Telegram 用 pia setup 配对，或设置 PIA_TELEGRAM_TOKEN 和 PIA_TELEGRAM_OWNER。`;
 async function modelCLI(args: string[]) {
   const usage = { ok: false, text: modelUsage };
+  if (interactive && !args.length) {
+    prepareHome(home);
+    return (await import("./menus")).modelMenu(home);
+  }
   if (!args.length || args[0] === "--help") return { ok: true, text: modelUsage };
   if (args.length === 1 && args[0] === "add") {
     prepareHome(home);
@@ -66,6 +72,15 @@ async function modelCLI(args: string[]) {
     (role !== undefined && (action !== "use" || !["assistant", "worker"].includes(role)))
   )
     return usage;
+  if (channel !== undefined && !["qq", "wechat", "telegram"].includes(channel)) return usage;
+  if (
+    interactive &&
+    !id &&
+    (action === "use" || ((action === "default" || action === "refresh") && channel === undefined))
+  ) {
+    prepareHome(home);
+    return (await import("./menus")).modelMenu(home, action, role, channel);
+  }
   if (action === "refresh" && !id) return usage;
   if (action === "list" || action === "default" || action === "refresh") {
     if (channel !== undefined || (action === "default" && !id)) return usage;
@@ -73,7 +88,6 @@ async function modelCLI(args: string[]) {
     return catalog(home, action, id);
   }
   const name = channel;
-  if (name !== undefined && name !== "qq" && name !== "wechat" && name !== "telegram") return usage;
   let command: string;
   if (action === "use" && id && (id.includes("/") || (role === "worker" && id === "auto")))
     command = `/model ${role === "worker" ? "worker " : ""}${id}`;
@@ -164,6 +178,18 @@ if (args[0] === "--version") {
 ) {
   const { setup } = await import("./setup");
   process.exitCode = await setup(home, args[1] === "--install");
+} else if (args[0] === "mcp" && args.length === 1 && interactive) {
+  prepareHome(home);
+  try {
+    await (await import("./setup")).mcp(home, true);
+  } catch (error) {
+    console.error(
+      error instanceof BrowserInstallError
+        ? error.message
+        : "无法管理 MCP，请检查 mcp.json 和目录权限。",
+    );
+    process.exitCode = 1;
+  }
 } else if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
   if (args[0] === "mcp") prepareHome(home);
   const result =
@@ -189,6 +215,15 @@ if (args[0] === "--version") {
     process.exitCode = 1;
   }
 } else if (args[0] === "channel") {
+  if (
+    interactive &&
+    (args.length === 1 ||
+      (args.length === 2 && ["qq", "telegram", "wechat"].includes(args[1] ?? "")))
+  ) {
+    const selected = await (await import("./menus")).channelMenu(channelQueries, args[1]);
+    if (!selected) process.exit(0);
+    args.splice(1, 1, ...selected);
+  }
   const [, name, action] = args;
   const valid = name === "qq" || name === "wechat" || name === "telegram";
   const label = name === "qq" ? "QQ" : name === "wechat" ? "微信" : "Telegram";
