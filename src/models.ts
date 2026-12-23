@@ -1,0 +1,156 @@
+import { join } from "node:path";
+import { type AgentSession, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { Inbox } from "./inbox";
+
+type Model = NonNullable<AgentSession["model"]>;
+const key = (m: Model) => `${m.provider}/${m.id}`;
+const missing =
+  "未找到可用模型。请用 /model list 查看完整 ID，并在终端检查 /login 和 models.json。";
+const help =
+  "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | worker auto]，/thinking [等级]";
+export const modelUsage = `  pia model list [关键词]
+  pia model default <供应商/模型>
+  pia model status [--channel telegram|wechat|qq]
+  pia model use <供应商/模型> [--role assistant|worker] [--channel telegram|wechat|qq]
+  pia model thinking [等级] [--channel telegram|wechat|qq]
+  Worker 可用 auto 恢复默认。未指定渠道时连接 Telegram。`;
+
+function list(runtime: ModelRuntime, search = "", limit = Infinity) {
+  const names = runtime
+    .getAvailableSnapshot()
+    .map(key)
+    .filter((name) => name.toLowerCase().includes(search.toLowerCase()))
+    .sort();
+  if (!names.length) return "没有匹配的可用模型。请检查 /login、models.json 或搜索关键词。";
+  return [
+    `可用模型（${names.length}）`,
+    ...names.slice(0, limit),
+    ...(names.length > limit ? ["仅显示前 20 个，用 /model list 关键词 筛选。"] : []),
+  ].join("\n");
+}
+function resolve(runtime: ModelRuntime, id: string) {
+  return runtime.getAvailableSnapshot().find((m) => key(m) === id);
+}
+
+// New-session defaults belong to Pi, independent of a running channel or its transcript.
+export async function catalog(home: string, action: "list" | "default", id?: string) {
+  const runtime = await ModelRuntime.create({
+    authPath: join(home, "auth.json"),
+    modelsPath: join(home, "models.json"),
+  });
+  try {
+    if (runtime.getError())
+      return { ok: false, text: "模型配置加载失败，请检查 models.json 和供应商认证。" };
+    if (action === "list") return { ok: true, text: list(runtime, id) };
+    const model = id && resolve(runtime, id);
+    if (!model) return { ok: false, text: "未找到可用模型，请先运行 pia model list。" };
+    const settings = SettingsManager.create(join(home, "workspace"), home, {
+      projectTrusted: false,
+    });
+    settings.setDefaultModelAndProvider(model.provider, model.id);
+    await settings.flush();
+    if (settings.drainErrors().length)
+      return { ok: false, text: "无法保存默认模型，请检查 settings.json。" };
+    return { ok: true, text: `新会话默认模型：${key(model)}。已有会话保持原模型。` };
+  } finally {
+    await runtime.dispose();
+  }
+}
+
+export type ModelResult = { ok: boolean; text: string };
+const ok = (text: string) => ({ ok: true, text });
+const fail = (text: string) => ({ ok: false, text });
+
+export class ModelControl {
+  pending?: Promise<ModelResult>;
+  constructor(
+    private session: AgentSession,
+    private inbox: Inbox,
+  ) {}
+
+  // Pi only writes a transcript after the first conversation message.
+  async restore() {
+    const s = this.session;
+    if (s.messages.length) return;
+    const saved = this.inbox.modelPreference("assistant");
+    if (!saved) return;
+    const model = resolve(s.modelRuntime, saved.model);
+    if (!model) {
+      console.warn(`pia: ${this.inbox.channel} 保存的模型不可用`);
+      return;
+    }
+    if (!s.model || key(s.model) !== saved.model) await s.setModel(model);
+    const level = s.getAvailableThinkingLevels().find((l) => l === saved.thinking);
+    if (level) s.setThinkingLevel(level);
+  }
+
+  run(command: string) {
+    if (this.pending || (!this.session.isIdle && command !== "/model status"))
+      return Promise.resolve(fail("当前正在处理，请稍后重试。"));
+    this.pending = this.apply(command)
+      .catch(() => fail("模型设置失败，请检查认证和配置，用 /model status 核对当前模型。"))
+      .finally(() => {
+        this.pending = undefined;
+      });
+    return this.pending;
+  }
+  private async apply(command: string) {
+    const s = this.session;
+    const [cmd, arg, value, ...extra] = command.trim().split(/\s+/);
+    if (extra.length) return fail(help);
+    if (cmd === "/thinking") {
+      const levels = s.getAvailableThinkingLevels();
+      if (arg) {
+        const level = levels.find((l) => l === arg);
+        if (!level || value) return fail(`当前模型可选思考等级：${levels.join("、")}`);
+        s.setThinkingLevel(level);
+        if (s.model) this.inbox.saveModel("assistant", key(s.model), s.thinkingLevel);
+      }
+      return ok(`思考等级：${s.thinkingLevel} · 可选：${levels.join("、")}`);
+    }
+    if (cmd !== "/model" || (value && arg !== "worker" && arg !== "list")) return fail(help);
+    if (arg === "worker" && value === "auto") {
+      this.inbox.saveModel("worker", null);
+      return ok("新 Worker 已恢复使用 Pi 默认模型。正在运行和续做的任务不变。");
+    }
+    if (arg !== "status") {
+      const result = await s.modelRuntime.refresh({
+        allowNetwork: false,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (result.aborted || s.modelRuntime.getError())
+        return fail("模型列表刷新失败，请检查 models.json 和供应商认证。");
+    }
+    if (!arg || arg === "status" || arg === "list") {
+      const settings = s.settingsManager;
+      await settings.reload();
+      const def =
+        settings.getDefaultProvider() && settings.getDefaultModel()
+          ? `${settings.getDefaultProvider()}/${settings.getDefaultModel()}`
+          : "Pi 自动选择";
+      const status = `${this.inbox.channel} 主助理：${s.model ? key(s.model) : "未选择"} · 思考 ${s.thinkingLevel}\n新 Worker：${this.inbox.modelPreference("worker")?.model ?? "跟随默认"}\n新会话默认：${def}`;
+      return ok(
+        arg === "status" ? status : `${status}\n${list(s.modelRuntime, value, 20)}\n${help}`,
+      );
+    }
+    const id = arg === "worker" ? value : arg;
+    if (!id) return fail(help);
+    const model = resolve(s.modelRuntime, id);
+    if (!model) return fail(missing);
+    if (arg === "worker") {
+      this.inbox.saveModel("worker", key(model));
+      return ok(`${this.inbox.channel} 新 Worker：${key(model)}。正在运行和续做的任务不变。`);
+    }
+    await s.setModel(model, { persist: false });
+    this.inbox.saveModel("assistant", key(model), s.thinkingLevel);
+    return ok(
+      `${this.inbox.channel} 主助理：${key(model)} · 思考 ${s.thinkingLevel}。已保留当前对话。`,
+    );
+  }
+}
+
+export async function selectWorker(session: AgentSession, id: string) {
+  const model = resolve(session.modelRuntime, id);
+  if (!model) throw Error("Worker model unavailable");
+  await session.setModel(model, { persist: false });
+}

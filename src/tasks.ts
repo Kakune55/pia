@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { TaskHistory } from "./history";
 import type { Inbox } from "./inbox";
+import { selectWorker } from "./models";
 import { openRuntime } from "./session";
 import { type Decision, workerTools } from "./task-tools";
 
@@ -273,6 +274,7 @@ export class TaskManager {
         run.submitted = true;
       },
     );
+    const workerModel = !task.file && this.inbox.modelPreference("worker")?.model;
     const runtime = await openRuntime({
       ...this.options,
       home: this.home,
@@ -284,6 +286,20 @@ export class TaskManager {
       const session = runtime.session;
       await session.bindExtensions({});
       if (run.stopped) return;
+      if (workerModel) {
+        try {
+          await selectWorker(session, workerModel);
+        } catch {
+          if (!run.stopped)
+            this.settle(
+              task.id,
+              "interrupted",
+              "指定的 Worker 模型不可用，请用 /model worker auto 或重新选择模型后再继续。",
+            );
+          return;
+        }
+        if (run.stopped) return;
+      }
       session.subscribe((event) => {
         if (event.type === "tool_execution_start")
           console.info(`pia: task ${task.id} tool ${event.toolName}`);

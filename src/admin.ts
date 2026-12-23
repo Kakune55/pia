@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
+import type { ModelResult } from "./models";
 import type { TaskManager } from "./tasks";
 import type { Terminal } from "./terminal";
 
@@ -43,8 +44,16 @@ export function startAdmin(
     unix,
     development: false,
     maxRequestBodySize: eventLimit,
-    fetch(request) {
+    async fetch(request) {
       const path = new URL(request.url).pathname;
+      if (path === "/model" && request.method === "POST") {
+        const command = await request.text();
+        if (!inbox.models || command.length > 512 || /[\r\n]/.test(command))
+          return new Response(null, { status: 400 });
+        if (command !== "/model status" && inbox.busy())
+          return Response.json({ ok: false, text: "主会话正在处理消息，请空闲后再试。" });
+        return Response.json(await inbox.models.run(command));
+      }
       if (events && path.startsWith("/events/") && request.method === "POST")
         return events.handle(request, true);
       if (request.method !== "GET") return new Response(null, { status: 405 });
@@ -122,6 +131,18 @@ export async function inspect(home: string, query: string) {
   });
   if (!result.ok) throw Error("服务查询失败。");
   return (await result.text()).replace(/[\p{Cc}]/gu, (c) => (c === "\n" ? c : ""));
+}
+
+export async function requestModel(home: string, command: string): Promise<ModelResult> {
+  const response = await fetch("http://localhost/model", {
+    unix: socket(home),
+    method: "POST",
+    body: command,
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw Error("模型管理不可用");
+  return response.json();
 }
 
 export async function doctor(home: string) {

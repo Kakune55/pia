@@ -53,6 +53,7 @@ bun run pia serve
 | 想做什么 | 发送 |
 | --- | --- |
 | 查看正在做的事 | `/status`、`/tasks` |
+| [切换模型、调整思考等级](docs/models.md) | `/model`、`/thinking` |
 | 查找以前的任务 | `/tasks 周报`、`/task 3` |
 | 查看或取消定时安排 | `/schedules`、`/unschedule 2` |
 | 停止当前对话中的处理 | `/stop` |
@@ -63,7 +64,7 @@ bun run pia serve
 
 ## 继续了解
 
-- [配置模型、记忆和技能](docs/setup.md)
+- [添加和切换模型](docs/models.md) · [配置记忆和技能](docs/setup.md)
 - [后台任务与历史记录](docs/tasks.md)
 - [定时检查、周期任务与 Webhook](docs/automation.md)
 - [查看服务状态和排查投递问题](docs/deployment.md#查看常驻服务)

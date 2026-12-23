@@ -8,6 +8,7 @@ import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
+import { ModelControl } from "./models";
 import { QQ, qqAccount } from "./qq";
 import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
@@ -138,6 +139,9 @@ export async function runChannel(
   terminal?: Terminal,
   events?: Events,
 ) {
+  const models = new ModelControl(session, inbox);
+  await models.restore();
+  inbox.models = models;
   const shutdown = new AbortController();
   const closed = AbortSignal.any([signal, shutdown.signal]);
   const input = new Wakeup();
@@ -271,7 +275,16 @@ export async function runChannel(
 
   async function respond() {
     while (!closed.aborted) {
+      if (models.pending) {
+        await models.pending;
+        continue;
+      }
       const batch = inbox.nextBatch();
+      if (batch && "command" in batch) {
+        const result = await models.run(batch.command);
+        inbox.finish(batch.id, result.text);
+        continue;
+      }
       if (batch) startTyping();
       const reports = batch ? [] : inbox.claimReports();
       if (!reports.length && (!batch || "delay" in batch)) {
@@ -429,7 +442,9 @@ export async function runChannel(
   try {
     await Promise.all(loops);
   } finally {
+    inbox.models = undefined;
     shutdown.abort();
+    await models.pending;
     inbox.schedules.onChange = undefined;
     if (events) events.onChange = undefined;
     inbox.onOutput = undefined;

@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { doctor, emit, inspect, queries } from "./admin";
+import { doctor, emit, inspect, queries, requestModel } from "./admin";
+import { catalog, modelUsage } from "./models";
 import { loginQQ } from "./qq";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
@@ -20,7 +22,59 @@ const channelQueries = queries.filter((q) => q !== "events" && q !== "event-hist
 const channelUsage = `  pia channel <qq|wechat> login
   pia channel <telegram|qq|wechat> <${channelQueries.join("|")}>
   Telegram 使用 PIA_TELEGRAM_TOKEN 和 PIA_TELEGRAM_OWNER 配置。`;
-if (args[0] === "channel") {
+async function modelCLI(args: string[]) {
+  const usage = { ok: false, text: modelUsage };
+  if (!args.length || args[0] === "--help") return { ok: true, text: modelUsage };
+  let parsed: { values: { role?: string; channel?: string }; positionals: string[] };
+  try {
+    parsed = parseArgs({
+      args,
+      options: { role: { type: "string" }, channel: { type: "string" } },
+      allowPositionals: true,
+    });
+  } catch {
+    return usage;
+  }
+  const {
+    values: { role, channel },
+    positionals: [action, id, ...extra],
+  } = parsed;
+  if (
+    extra.length ||
+    (id !== undefined && (!id || /\s/.test(id))) ||
+    (role !== undefined && (action !== "use" || !["assistant", "worker"].includes(role)))
+  )
+    return usage;
+  if (action === "list" || action === "default") {
+    if (channel !== undefined || (action === "default" && !id)) return usage;
+    prepareHome(home);
+    return catalog(home, action, id);
+  }
+  const name = channel ?? "telegram";
+  if (name !== "qq" && name !== "wechat" && name !== "telegram") return usage;
+  let command: string;
+  if (action === "use" && id && (id.includes("/") || (role === "worker" && id === "auto")))
+    command = `/model ${role === "worker" ? "worker " : ""}${id}`;
+  else if (action === "status" && !id) command = "/model status";
+  else if (action === "thinking") command = id ? `/thinking ${id}` : "/thinking";
+  else return usage;
+  return requestModel(name === "telegram" ? home : join(home, name), command);
+}
+if (args[0] === "model") {
+  try {
+    const result = await modelCLI(args.slice(1));
+    if (result.ok) console.log(result.text);
+    else {
+      console.error(result.text);
+      process.exitCode = 1;
+    }
+  } catch {
+    console.error(
+      "无法确认模型设置。请检查模型配置、渠道服务和 PIA_HOME，用 pia model status 核对。",
+    );
+    process.exitCode = 1;
+  }
+} else if (args[0] === "channel") {
   const [, name, action] = args;
   const valid = name === "qq" || name === "wechat" || name === "telegram";
   const label = name === "qq" ? "QQ" : name === "wechat" ? "微信" : "Telegram";
@@ -129,7 +183,7 @@ if (args[0] === "channel") {
   }
 } else {
   console.log(
-    `Usage: pia [serve | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}`,
+    `Usage: pia [serve | model ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

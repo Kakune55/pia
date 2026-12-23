@@ -1,10 +1,17 @@
 import { Database } from "bun:sqlite";
 import type { Attachment, Update } from "./channel";
 import { type Entity, formatReply, sliceEntities } from "./format";
+import type { ModelControl } from "./models";
 import { Schedules } from "./schedules";
 import type { Terminal } from "./terminal";
 
-type Input = { id: number; body: string; received: number; attachment: string | null };
+type Input = {
+  id: number;
+  body: string;
+  received: number;
+  attachment: string | null;
+  command: string | null;
+};
 type Output = { id: number; body: string };
 export type Report = { id: number; taskId: number; body: string };
 interface TaskControls {
@@ -20,6 +27,7 @@ export function batchDelay(first: number, last: number, now: number) {
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
   readonly db: Database;
+  models?: ModelControl;
   readonly schedules: Schedules;
   onOutput?: () => void;
   gateway?: string;
@@ -38,6 +46,7 @@ export class Inbox {
       db.exec(`
         PRAGMA locking_mode=EXCLUSIVE;
         BEGIN EXCLUSIVE;
+        CREATE TABLE IF NOT EXISTS model_preferences(role TEXT PRIMARY KEY,model TEXT NOT NULL,thinking TEXT);
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
@@ -56,6 +65,8 @@ export class Inbox {
         throw Error("Telegram owner differs from stored binding.");
       if (!db.query("SELECT 1 FROM pragma_table_info('inbox') WHERE name='attachment'").get())
         db.exec("ALTER TABLE inbox ADD COLUMN attachment TEXT");
+      if (!db.query("SELECT 1 FROM pragma_table_info('inbox') WHERE name='command'").get())
+        db.exec("ALTER TABLE inbox ADD COLUMN command TEXT");
       // Older databases reused sent IDs. A stale /resend must never match a newer reply.
       if (
         db
@@ -95,6 +106,24 @@ export class Inbox {
     }
   }
 
+  modelPreference(role: "assistant" | "worker") {
+    return this.db
+      .query<{ model: string; thinking: string | null }, [string]>(
+        "SELECT model,thinking FROM model_preferences WHERE role=?",
+      )
+      .get(role);
+  }
+
+  saveModel(role: "assistant" | "worker", model: string | null, thinking?: string) {
+    if (model === null) this.db.run("DELETE FROM model_preferences WHERE role=?", [role]);
+    else
+      this.db.run("INSERT OR REPLACE INTO model_preferences VALUES(?,?,?)", [
+        role,
+        model,
+        thinking ?? null,
+      ]);
+  }
+
   get offset() {
     return this.db.query<{ offset: number }, []>("SELECT offset FROM channel").get()?.offset ?? 0;
   }
@@ -128,6 +157,14 @@ export class Inbox {
               ? "当前私聊只支持文字，请发文字消息。"
               : "目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。",
           );
+        } else if (/^\/(?:model|thinking)(?:\s|$)/.test(text)) {
+          if (m.forward_origin || file || /[\r\n]/.test(text) || text.length > 512)
+            replyText("请本人单独发送一行 /model 或 /thinking 命令。");
+          else
+            this.db.run(
+              "INSERT INTO inbox(id,body,received,state,command) VALUES(?, '', ?, 'pending', ?)",
+              [id, now, text],
+            );
         } else if (text === "/outbox") {
           const messages = this.db
             .query<
@@ -182,7 +219,7 @@ export class Inbox {
           replyText(this.status());
         } else if (text === "/start" || text === "/help") {
           replyText(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/model 查看或切换模型\n/thinking 查看或调整思考等级\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
           );
         } else {
           const reply = m.reply_to_message;
@@ -218,12 +255,16 @@ export class Inbox {
     })();
   }
 
-  status() {
-    const state = this.db
+  busy() {
+    return this.db
       .query<{ state: string }, []>(`SELECT state FROM inbox WHERE state IN ('pending','running')
       UNION ALL SELECT state FROM reports WHERE state IN ('pending','running')
       ORDER BY state DESC LIMIT 1`)
       .get()?.state;
+  }
+
+  status() {
+    const state = this.busy();
     return state === "running"
       ? "正在处理。"
       : state === "pending"
@@ -281,12 +322,25 @@ export class Inbox {
       .join("\n");
   }
 
-  nextBatch(now = Date.now()) {
+  nextBatch(
+    now = Date.now(),
+  ):
+    | { delay: number }
+    | { id: number; command: string }
+    | { id: number; text: string; attachments?: Attachment[] }
+    | undefined {
     const rows = this.db
       .query<Input, []>("SELECT * FROM inbox WHERE state='pending' ORDER BY id LIMIT 16")
       .all();
     const first = rows[0];
     if (!first) return;
+    // Never merge a host command into a prompt or cross a model change.
+    const boundary = rows.findIndex((row) => row.command !== null);
+    if (first.command) {
+      this.db.run("UPDATE inbox SET state='running' WHERE id=?", [first.id]);
+      return { id: first.id, command: first.command };
+    }
+    if (boundary > 0) rows.splice(boundary);
     const delay = batchDelay(first.received, rows.at(-1)?.received ?? first.received, now);
     if (delay > 0) return { delay };
     const last = rows.at(-1) ?? first;
@@ -312,7 +366,8 @@ export class Inbox {
       .all();
     const first = rows[0];
     const last = rows.at(-1);
-    if (!first || !last || first.id < minId || rows.some((row) => row.attachment)) return;
+    if (!first || !last || first.id < minId || rows.some((row) => row.attachment || row.command))
+      return;
     this.db.run("UPDATE inbox SET state='running' WHERE state='pending' AND id<=?", [last.id]);
     return { first: first.id, last: last.id, text: rows.map((row) => row.body).join("\n\n") };
   }
@@ -326,9 +381,14 @@ export class Inbox {
 
   finish(id: number, text: string, consumedJobs?: ReadonlySet<number>) {
     return this.db.transaction(() => {
-      if (!this.db.query("SELECT 1 FROM inbox WHERE id=? AND state='running'").get(id)) return;
+      const active = this.db
+        .query<{ command: string | null }, [number]>(
+          "SELECT command FROM inbox WHERE id=? AND state='running'",
+        )
+        .get(id);
+      if (!active) return;
       this.db.run("DELETE FROM inbox WHERE state='running'");
-      const ids = this.reply(text);
+      const ids = active.command ? this.notify(text) : this.reply(text);
       this.onReply?.(id, ids);
       if (ids.length && consumedJobs?.size) {
         for (const job of consumedJobs)

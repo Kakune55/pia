@@ -39,7 +39,7 @@ pia event-history # 最近事件、分发批次和任务编号
 pia logs -f      # 跟踪 systemd 的 pia 服务日志；省略 -f 看最近 80 条
 ```
 
-状态查询通过 `$PIA_HOME/run/admin.sock` 联系正在运行的实例。目录权限 `700`，套接字权限 `600`，仅本机可用。除 `pia emit` 提交事件外，管理命令只读。查询不调用模型，也不会打开第二份任务数据库。`doctor` 不读取密钥内容，不主动联网验证模型或 Telegram；无法连接服务时返回非零退出码。任务、命令标题和定时安排可能含私人信息。
+Telegram 状态查询通过 `$PIA_HOME/run/admin.sock` 联系正在运行的实例，微信和 QQ 分别使用 `wechat/run/admin.sock` 和 `qq/run/admin.sock`。目录权限 `700`，套接字权限 `600`，仅本机可用。套接字还支持[切换模型](models.md)，Telegram 的套接字可通过 `pia emit` 提交事件。状态查询不调用模型，也不会打开第二份任务数据库。`doctor` 不读取密钥内容，不主动联网验证模型或 Telegram；无法连接服务时返回非零退出码。任务、命令标题和定时安排可能含私人信息。
 
 ## 跟踪消息与投递
 
