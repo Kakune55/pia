@@ -228,11 +228,16 @@ const result = (data: unknown) => ({
 });
 export function terminalTools(terminal: Terminal): ExtensionFactory {
   return (pi) => {
+    pi.on("before_agent_start", async (event) => {
+      if (event.messageType === "custom" && event.message.customType === "pia:terminal")
+        event.systemPromptOptions.appendSystemPrompt +=
+          "\n本轮是命令结束回调，不是用户追问。先对照最近已发的答案。若只是辅助等待结束、结果重复、没有新增信息，只输出 [silent]，不要解释没有新内容或重述结论。若之前只说已启动、用户要等完成通知、仍需后续操作、有新发现或发生失败，按原请求继续处理并汇报。";
+    });
     pi.registerTool({
       name: "bash",
       label: "异步终端",
       description:
-        "运行一条非交互 Bash 命令。300 毫秒内返回结果，否则转后台并返回命令编号，退出后自动汇报。不要轮询或重复启动。timeout 单位秒，默认 1800。title 简短说明目的，不含密钥。",
+        "运行一条非交互 Bash 命令。300 毫秒内返回结果，否则转后台并返回命令编号，退出后自动回报。不要轮询、重复启动或另开 sleep 等它。timeout 单位秒，默认 1800。title 简短说明目的，不含密钥。",
       parameters: Type.Object({
         command: Type.String({ minLength: 1 }),
         title: Type.Optional(Type.String({ maxLength: 100 })),

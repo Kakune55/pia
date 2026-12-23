@@ -313,11 +313,20 @@ export class Inbox {
     ]);
   }
 
-  finish(id: number, text: string) {
+  finish(id: number, text: string, consumedJobs?: ReadonlySet<number>) {
     return this.db.transaction(() => {
       if (!this.db.query("SELECT 1 FROM inbox WHERE id=? AND state='running'").get(id)) return;
       this.db.run("DELETE FROM inbox WHERE state='running'");
-      return this.reply(text);
+      const ids = this.reply(text);
+      if (ids.length && consumedJobs?.size) {
+        for (const job of consumedJobs)
+          this.db.run(
+            `DELETE FROM reports WHERE taskId=0 AND state='pending'
+            AND json_extract(body,'$.state')='completed' AND json_extract(body,'$.id')=?`,
+            [job],
+          );
+      }
+      return ids;
     })();
   }
 

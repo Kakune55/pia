@@ -129,6 +129,77 @@ test("blocked Telegram Bash never enters the job queue", async () => {
   }
 });
 
+test("a foreground answer consumes only its own already-read successful completion", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home: dir,
+    role: "assistant",
+    manager: localSession(dir),
+    model: main.getModel(),
+    extensions: [(pi) => pi.registerProvider(main.provider), terminalTools(terminal)],
+  });
+  const stop = new AbortController();
+  const sent: string[] = [];
+  let callback = "";
+  try {
+    await runtime.session.bindExtensions({});
+    main.setResponses([
+      reply(
+        fauxToolCall("bash", {
+          command: "until test -f release; do sleep .05; done; printf found",
+          timeout: 3,
+        }),
+        { stopReason: "toolUse" },
+      ),
+      async () => {
+        const wake = terminal.onReport;
+        terminal.onReport = () => {
+          wake?.();
+          event.resolve();
+        };
+        writeFileSync(join(dir, "release"), "");
+        await event.promise;
+        return reply(fauxToolCall("terminal_read", { id: 1 }), { stopReason: "toolUse" });
+      },
+      () => {
+        inbox.report(0, JSON.stringify({ id: 2, state: "failed", output: "other failure" }));
+        return reply("found");
+      },
+      (ctx) => {
+        callback = JSON.stringify(ctx.messages.at(-1));
+        return reply("other failure");
+      },
+    ]);
+    inbox.accept([message(1, "search")], 0);
+    await runTelegram(
+      {
+        poll: async (_, signal) =>
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(Error("closed"))),
+          ),
+        async send(_, text) {
+          sent.push(text);
+          if (sent.length === 2) stop.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(4000)]),
+      undefined,
+      terminal,
+    );
+    expect(terminal.read(1).state).toBe("completed");
+    expect(sent).toEqual(["found", "other failure"]);
+    expect(callback).toContain("other failure");
+    expect(callback).not.toContain("found");
+    expect(inbox.claimReports()).toEqual([]);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 const longRun = process.env.PIA_LONG_TEST === "1";
 test(
   "Telegram Bash returns before exit, answers another message, then reports completion",

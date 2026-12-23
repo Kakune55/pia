@@ -174,6 +174,9 @@ export async function runTelegram(
   }
   let cancelled = false;
   let userTurn = false;
+  // A successful foreground answer can consume final results it already saw.
+  const startedJobs = new Set<number>();
+  const readJobs = new Set<number>();
   let source = "assistant";
   const identifiers: Record<string, string> = {
     task_create: "task",
@@ -187,6 +190,12 @@ export async function runTelegram(
     if (event.type === "tool_execution_end") {
       const type = identifiers[event.toolName];
       const id = event.result?.details?.id;
+      if (userTurn && !event.isError && Number.isSafeInteger(id)) {
+        const state = event.result.details.state;
+        if (event.toolName === "bash" && state === "running") startedJobs.add(id);
+        if (event.toolName === "terminal_read" && state === "completed" && startedJobs.has(id))
+          readJobs.add(id);
+      }
       console.info(
         `pia: ${source} tool ${event.toolName} ${event.isError ? "failed" : "finished"}${type && Number.isSafeInteger(id) ? ` -> ${type} ${id}` : ""}`,
       );
@@ -277,6 +286,8 @@ export async function runTelegram(
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       const started = performance.now();
       cancelled = false;
+      startedJobs.clear();
+      readJobs.clear();
       userTurn = !!user;
       let reply: string | undefined;
       if (user?.attachments) {
@@ -302,6 +313,15 @@ export async function runTelegram(
         }
       } else reply = await answer(session, user?.text ?? reports);
       userTurn = false;
+      const last = session.messages.at(-1);
+      const consumed =
+        last?.role === "assistant" &&
+        last.stopReason === "stop" &&
+        reply &&
+        reply === session.getLastAssistantText()?.trim() &&
+        !steered.length
+          ? readJobs
+          : undefined;
       await submitting;
       submitting = undefined;
       // A message may have arrived between the final model response and
@@ -323,6 +343,7 @@ export async function runTelegram(
         ? inbox.finish(
             user.id,
             reply ?? "这次执行没有正常完成。部分操作可能已执行，继续前请先核对进度。",
+            consumed,
           )
         : inbox.finishReports(
             reply === "[silent]"
