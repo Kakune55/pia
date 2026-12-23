@@ -4,7 +4,14 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
-const sensitive = ["auth.json", "telegram.env", "models.json"];
+const sensitive = [
+  "auth.json",
+  "telegram.env",
+  "models.json",
+  "wechat.json",
+  "wechat.sqlite",
+  "wechat.sqlite-journal",
+];
 
 function absolute(path: string, cwd: string) {
   return resolve(cwd, path.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir()));

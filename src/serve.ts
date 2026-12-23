@@ -4,6 +4,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments } from "./attachments";
+import { type Channel, ChannelError, type Update } from "./channel";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
@@ -11,8 +12,9 @@ import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
-import { Telegram, TelegramError, telegramConfig } from "./telegram";
+import { Telegram, telegramConfig } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
+import { localPeer, Wechat, wechatAccount } from "./wechat";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
 class Wakeup {
@@ -93,11 +95,14 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
 }
 
 // Only retry idempotent reads. Sending a message has its own delivery policy.
-export async function telegramRead<T>(
+export { channelRead as telegramRead };
+
+async function channelRead<T>(
   operation: "getMe" | "poll",
   signal: AbortSignal,
   read: () => Promise<T>,
   onRetry?: () => void,
+  channel = "Telegram",
 ) {
   let backoff = 1;
   while (!signal.aborted) {
@@ -106,14 +111,14 @@ export async function telegramRead<T>(
     } catch (error) {
       if (signal.aborted) return;
       if (
-        !(error instanceof TelegramError) ||
+        !(error instanceof ChannelError) ||
         (error.code && error.code < 500 && error.code !== 429)
       )
         throw error;
       const seconds = error.retryAfter ?? backoff;
       onRetry?.();
       console.warn(
-        `pia: Telegram ${operation} failed (${error.reason ?? error.code}), retry in ${seconds}s`,
+        `pia: ${channel} ${operation} failed (${error.reason ?? error.code}), retry in ${seconds}s`,
       );
       await pause(Math.min(seconds, 604800) * 1000, undefined, { signal }).catch(() => {});
       backoff = Math.min(30, backoff * 2);
@@ -121,9 +126,9 @@ export async function telegramRead<T>(
   }
 }
 
-export async function runTelegram(
-  api: Pick<Telegram, "poll" | "send"> &
-    Partial<Pick<Telegram, "typing" | "download" | "sendDocument">>,
+export { runChannel as runTelegram };
+export async function runChannel(
+  api: Channel,
   owner: number,
   session: AgentSession,
   inbox: Inbox,
@@ -233,22 +238,26 @@ export async function runTelegram(
 
   async function receive() {
     while (!closed.aborted) {
-      const updates = await telegramRead(
+      const updates = await channelRead(
         "poll",
         closed,
         () => api.poll(inbox.offset, closed),
         () => {
           inbox.pollFailures++;
         },
+        inbox.channel,
       );
       if (closed.aborted || !updates) continue;
       if (inbox.pollFailures)
-        console.info(`pia: Telegram polling recovered after ${inbox.pollFailures} failures`);
+        console.info(
+          `pia: ${inbox.channel} polling recovered after ${inbox.pollFailures} failures`,
+        );
       inbox.pollFailures = 0;
       inbox.lastPoll = Date.now();
-      if (!updates.length) continue;
+      if (Array.isArray(updates) && !updates.length) continue;
       const minId = inbox.offset;
-      const cancel = inbox.accept(updates, Date.now(), tasks, terminal);
+      const consume = (batch: Update[]) => inbox.accept(batch, Date.now(), tasks, terminal);
+      const cancel = Array.isArray(updates) ? consume(updates) : updates.accept(consume);
       if (cancel) cancelTurn();
       else if (userTurn && !cancelled && session.isStreaming) {
         submitting = steer(minId);
@@ -305,7 +314,7 @@ export async function runTelegram(
             reply = await answer(session, `${user.text}\n\n${media.notes}`, media.images);
         } catch (error) {
           reply =
-            error instanceof TelegramError && error.code === 413
+            error instanceof ChannelError && error.code === 413
               ? "这批附件超过 20 MiB，未执行本批请求。请拆分或压缩后重发。"
               : "附件下载或保存失败，未执行本批请求。请重新发送附件和说明。";
         } finally {
@@ -374,9 +383,9 @@ export async function runTelegram(
       try {
         const started = performance.now();
         const payload = inbox.payload(next.id);
-        let sent: { message_id: number };
+        let sent: { message_id: number | string };
         if (payload?.name && payload.data) {
-          if (!api.sendDocument) throw new TelegramError(400);
+          if (!api.sendDocument) throw new ChannelError(400);
           sent = await api.sendDocument(owner, payload.name, payload.data, closed);
         } else
           sent = await api.send(
@@ -387,10 +396,10 @@ export async function runTelegram(
           );
         inbox.delivery(next.id, "sent", sent.message_id);
         console.info(
-          `pia: outbox ${next.id} -> Telegram message ${sent.message_id} delivered sendMs=${Math.round(performance.now() - started)}`,
+          `pia: outbox ${next.id} -> ${inbox.channel} message ${sent.message_id} delivered sendMs=${Math.round(performance.now() - started)}`,
         );
       } catch (error) {
-        if (!(error instanceof TelegramError)) throw error;
+        if (!(error instanceof ChannelError)) throw error;
         if (error.code === 429) {
           inbox.rateLimited(next.id, error.retryAfter ?? 5);
           console.warn(`pia: outbox ${next.id} rate limited; delivery deferred`);
@@ -429,16 +438,85 @@ export async function runTelegram(
 
 export async function serve(home: string, signal: AbortSignal) {
   if (!Bun.which("rg")) console.warn("pia: ripgrep unavailable; memory_search requires rg");
+  const { cwd } = prepareHome(home);
+  process.chdir(cwd);
+  const stop = new AbortController();
+  const closed = AbortSignal.any([stop.signal, signal]);
+  const telegram = !!process.env.PIA_TELEGRAM_TOKEN;
+  const main = telegram ? serveTelegram(home, closed) : undefined;
+  async function wechat() {
+    const account = wechatAccount(home);
+    if (!account) {
+      if (!telegram) throw Error("请先配置 Telegram 或运行 pia wechat login。");
+      return;
+    }
+    const root = join(home, "wechat");
+    const inbox = new Inbox(join(home, "wechat.sqlite"), localPeer, "微信");
+    try {
+      const api = new Wechat(inbox, account);
+      const tasks = new TaskManager(home, inbox);
+      const terminal = new Terminal(inbox, cwd);
+      const runtime = await openRuntime({
+        home,
+        role: "assistant",
+        manager: SessionManager.continueRecent(cwd, join(home, "sessions", "wechat")),
+        extensions: [
+          assistantTools(tasks),
+          scheduleTools(inbox.schedules),
+          terminalTools(terminal),
+          (pi) => {
+            pi.on("before_agent_start", async (e) => {
+              e.systemPromptOptions.appendSystemPrompt +=
+                "\n当前是微信个人私聊，只能收发文字。不要声称能收发附件或操作 Telegram。任务和提醒只在当前渠道汇报。主动消息受微信会话有效期限制。";
+            });
+          },
+        ],
+      });
+      try {
+        const session = runtime.session;
+        await session.bindExtensions({});
+        if (!session.model) throw Error("未配置模型");
+        const closeAdmin = startAdmin(root, session, inbox, tasks, terminal);
+        try {
+          console.info("pia: 微信 polling started");
+          await runChannel(api, localPeer, session, inbox, closed, tasks, terminal);
+        } finally {
+          await closeAdmin();
+        }
+      } finally {
+        await runtime.dispose();
+      }
+    } finally {
+      inbox.close();
+    }
+  }
+  const wx = wechat().catch((error) => {
+    if (closed.aborted) return;
+    const reason =
+      error instanceof ChannelError && error.code === 401
+        ? "登录失效，需重新扫码"
+        : "请检查配置、绑定和网络";
+    console.error(`pia: 微信渠道停止，${reason}`);
+    if (!telegram) throw Error("无法运行微信渠道。");
+  });
+  try {
+    await Promise.all([main, wx]);
+  } finally {
+    stop.abort();
+    await Promise.allSettled([main, wx]);
+  }
+}
+
+async function serveTelegram(home: string, signal: AbortSignal) {
   const { token, owner, proxy } = telegramConfig(process.env);
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
   const api = new Telegram(token, fetch, proxy);
-  const bot = await telegramRead("getMe", signal, () => api.me(signal));
+  const bot = await channelRead("getMe", signal, () => api.me(signal));
   if (!bot || signal.aborted) return;
   const { cwd, sessions } = prepareHome(home);
   const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner);
   try {
-    process.chdir(cwd);
     const manager = SessionManager.continueRecent(
       cwd,
       join(sessions, `telegram-${bot.id}-${owner}`),
@@ -488,7 +566,7 @@ export async function serve(home: string, signal: AbortSignal) {
         );
       }
       try {
-        await runTelegram(api, owner, session, inbox, signal, tasks, terminal, events);
+        await runChannel(api, owner, session, inbox, signal, tasks, terminal, events);
       } finally {
         await Promise.allSettled([stopAdmin?.(), webhook?.stop(true)]);
       }

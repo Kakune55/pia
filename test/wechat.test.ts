@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { credentialPath } from "../src/guard";
+import { Inbox } from "../src/inbox";
+import { runChannel } from "../src/serve";
+import { localSession, openRuntime } from "../src/session";
+import { localPeer, pairWechat, Wechat, wechatAccount } from "../src/wechat";
+
+const account = {
+  owner: "user@im.wechat",
+  bot: "bot@im.bot",
+  token: "fake-token",
+  base: "https://ilinkai.weixin.qq.com",
+};
+const message = {
+  message_id: "12345678901234567891",
+  message_type: 1,
+  from_user_id: account.owner,
+  to_user_id: account.bot,
+  context_token: "sample-context",
+  item_list: [{ type: 1, text_item: { text: "hello" }, ref_msg: { title: "quote" } }],
+};
+const signal = new AbortController().signal;
+const original = process.env.PI_CODING_AGENT_DIR;
+let home: string;
+let inbox: Inbox;
+function open() {
+  return new Inbox(join(home, "wechat.sqlite"), localPeer, "微信");
+}
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "pia-wechat-"));
+  process.env.PI_CODING_AGENT_DIR = home;
+  inbox = open();
+});
+afterEach(() => {
+  inbox.close();
+  if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = original;
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("QR pairing uses the verified scanner and rejects untrusted credential destinations", async () => {
+  const confirmed = {
+    status: "confirmed",
+    bot_token: account.token,
+    ilink_user_id: account.owner,
+    ilink_bot_id: account.bot,
+  };
+  const qr = { qrcode: "code&test", qrcode_img_content: "https://example.invalid/qr" };
+  const urls: string[] = [];
+  let display = "";
+  const rows = [qr, { status: "need_verifycode" }, confirmed];
+  const result = await pairWechat(
+    async (url, init) => {
+      expect(init.redirect).toBe("error");
+      urls.push(url);
+      return Response.json(rows.shift());
+    },
+    (url) => {
+      display = url;
+    },
+    async () => "123456",
+    signal,
+  );
+  expect(display).toBe(qr.qrcode_img_content);
+  expect(urls[2]).toEndWith("qrcode=code%26test&verify_code=123456");
+  expect(result).toEqual(account);
+  for (const bad of [
+    { ...confirmed, baseurl: "https://weixin.qq.com.example.org" },
+    { ...confirmed, ilink_user_id: undefined },
+    { status: "scaned_but_redirect", redirect_host: "attacker.invalid" },
+  ]) {
+    const replies = [qr, bad];
+    await expect(
+      pairWechat(
+        async () => Response.json(replies.shift()),
+        () => {},
+        async () => "",
+        signal,
+      ),
+    ).rejects.toThrow();
+  }
+  const file = join(home, "wechat.json");
+  writeFileSync(file, JSON.stringify(account), { mode: 0o600 });
+  expect(wechatAccount(home)).toEqual(account);
+  expect(credentialPath(home, file)).toBe(true);
+  expect(credentialPath(home, join(home, "wechat.sqlite"))).toBe(true);
+  chmodSync(file, 0o644);
+  expect(() => wechatAccount(home)).toThrow();
+});
+
+test("iLink cursor, deduplication and context commit together across restart and reject other peers", async () => {
+  const cursors: string[] = [];
+  const received = [
+    message,
+    { ...message, message_id: "12345678901234567892" },
+    { ...message, from_user_id: "someone", context_token: "bad" },
+    { ...message, to_user_id: "other", context_token: "bad" },
+    { ...message, group_id: "group", context_token: "bad" },
+    { ...message, message_type: 2, context_token: "bad" },
+  ];
+  const request = async (_url: string, init: RequestInit) => {
+    cursors.push(JSON.parse(String(init.body)).get_updates_buf);
+    return new Response(
+      JSON.stringify({ ret: 0, msgs: received, get_updates_buf: "next" }).replace(
+        /"(\d{20})"/g,
+        "$1",
+      ),
+    );
+  };
+  const api = new Wechat(inbox, account, request);
+  const batch = await api.poll(0, signal);
+  expect(() =>
+    batch.accept((updates) => {
+      inbox.accept(updates, 0);
+      throw Error("rollback");
+    }),
+  ).toThrow("rollback");
+  expect(inbox.offset).toBe(0);
+  (await api.poll(0, signal)).accept((updates) => inbox.accept(updates, 0));
+  inbox.close();
+  inbox = open();
+  const resumed = new Wechat(inbox, account, request);
+  (await resumed.poll(inbox.offset, signal)).accept((updates) => inbox.accept(updates, 0));
+  expect(cursors).toEqual(["", "", "next"]);
+  expect(inbox.offset).toBe(3);
+  const input = inbox.nextBatch();
+  expect(input).toMatchObject({ id: 1 });
+  expect(JSON.stringify(input).match(/hello/g)).toHaveLength(2);
+  expect(JSON.stringify(input)).toContain("引用资料");
+  expect(JSON.stringify(input)).not.toContain("sample-context");
+  expect(inbox.db.query("select context from wechat").get()).toEqual({
+    context: message.context_token,
+  });
+  expect(() => new Wechat(inbox, { ...account, owner: "changed" }, request)).toThrow();
+});
+
+test("no false success on expired login, missing receipt or invalid message identity", async () => {
+  const responses = [
+    { ret: -14 },
+    { ret: 0, msgs: [{ ...message, context_token: null }], get_updates_buf: "bad" },
+    { ret: 0, msgs: [message], get_updates_buf: "ok" },
+    { ret: 0 },
+  ];
+  const api = new Wechat(inbox, account, async () => Response.json(responses.shift()));
+  await expect(api.poll(0, signal)).rejects.toMatchObject({ code: 401 });
+  await expect(api.poll(0, signal)).rejects.toMatchObject({ code: 0 });
+  expect(inbox.offset).toBe(0);
+  (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  await expect(api.send(localPeer, "reply")).rejects.toMatchObject({ reason: "missing receipt" });
+});
+
+test("the shared Pi loop sends only to the bound WeChat peer with its saved context", async () => {
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider)],
+  });
+  const stop = new AbortController();
+  const sent: unknown[] = [];
+  const api = new Wechat(inbox, account, async (url, init) => {
+    if (url.endsWith("/getupdates")) {
+      if (!JSON.parse(String(init.body)).get_updates_buf)
+        return Response.json({ ret: 0, msgs: [message], get_updates_buf: "saved" });
+      return new Promise<never>((_, reject) =>
+        init.signal?.addEventListener("abort", () => reject(Error("closed"))),
+      );
+    }
+    sent.push(JSON.parse(String(init.body)).msg);
+    stop.abort();
+    return new Response('{"ret":0,"message_id":18446744073709551614}');
+  });
+  try {
+    await runtime.session.bindExtensions({});
+    faux.setResponses([fauxAssistantMessage("你好")]);
+    (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+    await runChannel(
+      api,
+      localPeer,
+      runtime.session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      to_user_id: account.owner,
+      context_token: message.context_token,
+      item_list: [{ type: 1, text_item: { text: "你好" } }],
+    });
+    expect(inbox.receipts()).toContain("微信 #wx:18446744073709551614");
+    expect(JSON.stringify(runtime.session.messages)).not.toContain(message.context_token);
+  } finally {
+    await runtime.dispose();
+  }
+});

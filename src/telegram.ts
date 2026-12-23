@@ -1,34 +1,7 @@
+import { type Channel, ChannelError, type Update } from "./channel";
 import type { Entity } from "./format";
 
-type RemoteFile = { file_id: string; file_size?: number };
-export interface Attachment {
-  messageId: number;
-  fileId: string;
-  name?: string;
-  size?: number;
-  photo: boolean;
-}
-
-export interface Update {
-  update_id: number;
-  message?: {
-    message_id: number;
-    forward_origin?: unknown;
-    chat: { id: number; type: string };
-    from?: { id: number; is_bot: boolean };
-    text?: string;
-    photo?: (RemoteFile & { width: number; height: number })[];
-    document?: RemoteFile & { file_name?: string };
-    caption?: string;
-    quote?: { text: string };
-    reply_to_message?: {
-      message_id: number;
-      text?: string;
-      caption?: string;
-      document?: { file_name?: string };
-    };
-  };
-}
+export type { Attachment, Update } from "./channel";
 
 export function telegramConfig(env: Record<string, string | undefined>) {
   const token = env.PIA_TELEGRAM_TOKEN ?? "";
@@ -46,13 +19,12 @@ export function telegramConfig(env: Record<string, string | undefined>) {
   return { token, owner: Number(owner), proxy };
 }
 
-export class TelegramError extends Error {
-  constructor(
-    readonly code: number,
-    readonly retryAfter?: number,
-    readonly reason?: string,
-  ) {
+export class TelegramError extends ChannelError {
+  constructor(code: number, retryAfter?: number, reason?: string) {
     super(
+      code,
+      retryAfter,
+      reason,
       code
         ? `Telegram API error ${code}`
         : "Telegram transport failure: check DNS, TLS and PIA_TELEGRAM_PROXY",
@@ -60,7 +32,7 @@ export class TelegramError extends Error {
   }
 }
 
-export class Telegram {
+export class Telegram implements Channel {
   constructor(
     private readonly token: string,
     private readonly request: (

@@ -1,0 +1,65 @@
+import type { Entity } from "./format";
+
+// The first adapter was Telegram; keep its field names for wire compatibility.
+type RemoteFile = { file_id: string; file_size?: number };
+export interface Attachment {
+  messageId: number;
+  fileId: string;
+  name?: string;
+  size?: number;
+  photo: boolean;
+}
+
+export interface Update {
+  update_id: number;
+  message?: {
+    message_id: number;
+    forward_origin?: unknown;
+    chat: { id: number; type: string };
+    from?: { id: number; is_bot: boolean };
+    text?: string;
+    photo?: (RemoteFile & { width: number; height: number })[];
+    document?: RemoteFile & { file_name?: string };
+    caption?: string;
+    quote?: { text: string };
+    reply_to_message?: {
+      message_id: number;
+      text?: string;
+      caption?: string;
+      document?: { file_name?: string };
+    };
+  };
+}
+
+// Adapters with an opaque cursor can commit it in the same transaction as
+// normalized inputs. Numeric cursors are already handled by Inbox.accept.
+export interface IncomingBatch {
+  accept(consume: (updates: Update[]) => boolean): boolean;
+}
+export interface Channel {
+  poll(offset: number, signal: AbortSignal): Promise<Update[] | IncomingBatch>;
+  send(
+    owner: number,
+    text: string,
+    entities?: Entity[],
+    signal?: AbortSignal,
+  ): Promise<{ message_id: number | string }>;
+  typing?(owner: number, signal: AbortSignal): Promise<boolean>;
+  download?(fileId: string, limit: number, signal: AbortSignal): Promise<Buffer>;
+  sendDocument?(
+    owner: number,
+    name: string,
+    data: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<{ message_id: number | string }>;
+}
+export class ChannelError extends Error {
+  constructor(
+    readonly code: number,
+    readonly retryAfter?: number,
+    readonly reason?: string,
+    message = "Channel request failed",
+  ) {
+    super(message);
+  }
+}

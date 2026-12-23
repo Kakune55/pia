@@ -258,7 +258,7 @@ export class Schedules {
       FROM reminder_delivery LEFT JOIN outbox ON message=id ORDER BY message DESC LIMIT 10`)
       .all();
     const states: Record<string, string> = {
-      sent: "Telegram 已确认接收（不代表已读）",
+      sent: `${this.inbox.channel} 已确认接收（不代表已读）`,
       pending: "等待发送",
       sending: "发送中",
       failed: "发送失败",

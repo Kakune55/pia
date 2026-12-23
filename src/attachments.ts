@@ -4,9 +4,10 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { Attachment, Channel } from "./channel";
 import { credentialPath } from "./guard";
 import type { Inbox } from "./inbox";
-import { type Attachment, type Telegram, TelegramError } from "./telegram";
+import { TelegramError } from "./telegram";
 
 const batchLimit = 20 * 1024 * 1024;
 const visionLimit = 8 * 1024 * 1024;
@@ -87,7 +88,7 @@ function imageType(data: Buffer) {
 }
 
 export async function prepareAttachments(
-  api: Pick<Telegram, "download">,
+  api: Required<Pick<Channel, "download">>,
   cwd: string,
   files: Attachment[],
   vision: boolean,

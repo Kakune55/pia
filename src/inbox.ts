@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
+import type { Attachment, Update } from "./channel";
 import { type Entity, formatReply, sliceEntities } from "./format";
 import { Schedules } from "./schedules";
-import type { Attachment, Update } from "./telegram";
 import type { Terminal } from "./terminal";
 
 type Input = { id: number; body: string; received: number; attachment: string | null };
@@ -28,6 +28,7 @@ export class Inbox {
   constructor(
     file: string,
     private readonly owner: number,
+    readonly channel: "Telegram" | "微信" = "Telegram",
   ) {
     const db = new Database(file, { create: true, strict: true });
     this.db = db;
@@ -191,7 +192,7 @@ export class Inbox {
                 photo: !!photo,
               }
             : undefined;
-          console.info(`pia: Telegram input ${m.message_id} -> update ${id}`);
+          console.info(`pia: ${this.channel} input ${m.message_id} -> update ${id}`);
           this.db.run(
             "INSERT INTO inbox(id,body,received,state,attachment) VALUES (?, ?, ?, 'pending',?)",
             [
@@ -229,7 +230,7 @@ export class Inbox {
     const { sendAfter } = this.db
       .query<{ sendAfter: number }, []>("SELECT sendAfter FROM channel")
       .get() ?? { sendAfter: 0 };
-    return `Telegram 轮询：${last}${this.pollFailures ? ` · 连续失败 ${this.pollFailures} 次，正在重试` : ""}${sendAfter > now ? ` · 发送限流剩余 ${Math.ceil((sendAfter - now) / 1000)} 秒` : ""}`;
+    return `${this.channel} 轮询：${last}${this.pollFailures ? ` · 连续失败 ${this.pollFailures} 次，正在重试` : ""}${sendAfter > now ? ` · 发送限流剩余 ${Math.ceil((sendAfter - now) / 1000)} 秒` : ""}`;
   }
 
   deliveryStatus(id: number) {
@@ -262,11 +263,11 @@ export class Inbox {
 
   receipts() {
     return this.db
-      .query<{ message: number; telegram: number }, []>(
+      .query<{ message: number; telegram: number | string }, []>(
         "SELECT message,telegram FROM receipts ORDER BY sent DESC,message DESC LIMIT 10",
       )
       .all()
-      .map((r) => `发件箱 #${r.message} → Telegram #${r.telegram}`)
+      .map((r) => `发件箱 #${r.message} → ${this.channel} #${r.telegram}`)
       .join("\n");
   }
 
@@ -385,7 +386,7 @@ export class Inbox {
   notify(text: string, reminder?: { id: number; due: number }, entities: Entity[] = []) {
     const ids: number[] = [];
     for (let start = 0; start < text.length; ) {
-      let end = Math.min(start + 4000, text.length);
+      let end = Math.min(start + (this.channel === "微信" ? 1800 : 4000), text.length);
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
       const chunk = text.slice(start, end);
       if (chunk.trim()) {
@@ -462,7 +463,11 @@ export class Inbox {
     })();
   }
 
-  delivery(id: number, state: "sent" | "pending" | "unknown" | "failed", telegramId?: number) {
+  delivery(
+    id: number,
+    state: "sent" | "pending" | "unknown" | "failed",
+    telegramId?: number | string,
+  ) {
     if (state === "sent") {
       this.db.transaction(() => {
         if (telegramId !== undefined) {
