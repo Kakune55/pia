@@ -6,6 +6,10 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
 const sensitive = [
   "auth.json",
+  "mcp.json",
+  "mcp.json.tmp",
+  "mcp-auth.json",
+  "mcp.log",
   "telegram.env",
   "models.json",
   "qq.json",

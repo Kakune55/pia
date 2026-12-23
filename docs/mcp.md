@@ -1,0 +1,51 @@
+# 联网搜索与 MCP
+
+主助理和 Worker 共用 `$PIA_HOME/mcp.json`（默认 `~/.pia/mcp.json`）。首次启动或管理 MCP 时，pia 只在文件不存在时写入预设。已有文件会保留，移除的条目不会随升级恢复。想关闭全部服务，可以保留 `{"mcpServers":{}}`，或在启动时设置 `PIA_NO_MCP=1`。
+
+| 服务 | 默认 | 用途 |
+| --- | --- | --- |
+| [Exa](https://docs.exa.ai/reference/exa-mcp) | 开启 | 搜索公开网页、提取网页正文。预设地址只请求 `web_search_exa` 和 `web_fetch_exa`。 |
+| [Context7](https://context7.com/) | 关闭 | 查询软件库文档和代码示例。 |
+
+启动会话时 Pi 连接启用的服务，获取工具列表。调用工具时，查询词、网址或其他参数会发送给对应服务。不要在查询中包含私聊原文、内部地址或凭据。仅添加信任的服务，本地 stdio 配置会以运行账户的权限启动程序。
+
+## 管理
+
+```sh
+pia mcp list                 # 只看文件配置
+pia mcp status               # 同时查看各在线渠道主助理已注册的工具
+pia mcp disable exa
+pia mcp enable context7
+pia mcp add                  # 交互添加 HTTP 服务
+pia mcp add docs https://example.com/mcp
+pia mcp remove docs
+```
+
+源码运行将 `pia` 换成 `bun run pia`。**改动由新启动的会话读取**，已有会话会继续使用原连接。等任务空闲后执行 `systemctl restart pia`，本地终端退出后再打开。重启保留聊天记录。禁用的服务不会连接。`status` 显示已注册的工具，不主动测试远端是否可用；连接中、认证失败或没有工具时可能为空。可在本地 pia 终端输入 `/mcp` 查看该终端的连接状态、登录或重连。
+
+## 手动配置
+
+沿用 [Pi MCP 配置](https://pi.dev/schemas/mcp.schema.json)，使用严格 JSON。下面是带可选密钥的条目示例。把需要的 `headers` 合并到已有条目，并确保相应环境变量对服务可见。无需认证时请省略 `headers`。
+
+```json
+{
+  "mcpServers": {
+    "exa": {
+      "url": "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+      "enabled": true,
+      "exposure": "direct",
+      "headers": { "x-api-key": "${EXA_API_KEY}" }
+    },
+    "context7": {
+      "url": "https://mcp.context7.com/mcp",
+      "enabled": false,
+      "exposure": "deferred",
+      "headers": { "CONTEXT7_API_KEY": "${CONTEXT7_API_KEY}" }
+    }
+  }
+}
+```
+
+Exa 直连 IPv4 可尝试免密钥使用，有免费限额；代理、IPv6 或超过限额时可能需要认证。使用自己的密钥前请核对计费。不要把密钥放入命令行或 URL。保护好 `mcp.json`、`mcp-auth.json` 和 `mcp.log`。
+
+`direct` 直接向模型提供工具；首轮最多等连接 1.2 秒，之后连接成功的工具可在后续请求使用。`deferred` 由模型通过 `tool_search` 按需发现，适合工具多的服务。命令行添加默认用 `deferred`。手写条目省略 `exposure` 时沿用 Pi 的 `codemode` 默认值。

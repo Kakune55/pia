@@ -9,6 +9,7 @@ import type { Terminal } from "./terminal";
 
 export const queries = [
   "status",
+  "mcp-tools",
   "tasks",
   "jobs",
   "schedules",
@@ -23,7 +24,7 @@ const socket = (home: string) => join(home, "run", "admin.sock");
 // contend with its exclusive lock and run crash recovery.
 export function startAdmin(
   home: string,
-  session: Pick<AgentSession, "model" | "sessionId">,
+  session: Pick<AgentSession, "model" | "sessionId"> & Partial<Pick<AgentSession, "getAllTools">>,
   inbox: Inbox,
   tasks: TaskManager,
   terminal: Terminal,
@@ -58,6 +59,14 @@ export function startAdmin(
         return events.handle(request, true);
       if (request.method !== "GET") return new Response(null, { status: 405 });
       switch (path) {
+        case "/mcp-tools": {
+          const names =
+            session
+              .getAllTools?.()
+              .map((t) => t.name)
+              .filter((n) => /^mcp__[a-zA-Z0-9_]+__[\w]+$/.test(n)) ?? [];
+          return new Response(names.sort().join(", ") || "暂无工具");
+        }
         case "/status": {
           const counts = inbox.db
             .query<
@@ -152,7 +161,14 @@ export async function doctor(home: string) {
   ];
   for (const tool of ["bash", "rg", "fd", "journalctl"])
     lines.push(`${tool}: ${Bun.which(tool) ?? "未找到"}`);
-  for (const name of ["auth.json", "models.json", "settings.json", "telegram.env"]) {
+  for (const name of [
+    "auth.json",
+    "models.json",
+    "settings.json",
+    "telegram.env",
+    "mcp.json",
+    "mcp-auth.json",
+  ]) {
     const info = lstatSync(join(home, name), { throwIfNoEntry: false });
     lines.push(
       `${name}: ${!info ? "未找到（也可使用环境变量或默认值）" : !info.isFile() ? "非常规文件" : info.mode & 0o077 ? "建议收紧权限到 600" : "权限正常"}`,

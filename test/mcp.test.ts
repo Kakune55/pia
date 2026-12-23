@@ -1,0 +1,205 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { credentialPath } from "../src/guard";
+import { initMcp, mcpCLI } from "../src/mcp";
+import { localSession, openRuntime } from "../src/session";
+
+let home: string, file: string;
+const old = process.env.PI_CODING_AGENT_DIR;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "pia-mcp-"));
+  file = join(home, "mcp.json");
+  process.env.PI_CODING_AGENT_DIR = home;
+});
+afterEach(() => {
+  if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = old;
+  rmSync(home, { recursive: true, force: true });
+});
+const read = () => JSON.parse(readFileSync(file, "utf8"));
+test("MCP presets and CLI preserve custom entries and never print credentials", async () => {
+  const cli = (...args: string[]) => mcpCLI(home, args);
+  expect((await cli("list")).text).toContain("context7 · 停用");
+  expect(read().mcpServers.exa.enabled).toBe(true);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(credentialPath(home, file)).toBe(true);
+  const conf = read();
+  conf.mcpServers.exa.headers = { "x-api-key": "private-key" };
+  conf.extra = 123;
+  writeFileSync(file, JSON.stringify(conf));
+  expect((await cli("disable", "exa")).ok).toBe(true);
+  expect(read().mcpServers.exa.enabled).toBe(false);
+  expect((await cli("enable", "context7")).ok).toBe(true);
+  expect(read().mcpServers.context7.enabled).toBe(true);
+  expect((await cli("add", "my-docs", "https://example.invalid/mcp")).ok).toBe(true);
+  expect((await cli("add", "my_docs", "https://example.invalid/mcp")).ok).toBe(false);
+  expect((await cli("remove", "context7")).ok).toBe(true);
+  initMcp(home);
+  expect(read().mcpServers.context7).toBeUndefined();
+  expect(read().extra).toBe(123);
+  expect(read().mcpServers.exa.headers).toEqual(conf.mcpServers.exa.headers);
+  expect((await cli("status")).text).not.toContain("private-key");
+  writeFileSync(file, "{private-key");
+  expect((await cli("remove", "exa")).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe("{private-key");
+});
+async function runtime(role: "assistant" | "worker", tools?: string[]) {
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const rt = await openRuntime({
+    home,
+    role,
+    manager: localSession(home),
+    model: faux.getModel(),
+    tools,
+    extensions: [(pi) => pi.registerProvider(faux.provider)],
+  });
+  await rt.session.bindExtensions({});
+  return { rt, faux };
+}
+test("native MCP discovers and calls tools for both roles, skips disabled and restricted sessions", async () => {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      requests.push(`${path} ${req.method}`);
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      const { id, method, params } = await req.json();
+      requests.push(`${path} ${method}`);
+      if (id === undefined) return new Response(null, { status: 202 });
+      const result =
+        method === "initialize"
+          ? {
+              protocolVersion: "2025-06-18",
+              serverInfo: { name: "fixture", version: "1" },
+              capabilities: { tools: {} },
+            }
+          : method === "tools/list"
+            ? {
+                tools: [
+                  {
+                    name: "find",
+                    description: "look up",
+                    inputSchema: { type: "object", properties: { q: { type: "string" } } },
+                  },
+                ],
+              }
+            : { content: [{ type: "text", text: `found ${params.arguments.q}` }] };
+      return Response.json(
+        { jsonrpc: "2.0", id, result },
+        { headers: method === "initialize" ? { "Mcp-Session-Id": "test" } : {} },
+      );
+    },
+  });
+  try {
+    const url = server.url.href;
+    writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          demo: { url: `${url}demo`, exposure: "direct" },
+          off: { url: `${url}off`, enabled: false },
+          docs: { url: `${url}docs`, exposure: "deferred" },
+        },
+      }),
+    );
+    for (const role of ["assistant", "worker"] as const) {
+      const { rt, faux } = await runtime(role);
+      try {
+        faux.setResponses([
+          reply(fauxToolCall("mcp__demo__find", { q: "sample" }), { stopReason: "toolUse" }),
+          reply("done"),
+        ]);
+        await rt.session.prompt("lookup");
+        expect(rt.session.getActiveToolNames()).toContain("mcp__demo__find");
+        expect(rt.session.getActiveToolNames()).toContain("tool_search");
+        expect(JSON.stringify(rt.session.messages)).toContain("found sample");
+      } finally {
+        await rt.dispose();
+      }
+    }
+    expect(requests.filter((s) => s === "/demo tools/call")).toHaveLength(2);
+    expect(requests.some((s) => s.startsWith("/off"))).toBe(false);
+    expect(requests).toContain("/demo DELETE");
+    const count = requests.length;
+    const { rt, faux } = await runtime("worker", ["read"]);
+    try {
+      faux.setResponses([reply("ok")]);
+      await rt.session.prompt("hello");
+      expect(requests.length).toBe(count);
+    } finally {
+      await rt.dispose();
+    }
+  } finally {
+    await server.stop(true);
+  }
+});
+test("an unresponsive direct MCP cannot indefinitely block ordinary chat", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) =>
+      new Promise<Response>((resolve) =>
+        req.signal.addEventListener("abort", () => resolve(new Response(null, { status: 503 }))),
+      ),
+  });
+  try {
+    writeFileSync(
+      file,
+      JSON.stringify({ mcpServers: { slow: { url: server.url.href, exposure: "direct" } } }),
+    );
+    const { rt, faux } = await runtime("assistant");
+    try {
+      faux.setResponses([reply("ok")]);
+      await rt.session.prompt("hello");
+      expect(rt.session.getLastAssistantText()).toBe("ok");
+    } finally {
+      await rt.dispose();
+    }
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("interactive MCP add confirms origin and saves a deferred server without connecting", async () => {
+  const steps: [string, string][] = [
+    ["服务名称", "docs\r"],
+    ["服务 URL", "https://example.invalid/mcp\r"],
+    ["工具加载方式", "\r"],
+    ["信任 https://example.invalid", "y"],
+  ];
+  let output = "";
+  const decoder = new TextDecoder();
+  const proc = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "mcp", "add"], {
+    timeout: 6000,
+    env: { HOME: home, PIA_HOME: home, PATH: process.env.PATH, TERM: "xterm-256color" },
+    terminal: {
+      cols: 120,
+      rows: 32,
+      data(term, chunk) {
+        output += decoder.decode(chunk, { stream: true });
+        const step = steps[0];
+        if (step && output.includes(step[0])) {
+          steps.shift();
+          output = "";
+          term.write(step[1]);
+        }
+      },
+    },
+  });
+  try {
+    expect(await proc.exited).toBe(0);
+    expect(steps).toHaveLength(0);
+    expect(read().mcpServers.docs).toEqual({
+      url: "https://example.invalid/mcp",
+      exposure: "deferred",
+      enabled: true,
+    });
+  } finally {
+    proc.terminal?.close();
+  }
+}, 9000);

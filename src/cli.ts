@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { doctor, emit, inspect, queries, requestModel } from "./admin";
+import { initMcp, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelUsage } from "./models";
 import { loginQQ } from "./qq";
 import { serve } from "./serve";
@@ -65,7 +66,28 @@ async function modelCLI(args: string[]) {
   else return usage;
   return requestModel(name === "telegram" ? home : join(home, name), command);
 }
-if (args[0] === "model") {
+if (
+  process.env.PIA_NO_MCP !== "1" &&
+  ((!args.length && process.stdin.isTTY && process.stdout.isTTY) ||
+    (args.length === 1 && args[0] === "serve") ||
+    (args.length === 2 && args[0] === "-p"))
+) {
+  prepareHome(home);
+  try {
+    initMcp(home);
+  } catch {
+    console.warn("pia: 无法初始化 MCP，继续启动。");
+  }
+}
+if (args[0] === "mcp") {
+  prepareHome(home);
+  const result = await mcpCLI(home, args.slice(1));
+  if (result.ok) console.log(result.text);
+  else {
+    console.error(result.text);
+    process.exitCode = 1;
+  }
+} else if (args[0] === "model") {
   try {
     const result = await modelCLI(args.slice(1));
     if (result.ok) {
@@ -189,7 +211,7 @@ if (args[0] === "model") {
   }
 } else {
   console.log(
-    `Usage: pia [serve | model ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}`,
+    `Usage: pia [serve | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }
