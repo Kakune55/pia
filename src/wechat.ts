@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as pause } from "node:timers/promises";
-import { type Channel, ChannelError, type Update } from "./channel";
+import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import type { Inbox } from "./inbox";
 
 // Wire format: Tencent's @tencent-weixin/openclaw-weixin 2.4.10.
@@ -223,9 +223,10 @@ export async function loginWechat(home: string) {
 }
 
 const base_info = { channel_version: version, bot_agent: "pia/1.0" };
+
 // One verified peer per database. These numeric IDs are local queue positions,
 // never WeChat identity or delivery evidence.
-export const localPeer = 1;
+export { localPeer };
 export class Wechat implements Channel {
   constructor(
     private inbox: Inbox,

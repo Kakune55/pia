@@ -4,17 +4,18 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments } from "./attachments";
-import { type Channel, ChannelError, type Update } from "./channel";
+import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
+import { QQ, qqAccount } from "./qq";
 import { scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
 import { Telegram, telegramConfig } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
-import { localPeer, Wechat, wechatAccount } from "./wechat";
+import { Wechat, wechatAccount } from "./wechat";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
 class Wakeup {
@@ -393,6 +394,7 @@ export async function runChannel(
             next.body,
             payload?.entities ? JSON.parse(payload.entities) : undefined,
             closed,
+            next.id,
           );
         inbox.delivery(next.id, "sent", sent.message_id);
         console.info(
@@ -423,7 +425,7 @@ export async function runChannel(
 
   if (!closed.aborted) tasks?.start(() => input.wake());
   if (terminal) terminal.onReport = () => input.wake();
-  const loops = [receive(), schedule(), respond(), deliver()];
+  const loops = [receive(), schedule(), respond(), deliver(), api.connect?.(closed)];
   try {
     await Promise.all(loops);
   } finally {
@@ -444,30 +446,26 @@ export async function serve(home: string, signal: AbortSignal) {
   const closed = AbortSignal.any([stop.signal, signal]);
   const telegram = !!process.env.PIA_TELEGRAM_TOKEN;
   const main = telegram ? serveTelegram(home, closed) : undefined;
-  async function wechat() {
-    const account = wechatAccount(home);
-    if (!account) {
-      if (!telegram) throw Error("请先配置 Telegram 或运行 pia wechat login。");
-      return;
-    }
-    const root = join(home, "wechat");
-    const inbox = new Inbox(join(home, "wechat.sqlite"), localPeer, "微信");
+  async function privateChat(name: "wechat" | "qq") {
+    const account = name === "wechat" ? wechatAccount(home) : qqAccount(home);
+    if (!account) return;
+    const root = join(home, name);
+    const inbox = new Inbox(join(home, `${name}.sqlite`), localPeer, name === "qq" ? "QQ" : "微信");
     try {
-      const api = new Wechat(inbox, account);
+      const api = "appId" in account ? new QQ(inbox, account) : new Wechat(inbox, account);
       const tasks = new TaskManager(home, inbox);
       const terminal = new Terminal(inbox, cwd);
       const runtime = await openRuntime({
         home,
         role: "assistant",
-        manager: SessionManager.continueRecent(cwd, join(home, "sessions", "wechat")),
+        manager: SessionManager.continueRecent(cwd, join(home, "sessions", name)),
         extensions: [
           assistantTools(tasks),
           scheduleTools(inbox.schedules),
           terminalTools(terminal),
           (pi) => {
             pi.on("before_agent_start", async (e) => {
-              e.systemPromptOptions.appendSystemPrompt +=
-                "\n当前是微信个人私聊，只能收发文字。不要声称能收发附件或操作 Telegram。任务和提醒只在当前渠道汇报。主动消息受微信会话有效期限制。";
+              e.systemPromptOptions.appendSystemPrompt += `\n当前是${inbox.channel}个人私聊，只能收发文字。不要声称能收发附件或操作 Telegram。任务和提醒只在当前渠道汇报。主动消息受平台权限和会话有效期限制。`;
             });
           },
         ],
@@ -478,7 +476,7 @@ export async function serve(home: string, signal: AbortSignal) {
         if (!session.model) throw Error("未配置模型");
         const closeAdmin = startAdmin(root, session, inbox, tasks, terminal);
         try {
-          console.info("pia: 微信 polling started");
+          console.info(`pia: ${inbox.channel} started`);
           await runChannel(api, localPeer, session, inbox, closed, tasks, terminal);
         } finally {
           await closeAdmin();
@@ -490,20 +488,24 @@ export async function serve(home: string, signal: AbortSignal) {
       inbox.close();
     }
   }
-  const wx = wechat().catch((error) => {
-    if (closed.aborted) return;
-    const reason =
-      error instanceof ChannelError && error.code === 401
-        ? "登录失效，需重新扫码"
-        : "请检查配置、绑定和网络";
-    console.error(`pia: 微信渠道停止，${reason}`);
-    if (!telegram) throw Error("无法运行微信渠道。");
-  });
+  const channels = (["wechat", "qq"] as const).map((name) =>
+    privateChat(name).catch((error) => {
+      if (closed.aborted) return;
+      const reason =
+        error instanceof ChannelError && error.code === 401
+          ? "登录失效，需重新扫码"
+          : "请检查配置、绑定和网络";
+      console.error(`pia: ${name} 渠道停止，${reason}`);
+    }),
+  );
+  if (main) channels.push(main);
   try {
-    await Promise.all([main, wx]);
+    await Promise.all(channels);
+    if (!closed.aborted)
+      throw Error("没有运行中的渠道，请检查 Telegram 配置或运行 pia wechat login / pia qq login。");
   } finally {
     stop.abort();
-    await Promise.allSettled([main, wx]);
+    await Promise.allSettled(channels);
   }
 }
 

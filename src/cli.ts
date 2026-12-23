@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { doctor, emit, inspect, queries } from "./admin";
+import { loginQQ } from "./qq";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
 import { loginWechat } from "./wechat";
@@ -15,19 +16,21 @@ if (args[0] !== "serve") {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
 }
-if (args[0] === "wechat" && args.length === 2 && args[1] === "login") {
+const im = args[0] === "qq" || args[0] === "wechat" ? args[0] : undefined;
+const label = im === "qq" ? "QQ" : "微信";
+if (im && args.length === 2 && args[1] === "login") {
   prepareHome(home);
   try {
-    await loginWechat(home);
+    await (im === "qq" ? loginQQ : loginWechat)(home);
   } catch {
-    console.error("微信登录未完成。请用交互终端重新扫码，并确认是同一账号。");
+    console.error(`${label}登录未完成。请用交互终端重新扫码，并确认是同一账号。`);
     process.exitCode = 1;
   }
-} else if (args[0] === "wechat" && args.length === 2 && args[1] && queries.includes(args[1])) {
+} else if (im && args.length === 2 && args[1] && queries.includes(args[1])) {
   try {
-    console.log(await inspect(join(home, "wechat"), args[1]));
+    console.log(await inspect(join(home, im), args[1]));
   } catch {
-    console.error("微信渠道未连接。请检查 pia logs 或重新登录。");
+    console.error(`${label}渠道未连接。请检查 pia logs 或重新登录。`);
     process.exitCode = 1;
   }
 } else if (args[0] === "emit" && args[1] && args[2] && args.length <= 4) {
@@ -111,7 +114,7 @@ if (args[0] === "wechat" && args.length === 2 && args[1] === "login") {
   }
 } else {
   console.log(
-    `Usage: pia [serve | wechat login | wechat status | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)`,
+    `Usage: pia [serve | qq login | qq status | wechat login | wechat status | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

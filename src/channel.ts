@@ -36,13 +36,16 @@ export interface Update {
 export interface IncomingBatch {
   accept(consume: (updates: Update[]) => boolean): boolean;
 }
+export const localPeer = 1;
 export interface Channel {
+  connect?(signal: AbortSignal): Promise<void>;
   poll(offset: number, signal: AbortSignal): Promise<Update[] | IncomingBatch>;
   send(
     owner: number,
     text: string,
     entities?: Entity[],
     signal?: AbortSignal,
+    outbox?: number,
   ): Promise<{ message_id: number | string }>;
   typing?(owner: number, signal: AbortSignal): Promise<boolean>;
   download?(fileId: string, limit: number, signal: AbortSignal): Promise<Buffer>;
