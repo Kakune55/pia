@@ -15,6 +15,7 @@ type Input = {
 type Output = { id: number; body: string };
 export type Report = { id: number; taskId: number; body: string };
 interface TaskControls {
+  runningCount?(): number;
   summary(query?: string): string;
   history?: { describe(id: number): string };
   cancel(id: number): string;
@@ -28,6 +29,7 @@ export function batchDelay(first: number, last: number, now: number) {
 export class Inbox {
   readonly db: Database;
   models?: ModelControl;
+  activity?: { started: number; stage: string };
   readonly schedules: Schedules;
   onOutput?: () => void;
   gateway?: string;
@@ -211,16 +213,20 @@ export class Inbox {
           replyText(tasks.cancel(Number(text.slice(8))));
         } else if (text === "/stop" || text === "/cancel") {
           stop = true;
-          this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
-          this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
+          const cleared = this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
+          const reports = this.db.run(
+            "UPDATE reports SET state='interrupted' WHERE state='running'",
+          );
+          const stopped = cleared.changes || reports.changes;
           replyText(
-            "已清空待处理消息并请求停止主会话。后台任务用 /tasks 查看、/cancel 编号 停止；后台命令用 /jobs 查看、/kill 编号 停止。",
+            (stopped ? "已请求停止，待处理消息已清空。" : "当前没有需要停止的回复。") +
+              this.background(tasks, terminal),
           );
         } else if (text === "/status") {
-          replyText(this.status());
+          replyText(this.status() + this.background(tasks, terminal));
         } else if (text === "/start" || text === "/help") {
           replyText(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/model 查看或切换模型\n/thinking 查看或调整思考等级\n/reload 重载当前会话的 Pi 配置和 MCP\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
           );
         } else {
           const reply = m.reply_to_message;
@@ -264,8 +270,21 @@ export class Inbox {
       .get()?.state;
   }
 
+  private background(tasks?: TaskControls, terminal?: Terminal) {
+    const workers = tasks?.runningCount?.() ?? 0;
+    const jobs = terminal?.runningCount() ?? 0;
+    return (
+      (workers ? `\n${workers} 个后台任务运行中（/tasks）。` : "") +
+      (jobs ? `\n${jobs} 条后台命令运行中（/jobs）。` : "")
+    );
+  }
+
   status() {
     const state = this.busy();
+    if (state === "running" && this.activity) {
+      const seconds = Math.floor((performance.now() - this.activity.started) / 1000);
+      return `${this.activity.stage}，已用时 ${seconds} 秒。`;
+    }
     return state === "running"
       ? "正在处理。"
       : state === "pending"
@@ -426,7 +445,7 @@ export class Inbox {
   }
 
   private reply(markdown: string) {
-    const { text, entities } = formatReply(markdown);
+    const { text, entities } = formatReply(markdown, this.channel !== "Telegram");
     return this.notify(text, undefined, entities);
   }
 
@@ -459,6 +478,12 @@ export class Inbox {
     const ids: number[] = [];
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + (this.channel === "Telegram" ? 4000 : 1800), text.length);
+      if (end < text.length) {
+        const min = start + Math.floor((end - start) * 0.75);
+        const paragraph = text.lastIndexOf("\n\n", end - 2);
+        const line = paragraph >= min ? paragraph + 1 : text.lastIndexOf("\n", end - 1);
+        if (line >= min) end = line + 1;
+      }
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
       const chunk = text.slice(start, end);
       if (chunk.trim()) {

@@ -1,5 +1,10 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import {
+  getSupportedThinkingLevels,
+  InMemoryCredentialStore,
+  InMemoryModelsStore,
+} from "@earendil-works/pi-ai";
 import {
   type AgentSession,
   getAgentDir,
@@ -38,6 +43,25 @@ function list(runtime: ModelRuntime, search = "", limit = Infinity) {
 }
 function resolve(runtime: ModelRuntime, id: string) {
   return runtime.getAvailableSnapshot().find((m) => key(m) === id);
+}
+
+export async function modelIds(home: string) {
+  // Avoid creating Pi credential and catalog files just because someone pressed Tab.
+  const authPath = join(home, "auth.json");
+  const runtime = await ModelRuntime.create({
+    authPath,
+    credentials: existsSync(authPath) ? undefined : new InMemoryCredentialStore(),
+    modelsStore: existsSync(join(home, "models-store.json"))
+      ? undefined
+      : new InMemoryModelsStore(),
+    modelsPath: join(home, "models.json"),
+    allowModelNetwork: false,
+  });
+  try {
+    return runtime.getAvailableSnapshot().map(key).sort();
+  } finally {
+    await runtime.dispose();
+  }
 }
 
 // New-session defaults belong to Pi, independent of a running channel or its transcript.

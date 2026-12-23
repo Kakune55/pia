@@ -1,0 +1,71 @@
+function __pia_candidates
+    set -l args (commandline -opc)
+    set -e args[1]
+    if not count $args >/dev/null
+        string split ' ' 'setup uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help -p'
+        return
+    end
+    switch "$args[1]"
+        case completion
+            test (count $args) -eq 1; and printf '%s\n' bash zsh fish
+        case logs
+            test (count $args) -eq 1; and echo -f
+        case channel
+            switch (count $args)
+                case 1
+                    printf '%s\n' telegram qq wechat --help
+                case 2
+                    switch "$args[2]"
+                        case telegram
+                            printf '%s\n' status mcp-tools tasks jobs schedules runs outbox events event-history
+                        case qq wechat
+                            printf '%s\n' login status mcp-tools tasks jobs schedules runs outbox
+                    end
+            end
+        case mcp
+            if test (count $args) -eq 1
+                printf '%s\n' list status add enable disable remove --help
+            else if test (count $args) -eq 2; and contains -- "$args[2]" enable disable remove
+                command pia __complete "$args[2]" 2>/dev/null
+            end
+        case model
+            if test (count $args) -eq 1
+                printf '%s\n' add list default status use thinking --help
+                return
+            end
+            switch "$args[-1]"
+                case --channel
+                    printf '%s\n' telegram qq wechat
+                    return
+                case --role
+                    printf '%s\n' assistant worker
+                    return
+            end
+            set -l rest $args[3..]
+            set -l has_value 0
+            while count $rest >/dev/null
+                if contains -- "$rest[1]" --role --channel
+                    set -e rest[1]
+                else
+                    set has_value 1
+                end
+                set -e rest[1]
+            end
+            if test $has_value -eq 0; and not string match -q -- '-*' (commandline -ct)
+                switch "$args[2]"
+                    case use default
+                        contains -- worker $args; and echo auto
+                        command pia __complete models 2>/dev/null
+                    case thinking
+                        printf '%s\n' off minimal low medium high xhigh
+                end
+            end
+            if contains -- "$args[2]" use status thinking; and not contains -- --channel $args
+                echo --channel
+            end
+            if test "$args[2]" = use; and not contains -- --role $args
+                echo --role
+            end
+    end
+end
+complete -c pia -f -a '(__pia_candidates)'

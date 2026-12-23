@@ -10,7 +10,7 @@ import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
 import { ModelControl } from "./models";
 import { QQ, qqAccount } from "./qq";
-import { scheduleTools } from "./schedules";
+import { localTime, scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
@@ -41,6 +41,14 @@ class Wakeup {
 async function answer(session: AgentSession, input: string | Report[], images?: ImageContent[]) {
   try {
     if (typeof input === "string") {
+      const previous = session.messages.findLast((m) => m.role === "user");
+      const now = Date.now();
+      if (
+        previous &&
+        previous.timestamp < now &&
+        new Date(previous.timestamp).toDateString() !== new Date(now).toDateString()
+      )
+        input = `[上次用户消息记录于 ${localTime(previous.timestamp)}，本轮已跨日。]\n${input}`;
       await session.prompt(input, { expandPromptTemplates: false, images });
     } else {
       const kind =
@@ -173,9 +181,20 @@ export async function runChannel(
     if (!api.typing || typing) return;
     typing = new AbortController();
     const signal = typing.signal;
-    const send = () => api.typing?.(owner, signal).catch(() => {});
+    let sending = false;
+    const send = async () => {
+      if (sending || signal.aborted) return;
+      sending = true;
+      try {
+        await api.typing?.(owner, signal);
+      } catch {
+        // A best-effort indicator must never interrupt the reply.
+      } finally {
+        sending = false;
+      }
+    };
     void send();
-    const timer = setInterval(send, 4000);
+    const timer = setInterval(send, api.typingIntervalMs ?? 4000);
     signal.addEventListener("abort", () => clearInterval(timer), { once: true });
   }
   function stopTyping() {
@@ -194,7 +213,29 @@ export async function runChannel(
     send_file: "outbox",
     schedule_create: "schedule",
   };
+  const toolsInFlight = new Map<string, string>();
   const unsubscribe = session.subscribe((event) => {
+    const activity = inbox.activity;
+    if (activity) {
+      if (event.type === "message_update") {
+        const type = event.assistantMessageEvent.type;
+        if (type === "text_delta") activity.stage = "正在生成回复";
+        if (type === "thinking_delta") activity.stage = "正在思考";
+      }
+      if (event.type === "tool_execution_start") {
+        const tool = event.toolName;
+        if (tool === "bash") activity.stage = "正在执行命令";
+        else if (tool === "read") activity.stage = "正在读取文件";
+        else if (tool === "task_create") activity.stage = "正在安排后台任务";
+        else if (tool.startsWith("mcp__exa__")) activity.stage = "正在查阅网页";
+        else activity.stage = "正在使用工具";
+        toolsInFlight.set(event.toolCallId, activity.stage);
+      }
+      if (event.type === "tool_execution_end") {
+        toolsInFlight.delete(event.toolCallId);
+        activity.stage = toolsInFlight.values().next().value ?? "正在处理结果";
+      }
+    }
     if (event.type === "tool_execution_start")
       console.info(`pia: ${source} tool ${event.toolName}`);
     if (event.type === "tool_execution_end") {
@@ -230,6 +271,7 @@ export async function runChannel(
     download?.abort();
     stopTyping();
     cancelled = true;
+    inbox.activity = undefined;
     session.clearQueue();
     void session.abort().catch(() => console.error("pia: abort failed"));
   }
@@ -308,9 +350,14 @@ export async function runChannel(
             .join(",")}`;
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       const started = performance.now();
+      inbox.activity = {
+        started,
+        stage: user?.attachments ? "正在接收附件" : user ? "正在处理消息" : "正在处理后台汇报",
+      };
       cancelled = false;
       models.reloadRequested = false;
       startedJobs.clear();
+      toolsInFlight.clear();
       readJobs.clear();
       userTurn = !!user;
       let reply: string | undefined;
@@ -325,6 +372,7 @@ export async function runChannel(
             !!session.model?.input.includes("image"),
             download.signal,
           );
+          if (inbox.activity) inbox.activity.stage = "正在处理消息";
           if (!cancelled && !closed.aborted)
             reply = await answer(session, `${user.text}\n\n${media.notes}`, media.images);
         } catch (error) {
@@ -337,6 +385,7 @@ export async function runChannel(
         }
       } else reply = await answer(session, user?.text ?? reports);
       userTurn = false;
+      inbox.activity = undefined;
       const last = session.messages.at(-1);
       const consumed =
         last?.role === "assistant" &&

@@ -255,6 +255,19 @@ test("user provision uses only the user manager and refuses to overwrite unmanag
   expect(readFileSync(join(home, "calls"), "utf8")).toContain("--user daemon-reload");
   const unit = join(home, ".config/systemd/user/pia.service");
   expect(readFileSync(unit, "utf8")).toContain("WantedBy=default.target");
+  const bash = join(home, ".local/share/bash-completion/completions/pia");
+  expect(readFileSync(bash, "utf8")).toContain("complete -F _pia pia");
+  expect(readFileSync(join(home, ".local/share/zsh/site-functions/_pia"), "utf8")).toStartWith(
+    "#compdef pia",
+  );
+  expect(readFileSync(join(home, ".config/fish/completions/pia.fish"), "utf8")).toContain(
+    "complete -c pia",
+  );
+  expect(run().success).toBe(true);
+  writeFileSync(bash, "custom");
+  expect(run().success).toBe(false);
+  expect(readFileSync(bash, "utf8")).toBe("custom");
+  rmSync(bash);
   writeFileSync(unit, "custom");
   expect(run().success).toBe(false);
   expect(readFileSync(unit, "utf8")).toBe("custom");
@@ -318,6 +331,8 @@ esac`,
   }
   install();
   const secret = join(data, "auth.json");
+  const fish = join(home, ".config/fish/completions/pia.fish");
+  writeFileSync(fish, "custom");
   writeFileSync(secret, "preserve");
   await remove([
     ["可选清理", " \r"],
@@ -331,6 +346,10 @@ esac`,
   ]);
   expect(existsSync(launcher)).toBe(false);
   expect(existsSync(unit)).toBe(false);
+  expect(existsSync(join(home, ".local/share/bash-completion/completions/pia"))).toBe(false);
+  expect(existsSync(join(home, ".local/share/zsh/site-functions/_pia"))).toBe(false);
+  expect(readFileSync(fish, "utf8")).toBe("custom");
+  rmSync(fish);
   expect(readFileSync(secret, "utf8")).toBe("preserve");
   install();
   writeFileSync(join(home, "refuse"), "");

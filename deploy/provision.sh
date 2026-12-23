@@ -13,6 +13,9 @@ user_line=
 target=multi-user.target
 bin=/usr/local/bin/pia
 unit=/etc/systemd/system/pia.service
+bash_file=/usr/share/bash-completion/completions/pia
+zsh_file=/usr/local/share/zsh/site-functions/_pia
+fish_file=/usr/share/fish/vendor_completions.d/pia.fish
 if [ "$mode" = pia ]; then
   [ "$uid" = 0 ] || die '专用账户安装需要 root 或 sudo。'
   scope=dedicated
@@ -25,8 +28,13 @@ elif [ "$uid" != 0 ]; then
   target=default.target
   bin=$home/.local/bin/pia
   unit=${XDG_CONFIG_HOME:-$home/.config}/systemd/user/pia.service
+  share=${XDG_DATA_HOME:-$home/.local/share}
+  bash_file=$share/bash-completion/completions/pia
+  zsh_file=$share/zsh/site-functions/_pia
+  fish_file=${XDG_CONFIG_HOME:-$home/.config}/fish/completions/pia.fish
 fi
-case "$home:$app:$bun:$unit" in *[!a-zA-Z0-9._:/-]*) die '安装路径请仅使用字母、数字、点、下划线和短横线。';; esac
+case "$home:$app:$bun:$unit:$bash_file:$zsh_file:$fish_file" in *[!a-zA-Z0-9._:/-]*) die '安装路径请仅使用字母、数字、点、下划线和短横线。';; esac
+case "$unit:$bash_file" in /*:/*) ;; *) die 'XDG 目录需要使用绝对路径。';; esac
 case "$home" in /*) ;; *) die '需要绝对路径 HOME。';; esac
 [ -x "$bun" ] || die '未找到 Bun。'
 if [ "$scope" != dedicated ]; then
@@ -37,7 +45,7 @@ ctl() {
 }
 ctl show-environment >/dev/null || die '无法连接 systemd，请从目标用户的登录会话运行。'
 marker='# Managed by pia deploy/install.sh'
-for file in "$bin" "$unit"; do
+for file in "$bin" "$unit" "$bash_file" "$zsh_file" "$fish_file"; do
   [ ! -L "$file" ] || die "拒绝覆盖符号链接 $file"
   if [ -e "$file" ]; then
     [ -f "$file" ] && grep -Fxq "$marker" "$file" || die "拒绝覆盖非 pia 管理的 $file"
@@ -109,6 +117,9 @@ data='$home/.pia'
 app='$app'
 bin='$bin'
 unit='$unit'
+bash_file='$bash_file'
+zsh_file='$zsh_file'
+fish_file='$fish_file'
 EOF2
 cat deploy/uninstall.sh >>"$launcher"
 printf 'exit 0\nfi\n' >>"$launcher"
@@ -117,6 +128,9 @@ if [ "$scope" = dedicated ]; then
 if [ "$(id -u)" = 0 ]; then
   exec /usr/sbin/runuser -u pia -- env -i HOME=/home/pia USER=pia LOGNAME=pia TERM="${TERM:-xterm}" PATH=/home/pia/.local/bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/pia "$@"
 elif [ "$(id -u)" != "$(id -u pia)" ]; then
+  if [ "${1:-}" = __complete ]; then
+    exec sudo -n -H -u pia -- /usr/local/bin/pia "$@"
+  fi
   exec sudo -H -u pia -- /usr/local/bin/pia "$@"
 fi
 export HOME=/home/pia PIA_HOME=/home/pia/.pia
@@ -153,6 +167,20 @@ WantedBy=$target
 EOF2
 chmod 755 "$launcher"
 chmod 644 "$service"
+install_completion() {
+  mkdir -p "$(dirname "$1")"
+  tmp=$(mktemp "$1.XXXXXX")
+  # Zsh requires #compdef on the first line. Copy only from the trusted checkout.
+  {
+    cat "$2"
+    printf '\n%s\n# pia-scope=%s\n' "$marker" "$scope"
+  } >"$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$1"
+}
+install_completion "$bash_file" src/completions/pia.sh
+install_completion "$zsh_file" src/completions/pia.sh
+install_completion "$fish_file" src/completions/pia.fish
 mv -f "$launcher" "$bin"
 mv -f "$service" "$unit"
 ctl daemon-reload

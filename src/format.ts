@@ -9,13 +9,18 @@ export interface Entity {
 }
 
 // Telegram and JS strings both measure offsets in UTF-16 code units.
-export function formatReply(source: string) {
+export function formatReply(source: string, plain = false) {
   let text = "";
   const entities: Entity[] = [];
   function span(type: Entity["type"], content: () => void, extra: Partial<Entity> = {}) {
     const offset = text.length;
     content();
     const length = text.slice(offset).trimEnd().length;
+    if (plain) {
+      if (type === "text_link" && extra.url && text.slice(offset).trim() !== extra.url)
+        text += `（${extra.url}）`;
+      return;
+    }
     if (length) entities.push({ type, offset, length, ...extra });
   }
   function render(tokens: Token[], depth = 0) {
@@ -29,6 +34,14 @@ export function formatReply(source: string) {
           else text += token.text;
           break;
         case "heading":
+          if (plain) {
+            text += "【";
+            inner();
+            text += "】";
+            break;
+          }
+          span("bold", inner);
+          break;
         case "strong":
           span("bold", inner);
           break;
@@ -70,6 +83,18 @@ export function formatReply(source: string) {
           break;
         }
         case "table":
+          if (plain && token.rows.length) {
+            const headers = token.header.map((cell: { text: string }) => cell.text);
+            for (const row of token.rows) {
+              if (text && !text.endsWith("\n")) text += "\n";
+              for (const [i, cell] of row.entries()) {
+                text += i ? " · " : "• ";
+                if (headers[i]) text += `${headers[i]}：`;
+                render(cell.tokens, depth + 1);
+              }
+            }
+            break;
+          }
           span("pre", () => {
             text += token.raw.trimEnd();
           });

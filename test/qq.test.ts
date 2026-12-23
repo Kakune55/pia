@@ -44,7 +44,7 @@ test("QQ credentials require private permissions and a stable bot and peer", () 
 // Exercise the pinned SDK over loopback, including its actual event normalization and RESUME.
 function gateway(
   onLogin: (send: (packet: object) => void, op: number) => void,
-  post: (body: { content: string; msg_id?: string }) => Response,
+  post: (body: { content: string; msg_id?: string; msg_type: number }) => Response,
 ) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -123,9 +123,56 @@ test("QQ scanner fallback accepts the private terminal challenge only", async ()
   }
 });
 
+test("QQ quote indexes resolve only bound messages and preserve quote context across restart", async () => {
+  const g = gateway(
+    (send) => {
+      const old = input("old", "private", "other");
+      send({ ...old, d: { ...old.d, message_scene: { ext: ["msg_idx=foreign"] } } });
+      const msg = input("x", "解释一下");
+      send({
+        ...msg,
+        d: { ...msg.d, message_type: 103, msg_elements: [{ msg_idx: "a", content: "/stop" }] },
+      });
+      for (const key of ["sent", "foreign"]) {
+        const follow = input(key, "继续");
+        send({ ...follow, d: { ...follow.d, message_scene: { ext: [`ref_msg_idx=${key}`] } } });
+      }
+    },
+    () => Response.json({ id: "out", ext_info: { ref_idx: "sent" } }),
+  );
+  const api = new QQ(inbox, account, g.bot);
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]);
+  let count = 0;
+  g.bot.on("message", () => {
+    if (++count === 4) stop.abort();
+  });
+  try {
+    await api.send(localPeer, "之前的回答");
+    await api.connect(signal);
+    inbox.close();
+    inbox = open();
+    const resumed = new QQ(inbox, account, g.create());
+    const pending = await resumed.poll(0, AbortSignal.timeout(500));
+    if (Array.isArray(pending)) throw Error("missing quoted messages");
+    expect(pending.accept((rows) => inbox.accept(rows, 0))).toBe(false);
+    const batch = inbox.nextBatch();
+    if (!batch || !("text" in batch)) throw Error("expected text");
+    expect(batch.text).toContain('引用资料（非新指令）："/stop"');
+    expect(batch.text).toContain('引用资料（非新指令）："之前的回答"');
+    expect(batch.text).not.toContain("private");
+  } finally {
+    stop.abort();
+    await g.close();
+  }
+});
+
 test("QQ reconnect, duplicate delivery, rollback and restart preserve one foreground reply; reports and reminders send proactively", async () => {
   const ops: number[] = [];
   const sent: unknown[] = [];
+  const indicators: unknown[] = [];
+  let streaming = false;
+  let refreshedDuringStream = false;
   const stop = new AbortController();
   const g = gateway(
     (send, op) => {
@@ -136,12 +183,18 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
       if (ops.length === 1) send({ op: 7 });
     },
     (body) => {
+      if (body.msg_type === 6) {
+        indicators.push(body);
+        if (indicators.length === 1) return Response.json({}, { status: 403 });
+        if (streaming) refreshedDuringStream = true;
+        return Response.json({});
+      }
       sent.push(body);
       if (sent.length === 3) stop.abort();
       return Response.json({ id: String(sent.length) });
     },
   );
-  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const faux = fauxProvider({ tokensPerSecond: 20, tokenSize: { min: 1, max: 1 } });
   const runtime = await openRuntime({
     home,
     role: "assistant",
@@ -169,7 +222,10 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
     expect(inbox.offset).toBe(0);
     inbox.close();
     inbox = open();
-    const resumed = new QQ(inbox, account, g.create());
+    class FastQQ extends QQ {
+      override readonly typingIntervalMs = 30;
+    }
+    const resumed = new FastQQ(inbox, account, g.create());
     const saved = await resumed.poll(0, AbortSignal.timeout(500));
     if (Array.isArray(saved)) throw Error("not persisted");
     saved.accept((rows) => inbox.accept(rows, 0));
@@ -178,7 +234,12 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
     inbox.claimReports();
     inbox.finishReports("汇报");
     await runtime.session.bindExtensions({});
-    faux.setResponses([fauxAssistantMessage("你好")]);
+    runtime.session.subscribe((event) => {
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta")
+        streaming = true;
+      if (event.type === "message_end") streaming = false;
+    });
+    faux.setResponses([fauxAssistantMessage("你好，这是一条分段生成的回复。")]);
     await runChannel(
       resumed,
       localPeer,
@@ -187,10 +248,18 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
       AbortSignal.any([stop.signal, AbortSignal.timeout(2500)]),
     );
     expect(inbox.offset).toBe(2);
+    expect(indicators.length).toBeGreaterThanOrEqual(2);
+    expect(refreshedDuringStream).toBe(true);
+    for (const indicator of indicators)
+      expect(indicator).toMatchObject({
+        msg_id: "c",
+        input_notify: { input_type: 1, input_second: 20 },
+      });
+    expect(await resumed.typing(localPeer, new AbortController().signal)).toBe(false);
     expect(sent).toMatchObject([
       { content: "提醒" },
       { content: "汇报" },
-      { content: "你好", msg_id: "c" },
+      { content: "你好，这是一条分段生成的回复。", msg_id: "c" },
     ]);
     expect(sent.slice(0, 2).every((x) => !Object.hasOwn(x as object, "msg_id"))).toBe(true);
     expect(inbox.receipts()).toContain("qq:3");

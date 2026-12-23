@@ -80,6 +80,14 @@ export class TaskManager {
     return task;
   }
 
+  runningCount() {
+    return (
+      this.db
+        .query<{ n: number }, []>("SELECT count(*) AS n FROM tasks WHERE state='running'")
+        .get()?.n ?? 0
+    );
+  }
+
   list() {
     return this.db
       .query<

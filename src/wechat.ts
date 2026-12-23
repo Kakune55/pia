@@ -27,6 +27,7 @@ type Message = {
   item_list?: Item[];
 };
 type ResponseData = {
+  typing_ticket?: string;
   ret?: number;
   errcode?: number;
   msgs?: Message[];
@@ -66,7 +67,9 @@ async function call(
   token?: string,
   signal?: AbortSignal,
 ) {
-  const timeout = AbortSignal.timeout(path.startsWith("get") ? 40000 : 15000);
+  const timeout = AbortSignal.timeout(
+    path === "getconfig" || path === "sendtyping" ? 3500 : path.startsWith("get") ? 40000 : 15000,
+  );
   const headers: Record<string, string> = {
     "iLink-App-Id": "bot",
     "iLink-App-ClientVersion": String(0x02040a),
@@ -87,10 +90,10 @@ async function call(
     });
     if (!res.ok) throw new ChannelError(res.status);
     // Bun exposes the original JSON token before uint64 rounding.
-    const data: ResponseData = JSON.parse(
-      await res.text(),
-      (key, value, ctx?: { source?: string }) =>
-        key === "message_id" && typeof value === "number" ? ctx?.source : value,
+    const text = await res.text();
+    if (path === "sendtyping" && !text.trim()) return {};
+    const data: ResponseData = JSON.parse(text, (key, value, ctx?: { source?: string }) =>
+      key === "message_id" && typeof value === "number" ? ctx?.source : value,
     );
     if (!data || typeof data !== "object" || Array.isArray(data)) throw Error();
     if (data.errcode === -14 || data.ret === -14) throw new ChannelError(401);
@@ -322,6 +325,53 @@ export class Wechat implements Channel {
           return consume(updates);
         })(),
     };
+  }
+
+  readonly typingIntervalMs = 5000;
+  private readonly tickets = new WeakMap<AbortSignal, string>();
+  async typing(peer: number, signal: AbortSignal) {
+    if (peer !== localPeer || signal.aborted) return false;
+    const { base, token, owner } = this.account;
+    let ticket = this.tickets.get(signal);
+    if (ticket === undefined) {
+      const context_token = this.state().context;
+      if (!context_token) return false;
+      const config = await call(
+        this.request,
+        base,
+        "getconfig",
+        { ilink_user_id: owner, context_token, base_info },
+        token,
+        signal,
+      );
+      if (signal.aborted) return false;
+      const issued = typeof config.typing_ticket === "string" ? config.typing_ticket : "";
+      ticket = issued;
+      this.tickets.set(signal, ticket);
+      if (ticket)
+        signal.addEventListener(
+          "abort",
+          () => {
+            void this.sendTyping(issued, 2).catch(() => {});
+          },
+          { once: true },
+        );
+    }
+    if (!ticket) return false;
+    await this.sendTyping(ticket, 1, signal);
+    return true;
+  }
+
+  private sendTyping(typing_ticket: string, status: 1 | 2, signal?: AbortSignal) {
+    const { base, token, owner } = this.account;
+    return call(
+      this.request,
+      base,
+      "sendtyping",
+      { ilink_user_id: owner, typing_ticket, status, base_info },
+      token,
+      signal,
+    );
   }
 
   async send(peer: number, text: string, _entities?: unknown, signal?: AbortSignal) {

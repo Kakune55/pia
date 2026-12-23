@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { type QrConnectCredentials, qrConnect } from "@tencent-connect/qqbot-connector";
-import { ApiError, QQBot, type QQBotInboundMessage } from "@tencent-connect/qqbot-nodejs";
+import {
+  ApiError,
+  MemoryRefIndexStore,
+  QQBot,
+  type QQBotInboundMessage,
+} from "@tencent-connect/qqbot-nodejs";
 import { type Channel, ChannelError, type IncomingBatch, localPeer } from "./channel";
 import type { Inbox } from "./inbox";
 
@@ -86,6 +91,7 @@ export async function loginQQ(home: string) {
 }
 
 export class QQ implements Channel {
+  private readonly refs = new MemoryRefIndexStore(200);
   private wake?: () => void;
   private failure?: Error;
   constructor(
@@ -103,6 +109,8 @@ export class QQ implements Channel {
       !db.query("SELECT 1 FROM qq WHERE app=? AND owner=?").get(account.appId, account.userOpenid)
     )
       throw Error("QQ 绑定不匹配");
+    if (!db.query("SELECT 1 FROM pragma_table_info('qq_input') WHERE name='quote'").get())
+      db.exec("ALTER TABLE qq_input ADD COLUMN quote TEXT");
     inbox.onReply = (seq, ids) => {
       for (const id of ids.slice(0, 4)) db.run("INSERT INTO qq_reply VALUES(?,?)", [id, seq]);
     };
@@ -115,15 +123,31 @@ export class QQ implements Channel {
       try {
         // Persist before returning to the SDK, even while the consumer is steering a turn.
         const time = Date.parse(m.timestamp);
+        const pushed = m.msgElements?.[0]?.content;
+        const quote = m.refMsgIdx
+          ? typeof pushed === "string" && pushed.trim()
+            ? pushed
+            : this.refs.get(m.refMsgIdx)?.content
+          : undefined;
         const { changes } = db.run(
-          "INSERT OR IGNORE INTO qq_input(remote,received,body) VALUES(?,?,?)",
+          "INSERT OR IGNORE INTO qq_input(remote,received,body,quote) VALUES(?,?,?,?)",
           [
             m.messageId,
             Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now(),
             m.content?.trim() || "",
+            quote?.slice(0, 1501) ?? null,
           ],
         );
-        if (changes) this.wake?.();
+        if (changes) {
+          if (m.content)
+            this.refs.set(m.msgIdx ?? m.messageId, {
+              messageId: m.messageId,
+              senderId: m.author.id,
+              timestamp: m.timestamp,
+              content: m.content.slice(0, 1501),
+            });
+          this.wake?.();
+        }
       } catch {
         this.failure = Error("QQ 收件写入失败");
         this.wake?.();
@@ -149,8 +173,8 @@ export class QQ implements Channel {
     while (!signal.aborted) {
       if (this.failure) throw this.failure;
       const rows = db
-        .query<{ seq: number; body: string }, []>(
-          "SELECT seq,body FROM qq_input WHERE body IS NOT NULL ORDER BY seq LIMIT 100",
+        .query<{ seq: number; body: string; quote: string | null }, []>(
+          "SELECT seq,body,quote FROM qq_input WHERE body IS NOT NULL ORDER BY seq LIMIT 100",
         )
         .all();
       const last = rows.at(-1);
@@ -159,17 +183,20 @@ export class QQ implements Channel {
           accept: (consume) =>
             db.transaction(() => {
               const stop = consume(
-                rows.map(({ seq, body }) => ({
+                rows.map(({ seq, body, quote }) => ({
                   update_id: seq,
                   message: {
                     message_id: seq,
                     chat: { type: "private", id: localPeer },
                     from: { id: localPeer, is_bot: false },
                     text: body,
+                    quote: quote ? { text: quote } : undefined,
                   },
                 })),
               );
-              db.run("UPDATE qq_input SET body=NULL WHERE body IS NOT NULL AND seq<=?", [last.seq]);
+              db.run("UPDATE qq_input SET body=NULL,quote=NULL WHERE body IS NOT NULL AND seq<=?", [
+                last.seq,
+              ]);
               return stop;
             })(),
         };
@@ -185,6 +212,26 @@ export class QQ implements Channel {
     }
     return [];
   }
+  readonly typingIntervalMs: number = 15000;
+  async typing(peer: number, signal: AbortSignal) {
+    if (peer !== localPeer || signal.aborted) return false;
+    // The gateway callback ends before inference starts. Refresh against the
+    // foreground message, including the brief aggregation window before claim.
+    const row = this.inbox.db
+      .query<{ remote: string }, [number]>(
+        `SELECT remote FROM inbox JOIN qq_input ON seq=inbox.id
+         WHERE state IN ('pending','running') AND command IS NULL AND qq_input.received>?
+         ORDER BY inbox.id LIMIT 1`,
+      )
+      .get(Date.now() - 59 * 60000);
+    if (!row) return false;
+    await this.bot.sendTyping(
+      { scope: "c2c", targetId: this.account.userOpenid, msgId: row.remote },
+      20,
+    );
+    return true;
+  }
+
   async send(
     peer: number,
     text: string,
@@ -209,6 +256,12 @@ export class QQ implements Channel {
       );
       if (typeof sent?.id !== "string" || !sent.id.trim())
         throw new ChannelError(0, undefined, "missing receipt");
+      this.refs.set(sent.ext_info?.ref_idx ?? sent.id, {
+        messageId: sent.id,
+        senderId: this.account.appId,
+        timestamp: String(sent.timestamp),
+        content: text.slice(0, 1501),
+      });
       return { message_id: `qq:${sent.id}` };
     } catch (e) {
       if (e instanceof ChannelError) throw e;

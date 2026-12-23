@@ -89,6 +89,16 @@ export class Terminal {
     };
   }
 
+  runningCount() {
+    return (
+      this.db
+        .query<{ n: number }, []>(
+          "SELECT count(*) AS n FROM jobs WHERE state='running' AND background=1",
+        )
+        .get()?.n ?? 0
+    );
+  }
+
   summary() {
     const jobs = this.db
       .query<

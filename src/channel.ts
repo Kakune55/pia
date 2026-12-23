@@ -48,6 +48,7 @@ export interface Channel {
     outbox?: number,
   ): Promise<{ message_id: number | string }>;
   typing?(owner: number, signal: AbortSignal): Promise<boolean>;
+  readonly typingIntervalMs?: number;
   download?(fileId: string, limit: number, signal: AbortSignal): Promise<Buffer>;
   sendDocument?(
     owner: number,

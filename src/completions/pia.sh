@@ -1,0 +1,67 @@
+#compdef pia
+# Bash and Zsh use the same grammar. Only identifiers need a pia process.
+_pia_candidates() {
+  local cur=$1
+  shift
+  if (( $# == 0 )); then
+    echo 'setup uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help -p'
+    return
+  fi
+  case "$1" in
+    completion) if (( $# == 1 )); then echo 'bash zsh fish'; fi ;;
+    logs) if (( $# == 1 )); then echo '-f'; fi ;;
+    channel)
+      case "$#:${2-}" in
+        1:) echo 'telegram qq wechat --help' ;;
+        2:telegram) echo 'status mcp-tools tasks jobs schedules runs outbox events event-history' ;;
+        2:qq|2:wechat) echo 'login status mcp-tools tasks jobs schedules runs outbox' ;;
+      esac ;;
+    mcp)
+      case "$#:${2-}" in
+        1:) echo 'list status add enable disable remove --help' ;;
+        2:enable|2:disable|2:remove) command pia __complete "$2" 2>/dev/null ;;
+      esac ;;
+    model)
+      if (( $# == 1 )); then echo 'add list default status use thinking --help'; return; fi
+      local action=$2 role='' channel='' value=''
+      shift 2
+      while (( $# )); do
+        case "$1" in
+          --channel) if (( $# == 1 )); then echo 'telegram qq wechat'; return; fi; channel=$2; shift ;;
+          --role) if (( $# == 1 )); then echo 'assistant worker'; return; fi; role=$2; shift ;;
+          *) value=$1 ;;
+        esac
+        shift
+      done
+      if [[ -z $value && $cur != -* ]]; then
+        case "$action" in
+          use|default) if [[ $role == worker ]]; then echo auto; fi; command pia __complete models 2>/dev/null ;;
+          thinking) echo 'off minimal low medium high xhigh' ;;
+        esac
+      fi
+      if [[ -n $value || $cur == -* || $action == status ]]; then
+        case "$action" in
+          use|thinking|status) if [[ -z $channel ]]; then echo --channel; fi ;;
+        esac
+        if [[ $action == use && -z $role ]]; then echo --role; fi
+      fi ;;
+  esac
+}
+
+if [[ -n ${ZSH_VERSION-} ]]; then
+  _pia() {
+    local -a choices
+    choices=(${=$(_pia_candidates "$PREFIX" "${(@)words[2,CURRENT-1]}")})
+    compadd -- "${choices[@]}"
+  }
+  if [[ ${funcstack[1]-} == _pia ]]; then _pia; else compdef _pia pia; fi
+else
+  _pia() {
+    local cur=${COMP_WORDS[COMP_CWORD]} candidate
+    COMPREPLY=()
+    for candidate in $(_pia_candidates "$cur" "${COMP_WORDS[@]:1:COMP_CWORD-1}"); do
+      if [[ $candidate == "$cur"* ]]; then COMPREPLY+=("$candidate"); fi
+    done
+  }
+  complete -F _pia pia
+fi

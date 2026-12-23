@@ -81,6 +81,9 @@ if (dedicated && !skip && !(await offerRipgrep())) cancel();
 if (run([...prefix, "/bin/sh", "deploy/provision.sh", target, process.execPath]) !== 0)
   fail("安装已终止，请检查上面的错误。");
 ui.log.success(`已安装 ${launcher}`);
+ui.log.info(
+  `已安装 Bash、Zsh 和 Fish 补全。Bash 需启用 bash-completion。${user ? "Zsh 请在 compinit 前将用户数据目录下的 zsh/site-functions 加入 fpath。" : ""}`,
+);
 if (user && !process.env.PATH?.split(":").includes(join(homedir(), ".local/bin")))
   ui.log.warn("请将 $HOME/.local/bin 加入 PATH。");
 if (!skip) {

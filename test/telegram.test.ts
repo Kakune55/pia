@@ -96,6 +96,32 @@ test("Markdown formatting keeps UTF-16 ranges, preserves code and ignores raw HT
   expect(JSON.parse(inbox.payload(2)?.entities ?? "[]")[0]).toMatchObject({ offset: 0, length: 4 });
 });
 
+test("plain chat keeps link destinations, code and readable table rows", () => {
+  for (const channel of ["QQ", "微信"] as const) {
+    const chat = new Inbox(":memory:", owner, channel);
+    try {
+      chat.accept([message(1, "example")], 0);
+      chat.nextBatch();
+      chat.finish(
+        1,
+        "## 资料\n\n[来源](https://example.org)\n\n|任务|日期|\n|---|---|\n|复查|**周一**|\n\n`x_y`",
+      );
+      const out = chat.nextOutput();
+      expect(out?.body).toContain("【资料】");
+      expect(out?.body).toContain("来源（https://example.org）");
+      expect(out?.body).toContain("• 任务：复查 · 日期：周一");
+      expect(out?.body).toContain("x_y");
+      expect(chat.payload(1)).toBeNull();
+      const first = `${"a".repeat(1600)}\n\n`;
+      chat.notify(first + "b".repeat(300));
+      expect(chat.nextOutput()?.body).toBe(first);
+      expect(chat.nextOutput()?.body).toBe("b".repeat(300));
+    } finally {
+      chat.close();
+    }
+  }
+});
+
 test("Bot API sends multipart documents and falls back to plain text only for rejected formatting", async () => {
   const requests: RequestInit[] = [];
   const api = new Telegram("42:fake", async (_, opts) => {
@@ -289,6 +315,19 @@ test("aggregation waits for 5s silence capped at 8s, preserving order and reply 
   inbox.accept([message(3, "c", { reply_to_message: { message_id: 1 } })], 7000);
   expect(inbox.nextBatch(7999)).toEqual({ delay: 1 });
   expect(inbox.nextBatch(8000)).toEqual({ id: 1, text: "[#1] a\n\n[#2] b\n\n[#3，回复 #1] c" });
+});
+
+test("status and stop mention running work without cancelling it", () => {
+  const tasks = {
+    runningCount: () => 2,
+    summary: () => "",
+    cancel: () => {
+      throw Error("unexpected cancellation");
+    },
+  };
+  inbox.accept([message(1, "/status"), message(2, "/stop")], 0, tasks);
+  expect(inbox.nextOutput()?.body).toContain("2 个后台任务运行中");
+  expect(inbox.nextOutput()?.body).toBe("当前没有需要停止的回复。\n2 个后台任务运行中（/tasks）。");
 });
 
 test("stop drops the pending batch and discards late results without losing newer messages", () => {

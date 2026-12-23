@@ -62,6 +62,12 @@ if [ "$scope" = dedicated ]; then
   as_owner rm -rf --one-file-system -- "$app"
   echo '已保留 pia 系统账户。'
 fi
+for file in "$bash_file" "$zsh_file" "$fish_file"; do
+  if [ -f "$file" ] && [ ! -L "$file" ] &&
+    grep -Fxq '# Managed by pia deploy/install.sh' "$file" && grep -Fxq "# pia-scope=$scope" "$file"; then
+    rm -- "$file"
+  fi
+done
 rm -- "$unit" "$bin"
 ctl daemon-reload
 echo 'pia 已卸载。'

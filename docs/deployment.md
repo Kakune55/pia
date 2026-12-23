@@ -20,6 +20,25 @@ sh deploy/install.sh
 
 专用账户方式需要 root 或 sudo，会把 Bun 和程序复制到 `/home/pia/.local/share/pia`，并以 pia 身份安装生产依赖。管理员运行 `pia` 会切换到专用账户，普通用户需要 `sudo -u pia` 的权限。不会迁移原账户的数据，也不会接管同名账户、其他账户的系统服务或手写的同名入口。切换安装方式前请自行备份并迁移。
 
+## Tab 补全
+
+安装或更新入口时会安装 Bash、Zsh、Fish 补全文件，卸载时清理仍带 pia 安装标记的文件。不会修改 Shell 启动配置。重开终端后试 `pia mo<Tab>`；`pia m` 有 `mcp`、`mcp-tools`、`model` 三个候选，Bash 默认连续按两次 Tab 列出。
+
+普通命令和选项由 Shell 直接补全。`pia model use`、`pia model default` 按需查询本地模型目录，`pia mcp enable`、`disable` 和 `remove` 按配置筛选名称。补全不主动访问模型服务。专用账户需要 sudo 时，动态查询不会提示输入密码；权限不足时仍可使用静态补全。
+
+- Bash 自动加载依赖已启用的 `bash-completion`。Debian 上缺少时可安装同名软件包。
+- Zsh 依赖 `compinit`。系统安装写入 `/usr/local/share/zsh/site-functions`；用户安装时需在 `compinit` 前把 `${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions` 加入 `fpath`。
+- Fish 从系统 `vendor_completions.d` 或用户 `fish/completions` 目录自动加载。
+
+也可以在当前终端手动加载对应脚本：
+
+```sh
+source <(pia completion bash)  # Bash
+autoload -Uz compinit && compinit  # Zsh 尚未初始化补全时先执行
+source <(pia completion zsh)   # Zsh
+pia completion fish | source   # Fish
+```
+
 ## 初始化和启动
 
 安装后自动进入 `pia setup`，也可以单独运行它补充设置。按提示[配置模型](models.md)、[绑定渠道](channels.md)和[选择 MCP](mcp.md)。多选使用空格切换、回车保存。已完成的步骤会保留。已有配置时可只修改其中一项。检查只确认本地模型和绑定配置，不调用模型发送测试消息。

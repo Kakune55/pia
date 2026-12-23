@@ -159,6 +159,33 @@ test("no false success on expired login, missing receipt or invalid message iden
   await expect(api.send(localPeer, "reply")).rejects.toMatchObject({ reason: "missing receipt" });
 });
 
+test("iLink refreshes typing with one ticket per turn and cancels without sending text", async () => {
+  const controller = new AbortController();
+  const requests: unknown[] = [];
+  const api = new Wechat(inbox, account, async (url, init) => {
+    if (url.endsWith("/getupdates"))
+      return Response.json({ ret: 0, msgs: [message], get_updates_buf: "ok" });
+    requests.push(JSON.parse(String(init.body)));
+    if (url.endsWith("/getconfig")) return Response.json({ typing_ticket: "temporary" });
+    return new Response(null, { status: 204 });
+  });
+  expect(await api.typing(localPeer, controller.signal)).toBe(false);
+  (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  expect(await api.typing(99, controller.signal)).toBe(false);
+  expect(await api.typing(localPeer, controller.signal)).toBe(true);
+  expect(await api.typing(localPeer, controller.signal)).toBe(true);
+  controller.abort();
+  expect(await api.typing(localPeer, controller.signal)).toBe(false);
+  expect(requests).toMatchObject([
+    { ilink_user_id: account.owner, context_token: message.context_token },
+    ...[1, 1, 2].map((status) => ({
+      ilink_user_id: account.owner,
+      typing_ticket: "temporary",
+      status,
+    })),
+  ]);
+});
+
 test("the shared Pi loop sends only to the bound WeChat peer with its saved context", async () => {
   const faux = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({
@@ -171,6 +198,7 @@ test("the shared Pi loop sends only to the bound WeChat peer with its saved cont
   const stop = new AbortController();
   const sent: unknown[] = [];
   const api = new Wechat(inbox, account, async (url, init) => {
+    if (url.endsWith("/getconfig")) return Response.json({ ret: 0 });
     if (url.endsWith("/getupdates")) {
       if (!JSON.parse(String(init.body)).get_updates_buf)
         return Response.json({ ret: 0, msgs: [message], get_updates_buf: "saved" });

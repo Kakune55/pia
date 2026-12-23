@@ -497,6 +497,45 @@ for (const [error, expected] of [
   });
 }
 
+test("a day boundary annotates only the first new turn after reopening", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  const manager = localSession(home);
+  manager.appendMessage({ role: "user", content: "earlier", timestamp: Date.now() - 48 * 3600000 });
+  const { session, faux } = await open("assistant", manager);
+  const stop = new AbortController();
+  const prompts: string[] = [];
+  faux.setResponses(
+    [1, 2].map(() => (ctx) => {
+      prompts.push(JSON.stringify(ctx.messages.at(-1)));
+      return reply("done");
+    }),
+  );
+  inbox.accept([tg(1, "today"), tg(2, "/thinking"), tg(3, "same day")], 0);
+  let count = 0;
+  try {
+    await runTelegram(
+      {
+        async poll(_, signal) {
+          return new Promise((resolve) => signal.addEventListener("abort", () => resolve([])));
+        },
+        async send() {
+          if (++count === 3) stop.abort();
+          return { message_id: count };
+        },
+      },
+      42,
+      session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
+    );
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain("本轮已跨日");
+    expect(prompts[1]).not.toContain("本轮已跨日");
+  } finally {
+    inbox.close();
+  }
+});
+
 test("Telegram stop and status bypass the busy Pi turn", async () => {
   const inbox = new Inbox(":memory:", 42);
   inbox.accept([tg(1, "work")], 0);
@@ -533,7 +572,7 @@ test("Telegram stop and status bypass the busy Pi turn", async () => {
   };
   try {
     await runTelegram(api, 42, session, inbox, controller.signal);
-    expect(sent[0]).toContain("正在处理");
+    expect(sent[0]).toMatch(/正在处理消息，已用时 \d+ 秒/);
     expect(sent[1]).toContain("停止");
     expect(sent).toHaveLength(2);
     expect(session.isStreaming).toBe(false);
