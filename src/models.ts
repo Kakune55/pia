@@ -8,7 +8,8 @@ const missing =
   "未找到可用模型。请用 /model list 查看完整 ID，并在终端检查 /login 和 models.json。";
 const help =
   "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | worker auto]，/thinking [等级]";
-export const modelUsage = `  pia model list [关键词]
+export const modelUsage = `  pia model add
+  pia model list [关键词]
   pia model default <供应商/模型>
   pia model status [--channel telegram|wechat|qq]
   pia model use <供应商/模型> [--role assistant|worker] [--channel telegram|wechat|qq]

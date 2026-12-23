@@ -23,10 +23,11 @@
 
 ```sh
 bun install --frozen-lockfile
+bun run pia model add
 bun run pia
 ```
 
-首次打开终端界面，输入 `/login` 登录模型服务，用 `/model` 选择模型。试着发一句「你好」，收到回复后用 `/quit` 退出。
+[模型向导](docs/models.md#添加模型)支持订阅账号登录、API Key 和自定义 OpenAI 兼容接口。按提示连接供应商，选择新会话的默认模型。进入 `pia` 后可以用 `/model` 切换模型，试着发一句「你好」，收到回复后用 `/quit` 退出。
 
 ## 连接聊天渠道
 

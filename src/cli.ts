@@ -25,6 +25,11 @@ const channelUsage = `  pia channel <qq|wechat> login
 async function modelCLI(args: string[]) {
   const usage = { ok: false, text: modelUsage };
   if (!args.length || args[0] === "--help") return { ok: true, text: modelUsage };
+  if (args.length === 1 && args[0] === "add") {
+    prepareHome(home);
+    const { addModel } = await import("./model-wizard");
+    return addModel(home);
+  }
   let parsed: { values: { role?: string; channel?: string }; positionals: string[] };
   try {
     parsed = parseArgs({
@@ -63,8 +68,9 @@ async function modelCLI(args: string[]) {
 if (args[0] === "model") {
   try {
     const result = await modelCLI(args.slice(1));
-    if (result.ok) console.log(result.text);
-    else {
+    if (result.ok) {
+      if (result.text) console.log(result.text);
+    } else {
       console.error(result.text);
       process.exitCode = 1;
     }

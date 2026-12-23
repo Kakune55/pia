@@ -1,0 +1,174 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { configText, discover, endpoint, saveCustom } from "../src/model-wizard";
+import { catalog } from "../src/models";
+
+let home: string;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "pia-wizard-"));
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+const token = "dummy-wizard-secret";
+const down = "\x1b[B";
+async function wizard(steps: [string, string][]) {
+  const decoder = new TextDecoder();
+  let all = "",
+    current = "";
+  const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "model", "add"], {
+    env: {
+      HOME: home,
+      PIA_HOME: home,
+      PI_OFFLINE: "1",
+      TERM: "xterm-256color",
+      PATH: process.env.PATH,
+    },
+    timeout: 7500,
+    terminal: {
+      cols: 120,
+      rows: 36,
+      data(term, bytes) {
+        const text = decoder.decode(bytes, { stream: true });
+        all += text;
+        current += text;
+        const step = steps[0];
+        if (step && current.includes(step[0])) {
+          steps.shift();
+          current = "";
+          term.write(step[1]);
+        }
+      },
+    },
+  });
+  try {
+    const code = await child.exited;
+    expect(all).not.toContain(token);
+    expect(steps.map((s) => s[0])).toEqual([]);
+    expect(code).toBe(0);
+    return all;
+  } finally {
+    child.terminal?.close();
+  }
+}
+test("wizard discovers local chat models, masks the key, and stores it separately with Pi", async () => {
+  let auth = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      auth =
+        req.headers.get("authorization") === `Bearer ${token}` &&
+        new URL(req.url).pathname === "/v1/models";
+      return Response.json({
+        data: [{ id: "org/large" }, { id: "org/large" }, { id: "unsafe\x1b[2J" }],
+      });
+    },
+  });
+  try {
+    await wizard([
+      ["接入方式", `${down + down}\r`],
+      ["供应商 ID", "demo\r"],
+      ["基础地址", `http://127.0.0.1:${server.port}/v1/\r`],
+      ["接口协议", "\r"],
+      ["API Key（", `${token}\r`],
+      ["/models？", "\r"],
+      ["搜索模型", "\t\r"],
+      ["上下文长度", "65536\r"],
+      ["共同支持", " \r"],
+      ["保存以上配置", "\r"],
+      ["新会话的默认", "y"],
+    ]);
+    expect(auth).toBe(true);
+    const text = configText(home);
+    expect(text).not.toContain(token);
+    expect(JSON.parse(text).providers.demo.models).toEqual([
+      { id: "org/large", input: ["text", "image"], contextWindow: 65536, reasoning: false },
+    ]);
+    expect(statSync(join(home, "models.json")).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))).toMatchObject({
+      defaultProvider: "demo",
+      defaultModel: "org/large",
+    });
+    expect((await catalog(home, "list", "demo/")).text).toContain("demo/org/large");
+    await wizard([
+      ["接入方式", `${down}${down}\r`],
+      ["选择兼容接口", `${down}\r`],
+      ["/models？", "n"],
+      ["模型 ID（", "org/other\r"],
+      ["上下文长度", "\r"],
+      ["共同支持", "\r"],
+      ["保存以上配置", "\r"],
+      ["新会话的默认", "\r"],
+    ]);
+    expect(JSON.parse(configText(home)).providers.demo.models).toMatchObject([
+      { id: "org/large", contextWindow: 65536 },
+      { id: "org/other", contextWindow: 128000 },
+    ]);
+    expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).defaultModel).toBe(
+      "org/large",
+    );
+  } finally {
+    await server.stop(true);
+  }
+}, 12000);
+
+test("Codex can cancel before authorization and API key login uses Pi without changing defaults", async () => {
+  await wizard([
+    ["接入方式", "\r"],
+    ["搜索并选择供应商", "openai-codex\r"],
+    ["Select OpenAI Codex login method", "\x03"],
+  ]);
+  expect(existsSync(join(home, "models.json"))).toBe(false);
+  await wizard([
+    ["接入方式", `${down}\r`],
+    ["搜索并选择供应商", "anthropic\r"],
+    ["Enter Anthropic API key", `${token}\r`],
+    ["新会话的默认", "\r"],
+  ]);
+  const auth = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"));
+  expect(Object.keys(auth)).toEqual(["anthropic"]);
+  expect(auth.anthropic.type).toBe("api_key");
+  expect(existsSync(join(home, "settings.json"))).toBe(false);
+}, 18000);
+
+test("appending models preserves comments and metadata, rejects duplicates and stale writes", async () => {
+  const original = `{\n // keep\n "providers":{"demo":{"baseUrl":"https://example.invalid/v1","api":"openai-responses","apiKey":"$TEST_KEY","models":[{"id":"a","name":"keep"}]}}}`;
+  writeFileSync(join(home, "models.json"), original, { mode: 0o600 });
+  const entry = { id: "b", contextWindow: 8192, input: ["text"], reasoning: false };
+  await saveCustom(home, original, "demo", undefined, [entry]);
+  const saved = configText(home);
+  expect(saved).toContain("// keep");
+  expect(saved).toContain("$TEST_KEY");
+  expect(saved).toContain('"keep"');
+  await expect(saveCustom(home, saved, "demo", undefined, [entry])).rejects.toThrow("重复");
+  await expect(
+    saveCustom(home, original, "demo", undefined, [{ ...entry, id: "c" }]),
+  ).rejects.toThrow("修改");
+  expect(configText(home)).toBe(saved);
+});
+
+test("discovery refuses unsafe URLs and redirects without forwarding credentials", async () => {
+  for (const url of [
+    "http://example.invalid/v1",
+    "file:///tmp/test",
+    "https://key@example.invalid",
+    "https://example.invalid/?key=x",
+  ])
+    expect(() => endpoint(url)).toThrow();
+  let calls = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      calls++;
+      return new Response(null, { status: 302, headers: { location: "/other" } });
+    },
+  });
+  try {
+    await expect(discover(server.url.href, token, new AbortController().signal)).rejects.toThrow();
+    expect(calls).toBe(1);
+  } finally {
+    await server.stop(true);
+  }
+});

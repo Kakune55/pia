@@ -25,6 +25,7 @@ Telegram、微信和 QQ 分别保存选择。切换主助理不会改变 Worker�
 从源码运行时，将 `pia` 换成 `bun run pia`。使用与服务相同的系统账户和 `PIA_HOME`。
 
 ```sh
+pia model add                   # 交互式添加供应商或追加模型
 pia model list                  # 查看本地已配置认证的模型
 pia model list large            # 按关键词筛选
 pia model default demo/org/large  # 设置新会话默认模型，已有对话不变
@@ -42,6 +43,20 @@ pia model status --channel wechat
 `list` 和 `default` 可以在服务未运行时使用。`status`、`use`、`thinking` 连接运行中的渠道，默认 Telegram，可加 `--channel telegram|wechat|qq`。主会话忙时，终端切换会提示稍后重试。`pia model --help` 查看用法。
 
 ## 添加模型
+
+在私人终端运行 `pia model add`（源码运行用 `bun run pia model add`）。用方向键选择、回车确认，供应商列表可以直接输入关键词搜索。无需先启动聊天服务。
+
+| 接入方式 | 操作 |
+| --- | --- |
+| 订阅 / 账号登录 | 选择 Pi 支持的供应商，按提示在浏览器完成授权。通过 SSH 使用 Codex 时搜 `openai-codex`，选择 `Device code login (headless)`，在自己的浏览器打开提示的网址并输入设备码。 |
+| 供应商 API Key | 搜索内置供应商，在隐藏输入框粘贴密钥。已有凭据时会先确认是否替换。 |
+| 自定义 OpenAI 兼容接口 | 新增供应商，或选择已有的兼容接口追加模型。新建时填写供应商 ID、基础地址（例如 `https://api.example.com/v1`）、协议和密钥。仅本机 HTTP 服务可留空密钥。 |
+
+自定义接口可以授权向导请求一次 `GET <基础地址>/models`。先核对目标地址，确认后才会将密钥发给该接口。列表里输入关键词搜索，按 **Tab** 多选，再按回车确认。跳过请求、没有匹配项或接口不支持列表查询时，可以手填模型 ID，多个用逗号分隔。请只选聊天模型；向导不会向模型发送测试对话。
+
+同一批添加的模型使用相同的上下文长度、图片输入和推理设置。能力不同时，请分批添加。向导通过 Pi 保存凭据到 `auth.json`，自定义模型信息写入 `models.json`。两份文件和授权链接、设备码都请妥善保管。登录完成或确认保存自定义配置后，再选择是否更改新会话默认值。跳过这一步会保留刚添加的配置。
+
+## 其他配置方式
 
 启动 `pia` 进入本地终端界面，用 `/login` 配置内置供应商的账号或 API Key，`/model` 选择本地会话的模型。在模型选择器中按 `Ctrl+S` 保存为新会话默认值。`/quit` 退出。要切换已有私聊，请使用上面的私聊或命令行操作。
 
