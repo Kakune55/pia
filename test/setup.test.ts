@@ -273,6 +273,66 @@ test("user provision uses only the user manager and refuses to overwrite unmanag
   expect(readFileSync(unit, "utf8")).toBe("custom");
 });
 
+test("update checks, verifies and switches releases without setup or restart", () => {
+  const bin = join(home, "stub");
+  mkdirSync(bin);
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin` };
+  for (const [name, body] of Object.entries({
+    id: "echo 1001",
+    getent: 'echo "user:x:1001:1001::$HOME:/bin/sh"',
+    systemctl: 'test "$1" = --user || exit 1\necho "$*" >> "$HOME/calls"',
+    bun: `if [ "$1" = install ]; then test "$2" = --production; fi`,
+    curl: `while [ "$#" -gt 0 ]; do
+      case "$1" in
+        */VERSION) cat "$HOME/VERSION"; exit ;;
+        */SHA256SUMS|*/pia.tar.gz) cp "$HOME/\${1##*/}" "$3"; exit ;;
+      esac
+      shift
+    done
+    exit 1`,
+  }))
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  const run = (...cmd: string[]) => Bun.spawnSync(cmd, { env });
+  expect(run("sh", "deploy/provision.sh", "current", join(bin, "bun")).success).toBe(true);
+  const launcher = join(home, ".local/bin/pia");
+  const settings = join(home, ".pia/settings.json");
+  writeFileSync(settings, "preserve");
+  const version = () => run(launcher, "--version").stdout.toString().trim();
+  const pack = (v: string) => {
+    writeFileSync(join(home, "VERSION"), v);
+    expect(
+      run(
+        "tar",
+        "czf",
+        join(home, "pia.tar.gz"),
+        "deploy",
+        "src/completions",
+        "-C",
+        home,
+        "VERSION",
+      ).success,
+    ).toBe(true);
+    const hash = run("sha256sum", join(home, "pia.tar.gz")).stdout.toString().split(" ")[0];
+    writeFileSync(join(home, "SHA256SUMS"), `${hash}  pia.tar.gz\n`);
+  };
+  pack("v1.2.3");
+  expect(run(launcher, "update", "--check").success).toBe(true);
+  expect(version()).toBe("pia source");
+  writeFileSync(join(home, "pia.tar.gz"), "corrupt");
+  expect(run(launcher, "update").success).toBe(false);
+  expect(version()).toBe("pia source");
+  pack("v1.2.3");
+  expect(run(launcher, "update").success).toBe(true);
+  expect(version()).toBe("pia v1.2.3");
+  expect(run(launcher, "update", "../bad").success).toBe(false);
+  pack("v1.0.0");
+  expect(run(launcher, "update").success).toBe(false);
+  expect(run(launcher, "update", "v1.0.0").success).toBe(true);
+  expect(version()).toBe("pia v1.0.0");
+  expect(readFileSync(settings, "utf8")).toBe("preserve");
+  expect(readFileSync(join(home, "calls"), "utf8")).not.toContain("restart");
+});
+
 test("managed uninstall cancels, keeps data by default and requires explicit confirmation to purge", async () => {
   const stub = join(home, "mock-bin");
   mkdirSync(stub);

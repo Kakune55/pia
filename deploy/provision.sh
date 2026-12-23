@@ -6,6 +6,12 @@ die() { echo "$*" >&2; exit 1; }
 mode=$1
 bun=$2
 app=$(pwd -P)
+version=source
+if [ -f VERSION ]; then
+  version=$(cat VERSION)
+  case "$version" in *[!v0-9.]*) die '版本号无效。';; esac
+  echo "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die '版本号无效。'
+fi
 uid=$(id -u)
 home=$HOME
 scope=system
@@ -80,6 +86,12 @@ if [ "$scope" = dedicated ]; then
   dest=$home/.local/share/pia
   as_pia() { runuser -u pia -- env -i HOME="$home" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
   as_pia mkdir -p "$dest" "$home/.pia"
+  if [ "$version" != source ]; then
+    as_pia mkdir -p "$dest/releases"
+    dest=$(as_pia mktemp -d "$dest/releases/$version.XXXXXX")
+    case "$dest" in "$home/.local/share/pia/releases/$version."??????) ;; *) die '安装目录无效。';; esac
+    case "$dest" in *[!a-zA-Z0-9._/-]*) die '安装目录无效。';; esac
+  fi
   archive=$(mktemp)
   trap 'rm -f "$archive"' EXIT
   tar cf "$archive" package.json bun.lock src prompts
@@ -109,6 +121,17 @@ cat >"$launcher" <<EOF2
 $marker
 # pia-scope=$scope
 export PIA_SERVICE_SCOPE=$scope
+export PIA_VERSION='$version'
+if [ "\${1:-}" = --version ]; then echo "pia $version"; exit 0; fi
+if [ "\${1:-}" = update ]; then
+scope='$scope'
+installer_uid='$uid'
+install_home='$home'
+installed_version='$version'
+EOF2
+cat deploy/bootstrap.sh >>"$launcher"
+printf '\nexit 0\nfi\n' >>"$launcher"
+cat >>"$launcher" <<EOF2
 if [ "\${1:-}" = uninstall ]; then
 scope='$scope'
 installer_uid='$uid'

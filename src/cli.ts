@@ -81,7 +81,14 @@ if (
     console.warn("pia: 无法初始化 MCP，继续启动。");
   }
 }
-if (args[0] === "completion") {
+if (args[0] === "--version") {
+  const version = Bun.file(join(import.meta.dir, "../VERSION"));
+  const release = (await version.exists()) ? (await version.text()).trim() : "source";
+  console.log(`pia ${process.env.PIA_VERSION ?? release}`);
+} else if (args[0] === "update") {
+  console.error("请使用新版安装入口运行 pia update。源码目录请使用 Git 更新。");
+  process.exitCode = 1;
+} else if (args[0] === "completion") {
   const shell = args[1];
   if (args.length === 2 && (shell === "bash" || shell === "zsh" || shell === "fish")) {
     process.stdout.write(
@@ -270,7 +277,7 @@ if (args[0] === "completion") {
   }
 } else {
   console.log(
-    `Usage: pia [setup | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
+    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

@@ -41,7 +41,7 @@ case "$choice" in
   *) die '未完成确认，已终止。' ;;
 esac
 check_install
-if [ "$scope" = dedicated ]; then check_tree "$app"; fi
+if [ "$scope" = dedicated ]; then check_tree /home/pia/.local/share/pia; fi
 ctl disable --now pia.service || die '停止服务失败，未删除文件。'
 case "$(ctl show -p ActiveState --value pia.service)" in inactive|failed) ;; *) die '未能确认服务已经停止。';; esac
 if [ "$choice" = 21 ]; then
@@ -59,7 +59,7 @@ if [ "$scope" = dedicated ]; then
   if [ "$(readlink /home/pia/.local/bin/bun || true)" = "$app/bun" ]; then
     as_owner rm -- /home/pia/.local/bin/bun
   fi
-  as_owner rm -rf --one-file-system -- "$app"
+  as_owner rm -rf --one-file-system -- /home/pia/.local/share/pia
   echo '已保留 pia 系统账户。'
 fi
 for file in "$bash_file" "$zsh_file" "$fish_file"; do

@@ -2,10 +2,12 @@ function __pia_candidates
     set -l args (commandline -opc)
     set -e args[1]
     if not count $args >/dev/null
-        string split ' ' 'setup uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help -p'
+        string split ' ' 'setup update uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
         return
     end
     switch "$args[1]"
+        case update
+            test (count $args) -eq 1; and echo --check
         case completion
             test (count $args) -eq 1; and printf '%s\n' bash zsh fish
         case logs

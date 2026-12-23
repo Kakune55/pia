@@ -4,10 +4,11 @@ _pia_candidates() {
   local cur=$1
   shift
   if (( $# == 0 )); then
-    echo 'setup uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help -p'
+    echo 'setup update uninstall serve reload model mcp channel completion emit doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
     return
   fi
   case "$1" in
+    update) if (( $# == 1 )); then echo --check; fi ;;
     completion) if (( $# == 1 )); then echo 'bash zsh fish'; fi ;;
     logs) if (( $# == 1 )); then echo '-f'; fi ;;
     channel)

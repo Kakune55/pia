@@ -20,7 +20,15 @@
 > pia 可以用运行账户的权限读写文件、执行系统命令，访问范围不限于工作目录。请只绑定自己的账号，建议在专用容器或权限合适的账户下运行。对话和文件内容可能发送给你选择的模型服务。
 > 默认连接 [Exa 搜索](docs/mcp.md)，调用时查询词或网址会发给 Exa。可在启动前运行 `bun run pia mcp disable exa` 关闭。
 
-准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
+**Linux 一键安装**（首个正式 Release 发布后可用）：
+
+```sh
+curl -fsSL https://github.com/kakune55/pia/releases/latest/download/install.sh | sh
+```
+
+需要 systemd、curl、tar、sha256sum 和 flock。没有 Bun 时需 bash 和 unzip，脚本会安装 Bun 1.5.0。用当前账户运行，按向导选择安装方式。`pia update --check` 检查版本，`pia update` 安装最新稳定版。[更新与回退](docs/deployment.md#版本更新)。
+
+从 Git 仓库安装或本地试用时，先准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
 
 **Linux 常驻安装**：运行 `sh deploy/install.sh`，选择当前账户或创建专用 `pia` 用户。向导会引导你配置模型、聊天渠道、MCP 和自启动。之后用 `pia setup` 修改配置，[`pia uninstall` 卸载](docs/deployment.md#卸载)时默认保留数据。详见[安装指南](docs/deployment.md)。
 

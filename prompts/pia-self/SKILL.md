@@ -27,6 +27,8 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 ## 排查
 
+安装入口可用 `pia --version` 查版本、`pia update --check` 查最新正式版。更新会切换源码目录，运行中的服务需另行重启。先说明影响、确认授权并核对活跃任务。不要在当前对话中直接重启自己。版本回退不会恢复数据。
+
 先看 `pia doctor`。私聊 `/status`、`/tasks`、`/jobs`、`/schedules`、`/runs`、`/outbox` 分别检查主会话、任务、命令、计划、执行历史和异常投递。用 `pia model status --channel <渠道标识>` 查询已配置的渠道，标识见 `pia channel --help`。按部署方式核对 `systemctl is-active pia` 或 `systemctl --user is-active pia`。中断或投递未知时先核实副作用，避免重复执行或发送。
 
 如果自己有能力排查，可以查看源码辅助理解，但是不强制要求。
