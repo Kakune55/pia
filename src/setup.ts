@@ -72,7 +72,7 @@ function bound(home: string) {
   if (qqAccount(home)) result.push("QQ");
   return result;
 }
-async function channels(home: string) {
+async function channels(home: string, escaped: () => boolean): Promise<void> {
   const existing = bound(home);
   const options = [
     { value: "telegram", label: "Telegram" },
@@ -90,8 +90,13 @@ async function channels(home: string) {
       required: false,
     }),
   );
-  for (const name of selected)
-    await (name === "telegram" ? pair : name === "wechat" ? loginWechat : loginQQ)(home);
+  try {
+    for (const name of selected)
+      await (name === "telegram" ? pair : name === "wechat" ? loginWechat : loginQQ)(home);
+  } catch (e) {
+    if (e === cancelled && escaped()) return channels(home, escaped);
+    throw e;
+  }
 }
 async function mcp(home: string) {
   ui.log.info("启用的 MCP 会在会话启动时连接。调用时会向第三方发送搜索词、网址等参数。");
@@ -133,8 +138,9 @@ async function hasModel(home: string) {
     await runtime.dispose();
   }
 }
-async function model(home: string) {
-  const result = await addModel(home);
+async function model(home: string, escaped: () => boolean) {
+  const result = await addModel(home, escaped);
+  if (result.ok && !result.text) throw cancelled;
   if (!result.ok) throw new SetupError(result.text);
 }
 export async function setup(home: string, install: boolean) {
@@ -142,18 +148,40 @@ export async function setup(home: string, install: boolean) {
     console.error("请在私人交互终端运行 pia setup。");
     return 1;
   }
-  ui.intro("pia · 初始化");
+  ui.intro("pia · 初始化 · Esc 返回，Ctrl+C 退出");
+  // Clack returns the same cancellation symbol for Escape and Ctrl+C.
+  let pressedEscape = false;
+  const keypress = (_: unknown, key?: { name?: string }) => {
+    pressedEscape = key?.name === "escape";
+  };
+  process.stdin.on("keypress", keypress);
+  try {
+    let menu = [
+      "auth.json",
+      "models.json",
+      "mcp.json",
+      "telegram.env",
+      "qq.json",
+      "wechat.json",
+    ].some((n) => existsSync(join(home, n)));
+    while (true) {
+      const result = await setupRun(home, install, menu, () => pressedEscape);
+      if (result !== undefined) return result;
+      menu = true;
+    }
+  } finally {
+    process.stdin.off("keypress", keypress);
+  }
+}
+async function setupRun(home: string, install: boolean, menu: boolean, escaped: () => boolean) {
   let step = "配置";
+  let atMenu = menu;
   try {
     prepareHome(home);
     ui.log.info(`Bun ${Bun.version} · 数据目录 ${home}`);
     let action = "all";
     const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
-    if (
-      ["auth.json", "models.json", "mcp.json", "telegram.env", "qq.json", "wechat.json"].some((n) =>
-        existsSync(join(home, n)),
-      )
-    ) {
+    if (menu) {
       action = answer(
         await ui.select({
           message: "检测到已有配置，选择要设置的项目",
@@ -170,6 +198,7 @@ export async function setup(home: string, install: boolean) {
       );
     }
     if (action === "quit") throw cancelled;
+    atMenu = false;
     if (
       (action === "all" || action === "doctor") &&
       !(install && scope === "dedicated") &&
@@ -181,18 +210,48 @@ export async function setup(home: string, install: boolean) {
       ui.outro("检查结束。");
       return install ? 2 : 0;
     }
-    step = "模型";
-    if (
-      action === "model" ||
-      (action === "all" &&
-        !(await hasModel(home)) &&
-        answer(await ui.confirm({ message: "现在配置模型？", active: "配置", inactive: "跳过" })))
-    )
-      await model(home);
-    step = "聊天渠道";
-    if (action === "channels" || action === "all") await channels(home);
-    step = "MCP";
-    if (action === "mcp" || action === "all") await mcp(home);
+    const steps =
+      action === "all"
+        ? [...((await hasModel(home)) ? [] : ["model"]), "channels", "mcp"]
+        : [action];
+    for (let i = 0; i < steps.length; ) {
+      try {
+        switch (steps[i]) {
+          case "model":
+            step = "模型";
+            if (
+              action === "model" ||
+              answer(
+                await ui.confirm({ message: "现在配置模型？", active: "配置", inactive: "跳过" }),
+              )
+            ) {
+              try {
+                await model(home, escaped);
+              } catch (e) {
+                if (action === "all" && e === cancelled && escaped()) continue;
+                throw e;
+              }
+            }
+            break;
+          case "channels":
+            step = "聊天渠道";
+            await channels(home, escaped);
+            break;
+          case "mcp":
+            step = "MCP";
+            await mcp(home);
+            break;
+        }
+        i++;
+      } catch (e) {
+        if (e !== cancelled || !escaped() || i === 0) throw e;
+        i--;
+        if (steps[i] === "channels" && bound(home).length === 3) {
+          if (i === 0) throw e;
+          i--;
+        }
+      }
+    }
     step = "配置检查";
     const names = bound(home);
     const available = await hasModel(home);
@@ -233,6 +292,7 @@ export async function setup(home: string, install: boolean) {
     return install && !ready ? 2 : 0;
   } catch (e) {
     if (e === cancelled) {
+      if (!atMenu && escaped()) return undefined;
       ui.cancel("已取消，已保存的步骤保留。");
       return install ? 2 : 0;
     }

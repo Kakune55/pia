@@ -75,6 +75,34 @@ async function dialog(steps: [string, string][], command = "src/cli.ts", args = 
     proc.terminal?.close();
   }
 }
+test("Escape walks back through first setup and nested menus without saving secrets", async () => {
+  await dialog([
+    ["现在配置模型", "n"],
+    ["添加聊天渠道", "\r"],
+    ["启用 MCP", "\x1b"],
+    ["添加聊天渠道", " \r"],
+    ["BotFather", "\x1b"],
+    ["添加聊天渠道", "\x1b"],
+    ["现在配置模型", "y"],
+    ["接入方式", "\x1b[B\r"],
+    ["搜索并选择供应商", "\x1b"],
+    ["接入方式", "\x1b"],
+    ["现在配置模型", "\x1b"],
+    ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
+    ["启用 MCP", "\x1b"],
+    ["检测到已有配置", "\x1b"],
+  ]);
+  expect(existsSync(join(home, "telegram.env"))).toBe(false);
+});
+
+test("Ctrl+C exits setup directly", async () => {
+  const text = await dialog([
+    ["现在配置模型", "n"],
+    ["添加聊天渠道", "\x03"],
+  ]);
+  expect(text).not.toContain("检测到已有配置");
+});
+
 test("setup can skip channels and models, disable Exa, and resume without replacing secrets", async () => {
   await dialog([
     ["现在配置模型", "n"],

@@ -376,14 +376,24 @@ async function custom(
   return ids.map((id) => `${name}/${id}`);
 }
 
-export async function addModel(home: string): Promise<ModelResult> {
+export async function addModel(home: string, escaped?: () => boolean): Promise<ModelResult> {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     return { ok: false, text: "请在私人交互终端中运行 pia model add。" };
   ui.intro("pia · 添加模型");
+  while (true) {
+    const result = await modelAttempt(home, escaped);
+    if (result) return result;
+  }
+}
+async function modelAttempt(
+  home: string,
+  escaped?: () => boolean,
+): Promise<ModelResult | undefined> {
   const stop = new AbortController();
   const abort = () => stop.abort();
   process.once("SIGINT", abort);
   let saved = false;
+  let selectedMode = false;
   try {
     const mode = answer(
       await ui.select({
@@ -395,6 +405,7 @@ export async function addModel(home: string): Promise<ModelResult> {
         ],
       }),
     );
+    selectedMode = true;
     const authPath = join(home, "auth.json");
     const stock = await ModelRuntime.create({ authPath, modelsPath: null, refreshOnCreate: false });
     const builtins = new Set(stock.getProviders().map((p) => p.id));
@@ -478,6 +489,10 @@ export async function addModel(home: string): Promise<ModelResult> {
     };
   } catch (e) {
     if (e === cancelled || stop.signal.aborted) {
+      if (escaped?.() && !saved && !stop.signal.aborted) {
+        if (selectedMode) return undefined;
+        return { ok: true, text: "" };
+      }
       ui.cancel(saved ? "配置已保存，已跳过后续步骤。" : "已取消向导。");
       return { ok: true, text: "" };
     }
