@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
-import { requestModel, startAdmin } from "../src/admin";
+import { reloadChannels, requestModel, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
 import { catalog, ModelControl } from "../src/models";
 import { runChannel } from "../src/serve";
@@ -74,7 +74,8 @@ test("authorized model commands separate turns, preserve history, and stay out o
       input(3, "before"),
       input(4, "/model example/org/large"),
       input(5, "/thinking high"),
-      input(6, "after"),
+      input(6, "/reload"),
+      input(7, "after"),
     ],
     0,
   );
@@ -98,7 +99,8 @@ test("authorized model commands separate turns, preserve history, and stay out o
       inbox,
       AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
     );
-    expect(replies).toHaveLength(5);
+    expect(replies).toHaveLength(6);
+    expect(replies[4]).toContain("已重载");
     expect(replies[0]).toContain("本人");
     expect(replies[2]).toContain("example/org/large");
     expect(replies[3]).toContain("high");
@@ -155,7 +157,9 @@ test("local socket changes a single channel, rejects busy/unknown choices, and r
     expect((await requestModel(root, "/thinking high")).ok).toBe(false);
     expect((await requestModel(root, "/model example/org/large")).ok).toBe(true);
     expect((await requestModel(root, "/thinking high")).ok).toBe(true);
+    expect((await reloadChannels(home)).text).toContain("qq · 已重载");
     inbox.accept([input(1, "hello")]);
+    expect((await reloadChannels(home)).ok).toBe(false);
     expect((await requestModel(root, "/model example/small")).ok).toBe(false);
     expect((await requestModel(root, "/model status")).text).toContain("example/org/large");
   } finally {

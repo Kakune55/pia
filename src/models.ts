@@ -1,6 +1,12 @@
 import { join } from "node:path";
-import { type AgentSession, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+  type AgentSession,
+  getAgentDir,
+  ModelRuntime,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import type { Inbox } from "./inbox";
+import { readMcp } from "./mcp";
 
 type Model = NonNullable<AgentSession["model"]>;
 const key = (m: Model) => `${m.provider}/${m.id}`;
@@ -89,7 +95,13 @@ export class ModelControl {
     if (this.pending || (!this.session.isIdle && command !== "/model status"))
       return Promise.resolve(fail("当前正在处理，请稍后重试。"));
     this.pending = this.apply(command)
-      .catch(() => fail("模型设置失败，请检查认证和配置，用 /model status 核对当前模型。"))
+      .catch(() =>
+        fail(
+          command === "/reload"
+            ? "重载失败，请检查扩展和配置，必要时重启服务。"
+            : "模型设置失败，请检查认证和配置，用 /model status 核对当前模型。",
+        ),
+      )
       .finally(() => {
         this.pending = undefined;
       });
@@ -97,6 +109,17 @@ export class ModelControl {
   }
   private async apply(command: string) {
     const s = this.session;
+    if (command === "/reload") {
+      if (process.env.PIA_NO_MCP !== "1" && s.extensionRunner.getCommand("mcp")) {
+        try {
+          readMcp(getAgentDir());
+        } catch {
+          return fail("无法读取 mcp.json，请检查格式和权限。未重载。");
+        }
+      }
+      await s.reload();
+      return ok("已重载 Pi 会话，保留当前对话。MCP 连接状态可用 pia mcp status 查看。");
+    }
     const [cmd, arg, value, ...extra] = command.trim().split(/\s+/);
     if (extra.length) return fail(help);
     if (cmd === "/thinking") {

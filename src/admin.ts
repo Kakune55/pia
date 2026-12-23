@@ -154,6 +154,24 @@ export async function requestModel(home: string, command: string): Promise<Model
   return response.json();
 }
 
+export async function reloadChannels(home: string): Promise<ModelResult> {
+  const rows: string[] = [];
+  let ok = true;
+  for (const channel of ["telegram", "wechat", "qq"]) {
+    const root = channel === "telegram" ? home : join(home, channel);
+    if (!lstatSync(socket(root), { throwIfNoEntry: false })?.isSocket()) continue;
+    try {
+      const result = await requestModel(root, "/reload");
+      rows.push(`${channel} · ${result.text}`);
+      if (!result.ok) ok = false;
+    } catch {
+      ok = false;
+      rows.push(`${channel} · 无法确认重载结果，请用 pia mcp status 核对。`);
+    }
+  }
+  return { ok: ok && rows.length > 0, text: rows.join("\n") || "未连接到常驻服务。" };
+}
+
 export async function doctor(home: string) {
   const lines = [
     `Bun ${Bun.version} · 终端时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,

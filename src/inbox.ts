@@ -157,9 +157,9 @@ export class Inbox {
               ? "当前私聊只支持文字，请发文字消息。"
               : "目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。",
           );
-        } else if (/^\/(?:model|thinking)(?:\s|$)/.test(text)) {
+        } else if (text === "/reload" || /^\/(?:model|thinking)(?:\s|$)/.test(text)) {
           if (m.forward_origin || file || /[\r\n]/.test(text) || text.length > 512)
-            replyText("请本人单独发送一行 /model 或 /thinking 命令。");
+            replyText("请本人单独发送一行 /model、/thinking 或 /reload 命令。");
           else
             this.db.run(
               "INSERT INTO inbox(id,body,received,state,command) VALUES(?, '', ?, 'pending', ?)",
@@ -219,7 +219,7 @@ export class Inbox {
           replyText(this.status());
         } else if (text === "/start" || text === "/help") {
           replyText(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/model 查看或切换模型\n/thinking 查看或调整思考等级\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
+            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n/status 查看主会话\n/model 查看或切换模型\n/thinking 查看或调整思考等级\n/reload 重载当前会话的 Pi 配置和 MCP\n/stop 停止主会话\n/tasks 查看后台任务\n/tasks 关键词 搜索历史任务\n/task 3 查看任务 #3 历程\n/cancel 3 取消任务 #3\n/jobs 查看后台命令\n/kill 1 停止命令 #1\n/schedules 查看定时安排\n/runs 查看定时 Worker 执行历史\n/unschedule 2 取消定时安排 #2\n/outbox 查看投递异常\n/resend 5 补发消息 #5",
           );
         } else {
           const reply = m.reply_to_message;

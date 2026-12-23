@@ -48,6 +48,15 @@ function read(home: string) {
 function object(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
+export function readMcp(home: string) {
+  const original = read(home);
+  const config: unknown = JSON.parse(original.replace(/^\uFEFF/, ""));
+  if (!object(config)) throw Error();
+  if (config.mcpServers === undefined) config.mcpServers = {};
+  const servers = config.mcpServers;
+  if (!object(servers)) throw Error();
+  return { original, config, servers };
+}
 function validUrl(s: string) {
   try {
     const u = new URL(s);
@@ -111,12 +120,7 @@ export async function mcpCLI(home: string, args: string[]) {
   if (!args.length || args[0] === "--help") return { ok: true, text: mcpUsage };
   try {
     initMcp(home);
-    const original = read(home);
-    const config: unknown = JSON.parse(original.replace(/^\uFEFF/, ""));
-    if (!object(config)) throw Error();
-    if (config.mcpServers === undefined) config.mcpServers = {};
-    const servers = config.mcpServers;
-    if (!object(servers)) throw Error();
+    const { original, config, servers } = readMcp(home);
     const [action = "", id = "", address = ""] = args;
     if (args.length === 1 && (action === "list" || action === "status")) {
       const entries = Object.entries(servers);
@@ -168,7 +172,10 @@ export async function mcpCLI(home: string, args: string[]) {
     } finally {
       if (!saved) unlinkSync(tmp);
     }
-    return { ok: true, text: `已更新 ${name}。新会话生效；请重启常驻服务或重新打开终端会话。` };
+    return {
+      ok: true,
+      text: `已更新 ${name}。常驻服务运行 pia reload 生效，终端会话输入 /reload。`,
+    };
   } catch {
     return fail("无法管理 MCP，请检查 mcp.json 的 JSON 格式、所有者和写入权限。");
   }

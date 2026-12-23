@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { doctor, emit, inspect, queries, requestModel } from "./admin";
+import { doctor, emit, inspect, queries, reloadChannels, requestModel } from "./admin";
 import { initMcp, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelUsage } from "./models";
 import { loginQQ } from "./qq";
@@ -79,9 +79,10 @@ if (
     console.warn("pia: 无法初始化 MCP，继续启动。");
   }
 }
-if (args[0] === "mcp") {
-  prepareHome(home);
-  const result = await mcpCLI(home, args.slice(1));
+if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
+  if (args[0] === "mcp") prepareHome(home);
+  const result =
+    args[0] === "reload" ? await reloadChannels(home) : await mcpCLI(home, args.slice(1));
   if (result.ok) console.log(result.text);
   else {
     console.error(result.text);
@@ -211,7 +212,7 @@ if (args[0] === "mcp") {
   }
 } else {
   console.log(
-    `Usage: pia [serve | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
+    `Usage: pia [serve | reload | model ... | mcp ... | channel ... | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

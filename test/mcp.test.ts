@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { credentialPath } from "../src/guard";
+import { Inbox } from "../src/inbox";
 import { initMcp, mcpCLI } from "../src/mcp";
+import { ModelControl } from "../src/models";
 import { localSession, openRuntime } from "../src/session";
 
 let home: string, file: string;
@@ -125,6 +127,28 @@ test("native MCP discovers and calls tools for both roles, skips disabled and re
         expect(rt.session.getActiveToolNames()).toContain("mcp__demo__find");
         expect(rt.session.getActiveToolNames()).toContain("tool_search");
         expect(JSON.stringify(rt.session.messages)).toContain("found sample");
+        if (role === "assistant") {
+          const inbox = new Inbox(join(home, "test.sqlite"), 42);
+          try {
+            const control = new ModelControl(rt.session, inbox);
+            const original = readFileSync(file, "utf8");
+            writeFileSync(file, "{");
+            expect((await control.run("/reload")).ok).toBe(false);
+            expect(rt.session.getActiveToolNames()).toContain("mcp__demo__find");
+            writeFileSync(file, original);
+            await mcpCLI(home, ["disable", "demo"]);
+            expect((await control.run("/reload")).ok).toBe(true);
+            expect(rt.session.getAllTools().map((t) => t.name)).not.toContain("mcp__demo__find");
+            await mcpCLI(home, ["enable", "demo"]);
+            expect((await control.run("/reload")).ok).toBe(true);
+            faux.setResponses([reply("back")]);
+            await rt.session.prompt("again");
+            expect(rt.session.getActiveToolNames()).toContain("mcp__demo__find");
+            expect(JSON.stringify(rt.session.messages)).toContain("found sample");
+          } finally {
+            inbox.close();
+          }
+        }
       } finally {
         await rt.dispose();
       }
