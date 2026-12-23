@@ -127,6 +127,22 @@ export class Terminal {
 
   private report(id: number) {
     const job = this.read(id);
+    if (this.db.query("SELECT 1 FROM jobs WHERE id=? AND request LIKE 'pia-update:%'").get(id)) {
+      if (job.state !== "completed") {
+        this.inbox.notify(
+          `pia 更新${labels[job.state]}，未安排重启。请先核对已安装版本和 /jobs #${id}。`,
+        );
+        return;
+      }
+      const target = job.output.match(/目标：(v\d+\.\d+\.\d+)/)?.[1];
+      this.inbox.notify(
+        `pia 已安装${target ?? "最新正式版"}。当前运行版本 ${process.env.PIA_VERSION ?? "source"}。`,
+      );
+      if (target && target === process.env.PIA_VERSION) return;
+      if (this.inbox.restart) this.inbox.restart.ask();
+      else this.inbox.notify("请管理员确认空闲后重启 pia 服务。");
+      return;
+    }
     this.inbox.report(
       0,
       JSON.stringify({
@@ -139,7 +155,7 @@ export class Terminal {
 
   async start(
     key: string,
-    args: { command: string; title?: string; timeout?: number },
+    args: { command: string; title?: string; timeout?: number; background?: boolean },
     signal?: AbortSignal,
   ) {
     if (this.closing || signal?.aborted) throw Error("命令已取消。");
@@ -167,12 +183,14 @@ export class Terminal {
     const abort = () => run.controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
     const ready = Promise.withResolvers<void>();
-    const timer = setTimeout(() => {
+    const detach = () => {
       run.background = true;
       signal?.removeEventListener("abort", abort);
       this.db.run("UPDATE jobs SET background=1 WHERE id=?", [id]);
       ready.resolve();
-    }, 300);
+    };
+    const timer = args.background ? undefined : setTimeout(detach, 300);
+    if (args.background) detach();
     run.done = (async () => {
       let state: State = "failed";
       let code: number | null = null;

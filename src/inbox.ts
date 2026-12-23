@@ -7,6 +7,7 @@ import { type Entity, formatReply, sliceEntities } from "./format";
 import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
 import { attachmentLimits, defaults, type Limits, processStatus } from "./resources";
+import type { RestartApproval } from "./restart";
 import { Schedules } from "./schedules";
 import type { Terminal } from "./terminal";
 
@@ -45,6 +46,7 @@ export class Inbox {
   }
   readonly db: Database;
   models?: ModelControl;
+  restart?: RestartApproval;
   activity?: { started: number; stage: string };
   readonly schedules: Schedules;
   onOutput?: () => void;
@@ -76,6 +78,7 @@ export class Inbox {
         PRAGMA locking_mode=EXCLUSIVE;
         BEGIN EXCLUSIVE;
         CREATE TABLE IF NOT EXISTS model_preferences(role TEXT PRIMARY KEY,model TEXT NOT NULL,thinking TEXT);
+        CREATE TABLE IF NOT EXISTS restart_notice(id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
@@ -202,6 +205,13 @@ export class Inbox {
           : undefined;
         const file = photo ?? m.document;
         const text = m.files?.length ? "" : (m.text?.trim() ?? "");
+        if (
+          this.restart?.accept(
+            text,
+            !m.forward_origin && !file && !m.files?.length && !m.quote && !m.reply_to_message,
+          )
+        )
+          continue;
         if (!text && !file && !m.files?.length) {
           replyText("目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。");
         } else if (text === "/reload" || /^\/(?:model|thinking)(?:\s|$)/.test(text)) {

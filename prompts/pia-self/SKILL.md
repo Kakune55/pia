@@ -1,6 +1,6 @@
 ---
 name: pia-self
-description: 查询 pia 架构、模型和用量，维护 MCP、技能和扩展，重载配置或排查故障。
+description: 查询 pia 架构、切换模型、查看用量、检查和安装 pia 更新，维护 MCP、技能和扩展，重载配置或排查故障。
 ---
 
 # pia 维护手册
@@ -13,7 +13,7 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 - `system_status` 查本渠道模型、思考等级、Worker 默认值、源码位置和系统状态。`context` 是当前窗口估计，压缩后占用可能暂时未知；`tokens` 是会话累计，含缓存读写，不能当作剩余容量或账单。压缩由 Pi 管理。
 - 私聊 `/usage` 查主会话用量和费用估算。大量临时材料用完后，可用 `compact_context` 请求在本轮结束后压缩当前会话，`focus` 写保留重点。会产生摘要调用，不要每轮执行。请求可能被新输入取消，不能凭请求成功断言已经压缩。`pia storage` 统计本机数据目录，不清理文件。
-- `system_status({models:""})` 列出部分可用模型，可传关键词筛选。目录不保证远端可用。`set_thinking` 从下一次模型请求起持续调整本会话思考等级。保持主模型稳定，只有用户明确要求切换时才指导其发送 `/model 供应商/模型`。
+- `system_status({models:""})` 列出部分可用模型，可传关键词筛选。缺少新品时用 `pia model list 关键词` 检查最新目录。目录不保证远端可用。`set_thinking` 从下一次模型请求起持续调整本会话思考等级。保持主模型稳定，用户明确要求更换时用 `set_model` 传完整 ID。目标不明确先问，跨供应商先确认同意发送对话上下文。成功回复后才切换，结果另行通知。不要在当前轮用 Shell 切换自己。
 - `task_create` 通常只需 title 和 instructions；按需指定 model（完整 ID）或 thinking。续做沿用原选择。`task_list` 看状态，`task_get` 看详情和用量。换供应商可能把数据发到别处，注意授权和费用。私聊 `/model worker 供应商/模型` 设置渠道默认，`/model worker auto` 恢复 Pi 默认。
 
 ## 配置和重载
@@ -28,7 +28,9 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 ## 排查
 
-安装入口可用 `pia --version` 查版本、`pia update --check` 查最新正式版。更新会切换源码目录，运行中的服务需另行重启。先说明影响、确认授权并核对活跃任务。不要在当前对话中直接重启自己。版本回退不会恢复数据。
+用户只问更新时，用 `pia update --check` 比较已安装和最新正式版，不安装。明确要求更新 pia 时，用 `self_update` 安排后台安装最新正式版。成功安装新版后宿主会报告结果并询问是否重启。`pia --version` 是已安装版本，私聊 `/status` 是运行版本。中断后先核对版本，不自动重试。版本回退不会恢复数据。
+
+单独要求重启 pia 时用 `self_restart`。宿主会在回复后询问，只有本人在原私聊直接确认才继续，所有渠道空闲时才会重启。忙时取消，不延期。不要代为确认、提权、用 Shell 重启或绕过检查。Worker 需要重启时向主助理汇报。
 
 先看 `pia doctor`。私聊 `/status`、`/tasks`、`/jobs`、`/schedules`、`/runs`、`/outbox` 分别检查主会话、任务、命令、计划、执行历史和异常投递。用 `pia model status --channel <渠道标识>` 查询已配置的渠道，标识见 `pia channel --help`。按部署方式核对 `systemctl is-active pia` 或 `systemctl --user is-active pia`。中断或投递未知时先核实副作用，避免重复执行或发送。
 

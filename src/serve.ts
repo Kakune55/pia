@@ -12,6 +12,7 @@ import { Inbox, type Report } from "./inbox";
 import { ModelControl } from "./models";
 import { QQ, qqAccount } from "./qq";
 import { LowSpace } from "./resources";
+import { Restarts } from "./restart";
 import { localTime, scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
 import { assistantTools } from "./task-tools";
@@ -148,6 +149,7 @@ export async function runChannel(
   tasks?: TaskManager,
   terminal?: Terminal,
   events?: Events,
+  restarts?: Restarts,
 ) {
   const models = new ModelControl(session, inbox);
   await models.restore();
@@ -157,6 +159,16 @@ export async function runChannel(
   const input = new Wakeup();
   const output = new Wakeup();
   inbox.onOutput = () => output.wake();
+  const unregister = restarts?.register(inbox, () => {
+    if (closed.aborted || inbox.activity || inbox.busy() || models.pending || !session.isIdle)
+      return "有对话或汇报正在处理";
+    if (tasks?.hasWork()) return "有待处理、运行中或等待回复的 Worker";
+    if (terminal?.runningCount()) return "有后台命令正在执行";
+    if (events?.delay() !== undefined || (inbox.schedules.delay() ?? Infinity) <= 30000)
+      return "有待处理事件或即将到期的安排";
+    if (inbox.db.query("SELECT 1 FROM outbox WHERE state IN ('pending','sending') LIMIT 1").get())
+      return "有消息正在投递";
+  });
   const clock = new Wakeup();
   inbox.schedules.onChange = () => clock.wake();
   if (events) events.onChange = () => clock.wake();
@@ -309,6 +321,7 @@ export async function runChannel(
       const minId = inbox.offset;
       const consume = (batch: Update[]) => inbox.accept(batch, Date.now(), tasks, terminal);
       const cancel = Array.isArray(updates) ? consume(updates) : updates.accept(consume);
+      inbox.restart?.flush();
       if (compacting && inbox.busy()) compacting.abort();
       if (cancel) cancelTurn();
       else if (userTurn && !cancelled && session.isStreaming) {
@@ -361,6 +374,9 @@ export async function runChannel(
       };
       cancelled = false;
       models.reloadRequested = false;
+      models.updateRequested = false;
+      models.restartRequested = false;
+      models.requestedModel = undefined;
       startedJobs.clear();
       toolsInFlight.clear();
       readJobs.clear();
@@ -467,6 +483,27 @@ export async function runChannel(
           if (models.pending) await models.pending;
           if (!closed.aborted) inbox.notify((await models.run("/reload")).text);
         }
+        if (models.requestedModel) {
+          if (models.pending) await models.pending;
+          if (!closed.aborted)
+            inbox.notify((await models.run(`/model ${models.requestedModel}`)).text);
+        }
+        if (models.updateRequested && !closed.aborted) {
+          try {
+            if (!terminal) throw Error();
+            const launcher =
+              process.env.PIA_SERVICE_SCOPE === "user"
+                ? '"$HOME/.local/bin/pia"'
+                : "/usr/local/bin/pia";
+            await terminal.start(`pia-update:${user.id}`, {
+              command: `${launcher} update`,
+              title: "更新 pia 正式版（不重启）",
+              background: true,
+            });
+          } catch {
+            inbox.notify("未能启动 pia 更新，请检查 /jobs 和安装账户。");
+          }
+        } else if (models.restartRequested && !closed.aborted) inbox.restart?.ask();
       }
     }
   }
@@ -520,6 +557,7 @@ export async function runChannel(
             next.id,
           );
         inbox.delivery(next.id, "sent", sent.message_id);
+        if (!closed.aborted) inbox.restart?.delivered(next.id);
         console.info(
           `pia: outbox ${next.id} -> ${inbox.channel} message ${sent.message_id} delivered sendMs=${Math.round(performance.now() - started)}`,
         );
@@ -553,6 +591,7 @@ export async function runChannel(
     await Promise.all(loops);
   } finally {
     inbox.models = undefined;
+    unregister?.();
     shutdown.abort();
     await models.pending;
     inbox.schedules.onChange = undefined;
@@ -569,8 +608,17 @@ export async function serve(home: string, signal: AbortSignal) {
   process.chdir(cwd);
   const stop = new AbortController();
   const closed = AbortSignal.any([stop.signal, signal]);
+  const restarts =
+    process.env.PIA_MANAGED_RESTART === "1" && process.env.INVOCATION_ID
+      ? new Restarts(() => {
+          process.exitCode = 75;
+          stop.abort();
+        })
+      : undefined;
   const telegram = process.env.PIA_TELEGRAM_TOKEN ? process.env : telegramFile(home);
-  const main = telegram?.PIA_TELEGRAM_TOKEN ? serveTelegram(home, closed, telegram) : undefined;
+  const main = telegram?.PIA_TELEGRAM_TOKEN
+    ? serveTelegram(home, closed, telegram, restarts)
+    : undefined;
   async function privateChat(name: "wechat" | "qq") {
     const account = name === "wechat" ? wechatAccount(home) : qqAccount(home);
     if (!account) return;
@@ -599,7 +647,17 @@ export async function serve(home: string, signal: AbortSignal) {
         const closeAdmin = startAdmin(root, session, inbox, tasks, terminal);
         try {
           console.info(`pia: ${inbox.channel} started`);
-          await runChannel(api, localPeer, session, inbox, closed, tasks, terminal);
+          await runChannel(
+            api,
+            localPeer,
+            session,
+            inbox,
+            closed,
+            tasks,
+            terminal,
+            undefined,
+            restarts,
+          );
         } finally {
           await closeAdmin();
         }
@@ -627,6 +685,8 @@ export async function serve(home: string, signal: AbortSignal) {
       throw Error(
         "没有运行中的渠道，请检查 Telegram 配置或运行 pia channel wechat login / pia channel qq login。",
       );
+  } catch (error) {
+    if (!closed.aborted) throw error;
   } finally {
     stop.abort();
     await Promise.allSettled(channels);
@@ -637,6 +697,7 @@ async function serveTelegram(
   home: string,
   signal: AbortSignal,
   env: Record<string, string | undefined>,
+  restarts?: Restarts,
 ) {
   const { token, owner, proxy } = telegramConfig(env);
   const offset = Number(env.PIA_TELEGRAM_OFFSET ?? 0);
@@ -699,7 +760,7 @@ async function serveTelegram(
         );
       }
       try {
-        await runChannel(api, owner, session, inbox, signal, tasks, terminal, events);
+        await runChannel(api, owner, session, inbox, signal, tasks, terminal, events, restarts);
       } finally {
         await Promise.allSettled([stopAdmin?.(), webhook?.stop(true)]);
       }

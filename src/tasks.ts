@@ -81,6 +81,15 @@ export class TaskManager {
     return task;
   }
 
+  hasWork() {
+    return (
+      this.active.size > 0 ||
+      !!this.db
+        .query("SELECT 1 FROM tasks WHERE state IN ('pending','running','waiting') LIMIT 1")
+        .get()
+    );
+  }
+
   runningCount() {
     return (
       this.db

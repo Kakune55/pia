@@ -162,6 +162,16 @@ function setThinking(s: AgentSession, value: string) {
 export class ModelControl {
   pending?: Promise<ModelResult>;
   reloadRequested = false;
+  updateRequested = false;
+  restartRequested = false;
+  requestedModel?: string;
+
+  requestSwitch(id: string) {
+    if (/\s/.test(id) || !id.includes("/")) throw Error(missing);
+    // Revalidate against the on-disk catalog when applying the switch. A separate
+    // `pia model list` may have populated it during this turn.
+    this.requestedModel = id;
+  }
   usageText() {
     const { tokens, contextUsage: c, cost } = this.session.getSessionStats();
     const context =

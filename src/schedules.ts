@@ -421,6 +421,49 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
       },
     });
     pi.registerTool({
+      name: "set_model",
+      label: "回复后切换主模型",
+      description:
+        "仅用户明确要求时使用。成功回复后切换当前私聊主模型，保留历史，结果另行通知。换供应商会将后续上下文发给新供应商，先确认授权。",
+      parameters: Type.Object({ model: Type.String({ minLength: 3, maxLength: 512 }) }),
+      async execute(_, { model }) {
+        const control = plans.inbox.models;
+        if (!control || background) throw Error("仅当前私聊可用");
+        control.requestSwitch(model);
+        return result(`已安排回复后切换到 ${model}，尚未切换。`);
+      },
+    });
+    pi.registerTool({
+      name: "self_restart",
+      label: "请求用户确认重启",
+      description:
+        "仅用户要求重启 pia 时调用。本轮成功回复后由宿主向本人单独询问，确认后检查所有渠道，忙时取消。不能代用户确认。更新完成后宿主会自动询问，无须重复请求。",
+      parameters: Type.Object({}),
+      async execute() {
+        const control = plans.inbox.models;
+        if (!control || background) throw Error("仅当前私聊可用");
+        if (!plans.inbox.restart)
+          throw Error("当前服务不支持自助重启，请管理员检查 systemd 服务。");
+        control.restartRequested = true;
+        return result("已安排询问，尚未确认或重启。");
+      },
+    });
+    pi.registerTool({
+      name: "self_update",
+      label: "回复后安装 pia 更新",
+      description:
+        "仅用户明确要求安装 pia 最新正式版时使用。只查版本用 pia update --check。成功回复入队后后台安装，全渠道共用，不重启服务。结果另行汇报。",
+      parameters: Type.Object({}),
+      async execute() {
+        const control = plans.inbox.models;
+        if (!control || background) throw Error("仅当前私聊可用");
+        if (!["user", "system"].includes(process.env.PIA_SERVICE_SCOPE ?? ""))
+          throw Error("请由原安装账户执行 pia update，不要尝试提权。");
+        control.updateRequested = true;
+        return result("已安排回复后检查并安装最新正式版，尚未执行。不会重启服务。");
+      },
+    });
+    pi.registerTool({
       name: "self_reload",
       label: "回复后重载",
       description: "本轮成功回复后重载当前渠道的 Pi 配置、已发现的资源和 MCP。结果另行通知。",

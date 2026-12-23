@@ -182,6 +182,9 @@ Environment=PATH=$(dirname "$bun"):$home/.local/bin:/usr/local/bin:/usr/bin:/bin
 $env_line
 ExecStart=$bin serve
 Restart=on-failure
+Environment=PIA_MANAGED_RESTART=1
+SuccessExitStatus=75
+RestartForceExitStatus=75
 RestartSec=15
 UMask=0077
 

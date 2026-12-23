@@ -7,6 +7,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { queryChannels, reloadChannels, requestModel, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
 import { catalog, ModelControl, updateCatalog } from "../src/models";
+import { Restarts } from "../src/restart";
 import { scheduleTools } from "../src/schedules";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
@@ -421,6 +422,131 @@ test("session stats and thinking apply on the next model request without changin
     expect(control.status().context?.tokens).toBeNull();
     expect(control.status().tokens.total).toBeGreaterThanOrEqual(status.tokens.total);
   } finally {
+    await runtime.dispose();
+  }
+});
+
+test("restart needs fresh direct owner consent and checks other channels again after delivery", () => {
+  let stops = 0;
+  let busy = false;
+  const service = new Restarts(() => {
+    stops++;
+  });
+  const other = new Inbox(":memory:", 42, "QQ");
+  const remove = service.register(inbox, () => undefined);
+  const close = service.register(other, () => (busy ? "有任务" : undefined));
+  const send = () => {
+    const row = inbox.nextOutput();
+    if (!row) throw Error("missing reply");
+    inbox.delivery(row.id, "sent", row.id);
+    inbox.restart?.delivered(row.id);
+    return row.body;
+  };
+  const ask = () => {
+    inbox.restart?.ask();
+    expect(send()).toContain("重启 pia");
+  };
+  try {
+    ask();
+    inbox.accept([input(1, "可以", 7), input(2, "确认重启", 42, true)]);
+    inbox.restart?.flush();
+    expect(inbox.nextOutput()).toBeNull();
+    ask();
+    busy = true;
+    inbox.accept([input(3, "好的")]);
+    inbox.restart?.flush();
+    expect(send()).toContain("QQ 有任务");
+    busy = false;
+    inbox.accept([input(4, "确认重启")]);
+    inbox.restart?.flush();
+    expect(send()).toContain("没有有效");
+    ask();
+    inbox.accept([input(5, "可以")]);
+    inbox.restart?.flush();
+    busy = true;
+    expect(send()).toContain("准备重启");
+    expect(send()).toContain("QQ 有任务");
+    expect(stops).toBe(0);
+    busy = false;
+    ask();
+    inbox.accept([input(6, "确认重启")]);
+    inbox.restart?.flush();
+    expect(stops).toBe(0);
+    send();
+    expect(stops).toBe(1);
+    remove();
+    service.register(inbox, () => undefined);
+    expect(send()).toContain("已重新启动");
+  } finally {
+    close();
+    other.close();
+    remove();
+  }
+});
+
+test("model changes and updates wait for a successful private reply, run once and report back", async () => {
+  const faux = provider();
+  const runtime = await open(faux);
+  const terminal = new Terminal(inbox, home);
+  const start = terminal.start.bind(terminal);
+  const scope = process.env.PIA_SERVICE_SCOPE;
+  process.env.PIA_SERVICE_SCOPE = "user";
+  const calls: string[] = [];
+  terminal.start = async (key, args) => {
+    calls.push(args.command);
+    return start(key, { ...args, command: "printf '目标：v999.0.0'" });
+  };
+  const sent: string[] = [];
+  const stop = new AbortController();
+  const seen: string[] = [];
+  faux.setResponses([
+    call("self_update"),
+    call("set_model", { model: "example/org/large" }),
+    reply("", { stopReason: "error", errorMessage: "failure" }),
+    call("self_update"),
+    call("self_update"),
+    call("set_model", { model: "example/org/large" }),
+    () => {
+      seen.push(runtime.session.model?.id ?? "", String(calls.length));
+      return reply("queued");
+    },
+  ]);
+  inbox.accept([input(1, "fail"), input(2, "/thinking"), input(3, "go")], 0);
+  try {
+    await runChannel(
+      {
+        poll: async (_, signal) =>
+          new Promise((resolve) => signal.addEventListener("abort", () => resolve([]))),
+        async send(_, text) {
+          sent.push(text);
+          if (
+            sent.some((t) => t.includes("example/org/large")) &&
+            sent.some((t) => t.includes("现在重启"))
+          )
+            stop.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(4000)]),
+      undefined,
+      terminal,
+      undefined,
+      new Restarts(() => {
+        throw Error("unexpected restart");
+      }),
+    );
+    expect(seen).toEqual(["small", "0"]);
+    expect(calls).toEqual(['"$HOME/.local/bin/pia" update']);
+    expect(runtime.session.model?.id).toBe("org/large");
+    expect(sent.join("\n")).toContain("已安装v999.0.0");
+    expect(sent.join("\n")).toContain("现在重启");
+  } finally {
+    if (scope === undefined) delete process.env.PIA_SERVICE_SCOPE;
+    else process.env.PIA_SERVICE_SCOPE = scope;
+    await terminal.close();
     await runtime.dispose();
   }
 });
