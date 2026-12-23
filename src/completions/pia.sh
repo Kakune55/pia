@@ -23,7 +23,7 @@ _pia_candidates() {
         2:enable|2:disable|2:remove) command pia __complete "$2" 2>/dev/null ;;
       esac ;;
     model)
-      if (( $# == 1 )); then echo 'add list default status use thinking --help'; return; fi
+      if (( $# == 1 )); then echo 'add list refresh default status use thinking --help'; return; fi
       local action=$2 role='' channel='' value=''
       shift 2
       while (( $# )); do

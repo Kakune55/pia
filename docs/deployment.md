@@ -100,7 +100,7 @@ sh deploy/install.sh --pia --no-setup      # 专用账户
 
 ## 查看常驻服务
 
-以下不带渠道名的状态查询默认连接 Telegram。微信和 QQ 请使用 `pia channel wechat status` 或 `pia channel qq status` 等[渠道命令](channels.md#启动与查询)。
+状态和任务查询按渠道汇总。只查一个渠道可用 `pia channel qq status` 等[渠道命令](channels.md#启动与查询)。Webhook 事件查询仍由 Telegram 提供。
 
 ```sh
 pia doctor       # 本机依赖、配置文件权限、服务连接

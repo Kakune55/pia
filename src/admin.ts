@@ -155,12 +155,41 @@ export async function requestModel(home: string, command: string): Promise<Model
   return response.json();
 }
 
+function channels(home: string) {
+  return ["telegram", "wechat", "qq"]
+    .map((name) => ({ name, root: name === "telegram" ? home : join(home, name) }))
+    .filter(({ root }) => lstatSync(socket(root), { throwIfNoEntry: false })?.isSocket());
+}
+
+export async function queryChannels(home: string, query: string): Promise<ModelResult> {
+  const targets = channels(home);
+  const [first] = targets;
+  if (!first) return { ok: false, text: "无法连接 pia 服务，请检查 PIA_HOME 并运行 pia doctor。" };
+  const model = query.startsWith("/");
+  if (model && query !== "/model status" && query !== "/thinking") {
+    if (targets.length !== 1)
+      return { ok: false, text: "发现多个渠道，请用 --channel 指定要修改的渠道。" };
+    return requestModel(first.root, query);
+  }
+  const results = await Promise.all(
+    targets.map(async ({ name, root }) => {
+      try {
+        const result = model
+          ? await requestModel(root, query)
+          : { ok: true, text: await inspect(root, query) };
+        return { ok: result.ok, text: `[${name}]\n${result.text}` };
+      } catch {
+        return { ok: false, text: `[${name}] 查询失败，请运行 pia doctor。` };
+      }
+    }),
+  );
+  return { ok: results.every((r) => r.ok), text: results.map((r) => r.text).join("\n\n") };
+}
+
 export async function reloadChannels(home: string): Promise<ModelResult> {
   const rows: string[] = [];
   let ok = true;
-  for (const channel of ["telegram", "wechat", "qq"]) {
-    const root = channel === "telegram" ? home : join(home, channel);
-    if (!lstatSync(socket(root), { throwIfNoEntry: false })?.isSocket()) continue;
+  for (const { name: channel, root } of channels(home)) {
     try {
       const result = await requestModel(root, "/reload");
       rows.push(`${channel} · ${result.text}`);

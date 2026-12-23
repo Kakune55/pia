@@ -22,17 +22,23 @@ const help =
   "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | worker auto]，/thinking [等级]";
 export const modelUsage = `  pia model add
   pia model list [关键词]
+  pia model refresh <供应商>
   pia model default <供应商/模型>
   pia model status [--channel telegram|wechat|qq]
   pia model use <供应商/模型> [--role assistant|worker] [--channel telegram|wechat|qq]
   pia model thinking [等级] [--channel telegram|wechat|qq]
-  Worker 可用 auto 恢复默认。未指定渠道时连接 Telegram。`;
+  Worker 可用 auto 恢复默认。状态按渠道显示，多渠道切换请指定 --channel。`;
+
+function matchesModel(m: Model, search: string) {
+  const term = search.toLowerCase();
+  return key(m).toLowerCase().includes(term) || m.name.toLowerCase().includes(term);
+}
 
 function list(runtime: ModelRuntime, search = "", limit = Infinity) {
   const names = runtime
     .getAvailableSnapshot()
-    .map(key)
-    .filter((name) => name.toLowerCase().includes(search.toLowerCase()))
+    .filter((m) => matchesModel(m, search))
+    .map((m) => (m.name === m.id ? key(m) : `${key(m)} · ${m.name}`))
     .sort();
   if (!names.length) return "没有匹配的可用模型。请检查 /login、models.json 或搜索关键词。";
   return [
@@ -64,8 +70,35 @@ export async function modelIds(home: string) {
   }
 }
 
+// Only Pi's public catalog overlays. Personalized catalogs require an explicit refresh.
+export async function updateCatalog(runtime: ModelRuntime, only?: string) {
+  if (process.env.PI_OFFLINE !== undefined) return;
+  const providers = runtime
+    .getProviders()
+    .filter(
+      (p) =>
+        (!only || p.id === only) &&
+        p.refreshModelsAuth === "configured" &&
+        p.refreshModels &&
+        runtime.getProviderAuthStatus(p.id).configured,
+    )
+    .map((p) => p.id);
+  if (!providers.length) return;
+  try {
+    const result = await runtime.refresh({
+      providers,
+      allowNetwork: true,
+      signal: AbortSignal.timeout(1800),
+    });
+    if (!result.aborted && !result.errors.size) return;
+  } catch {
+    // A failed network check must not prevent selection from the local catalog.
+  }
+  await runtime.refresh({ providers, allowNetwork: false, signal: AbortSignal.timeout(3000) });
+}
+
 // New-session defaults belong to Pi, independent of a running channel or its transcript.
-export async function catalog(home: string, action: "list" | "default", id?: string) {
+export async function catalog(home: string, action: "list" | "default" | "refresh", id?: string) {
   const runtime = await ModelRuntime.create({
     authPath: join(home, "auth.json"),
     modelsPath: join(home, "models.json"),
@@ -73,7 +106,28 @@ export async function catalog(home: string, action: "list" | "default", id?: str
   try {
     if (runtime.getError())
       return { ok: false, text: "模型配置加载失败，请检查 models.json 和供应商认证。" };
-    if (action === "list") return { ok: true, text: list(runtime, id) };
+    if (action === "list") {
+      await updateCatalog(runtime);
+      return { ok: true, text: list(runtime, id) };
+    }
+    if (action === "refresh") {
+      if (process.env.PI_OFFLINE !== undefined) return fail("PI_OFFLINE 已设置，无法联网刷新。");
+      if (!id || !runtime.getProvider(id)?.refreshModels)
+        return fail("未知供应商或不支持在线刷新。");
+      if (!runtime.getProviderAuthStatus(id).configured)
+        return fail("请先用 pia model add 配置该供应商。");
+      const result = await runtime.refresh({
+        providers: [id],
+        allowNetwork: true,
+        force: true,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (result.aborted || result.errors.size || runtime.getError())
+        return fail("模型目录刷新失败，请检查网络和供应商配置。");
+      return ok(
+        `${id} 目录已刷新 · ${runtime.getModels(id).length} 个模型。用 pia model list ${id}/ 查看已配置的模型。`,
+      );
+    }
     const model = id && resolve(runtime, id);
     if (!model) return { ok: false, text: "未找到可用模型，请先运行 pia model list。" };
     const settings = SettingsManager.create(join(home, "workspace"), home, {
@@ -126,9 +180,7 @@ export class ModelControl {
     const matches =
       search === undefined
         ? undefined
-        : s.modelRuntime
-            .getAvailableSnapshot()
-            .filter((m) => key(m).toLowerCase().includes(search.toLowerCase()));
+        : s.modelRuntime.getAvailableSnapshot().filter((m) => matchesModel(m, search));
     const settings = s.settingsManager;
     const provider = settings.getDefaultProvider(),
       model = settings.getDefaultModel();
@@ -146,6 +198,7 @@ export class ModelControl {
       modelCount: matches?.length,
       models: matches?.slice(0, 20).map((m) => ({
         model: key(m),
+        name: m.name,
         input: m.input,
         contextWindow: m.contextWindow,
         levels: getSupportedThinkingLevels(m),
@@ -230,6 +283,7 @@ export class ModelControl {
         return fail("模型列表刷新失败，请检查 models.json 和供应商认证。");
     }
     if (!arg || arg === "status" || arg === "list") {
+      if (arg !== "status") await updateCatalog(s.modelRuntime);
       const settings = s.settingsManager;
       await settings.reload();
       const def =

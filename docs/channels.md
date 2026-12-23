@@ -8,7 +8,7 @@
 
 如果使用 [systemd 常驻部署](deployment.md)，首次启动请按部署指南启用服务。新增绑定后先确认各渠道没有活跃任务，再执行 `systemctl restart pia`（用户服务用 `systemctl --user restart pia`）。
 
-用 `pia channel --help` 查看用法。`pia channel <telegram|wechat|qq> status` 查询对应渠道，也可将 `status` 换为 `tasks`、`jobs`、`schedules`、`runs` 或 `outbox`。`pia status` 等原有查询仍指向 Telegram。Telegram 使用下文的环境变量配置，微信和 QQ 使用扫码登录。
+用 `pia channel --help` 查看用法。`pia status` 按渠道显示服务状态，`tasks`、`jobs`、`schedules`、`runs` 和 `outbox` 同样按渠道汇总。只查一个渠道时用 `pia channel <telegram|wechat|qq> status` 或换成上述查询命令。Telegram 使用下文的环境变量配置，微信和 QQ 使用扫码登录。
 
 ## Telegram
 

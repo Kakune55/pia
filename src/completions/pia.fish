@@ -32,7 +32,7 @@ function __pia_candidates
             end
         case model
             if test (count $args) -eq 1
-                printf '%s\n' add list default status use thinking --help
+                printf '%s\n' add list refresh default status use thinking --help
                 return
             end
             switch "$args[-1]"

@@ -7,7 +7,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { applyEdits, modify, parse } from "jsonc-parser";
-import { catalog, type ModelResult } from "./models";
+import { catalog, type ModelResult, updateCatalog } from "./models";
 
 type Interaction = Parameters<ModelRuntime["login"]>[2];
 type Custom = {
@@ -401,6 +401,7 @@ export async function addModel(home: string): Promise<ModelResult> {
     await stock.dispose();
     const runtime = await ModelRuntime.create({ authPath, modelsPath: join(home, "models.json") });
     let models: string[];
+    const labels = new Map<string, string>();
     try {
       if (runtime.getError())
         throw new WizardError("Pi 加载模型配置失败，请检查 models.json 和登录状态。");
@@ -442,10 +443,15 @@ export async function addModel(home: string): Promise<ModelResult> {
         });
         saved = true;
         await settings.flush();
+        await updateCatalog(runtime, id);
         models = runtime
           .getAvailableSnapshot()
           .filter((m) => m.provider === id && clean(m.id) === m.id)
-          .map((m) => `${id}/${m.id}`);
+          .map((m) => {
+            const value = `${id}/${m.id}`;
+            if (m.name !== m.id) labels.set(value, `${value} · ${clean(m.name)}`);
+            return value;
+          });
       }
     } finally {
       await runtime.dispose();
@@ -457,7 +463,7 @@ export async function addModel(home: string): Promise<ModelResult> {
       selected ??= answer(
         await ui.autocomplete({
           message: "选择默认模型",
-          options: models.map((value) => ({ value })),
+          options: models.map((value) => ({ value, label: labels.get(value) ?? value })),
           maxItems: 9,
         }),
       );

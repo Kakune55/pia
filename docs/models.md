@@ -46,7 +46,11 @@ pia model use demo/org/large --channel qq
 pia model status --channel wechat
 ```
 
-`list` 和 `default` 可以在服务未运行时使用。`status`、`use`、`thinking` 连接运行中的渠道，默认 Telegram，可加 `--channel telegram|wechat|qq`。主会话忙时，终端切换会提示稍后重试。`pia model --help` 查看用法。
+`list` 按 ID 和显示名搜索，例如 `pia model list "K2.8 Preview"`。切换使用完整 ID。`list`、`refresh` 和 `default` 无需启动服务。`status` 和不带等级的 `thinking` 分渠道显示。只有一个渠道时自动选中；多个渠道时切换模型或思考等级须加 `--channel telegram|wechat|qq`。主会话忙时请稍后重试。
+
+添加内置供应商、终端 `pia model list` 或私聊 `/model`、`/model list` 时，pia 自动向 pi.dev 检查已配置供应商的公开目录。Pi 在 pia 数据目录的 `models-store.json` 缓存结果，4 小时内复用；网络超时或失败时使用本地目录。设置 `PI_OFFLINE=1` 可禁用联网更新。查看状态和按 Tab 补全不联网更新目录。
+
+新品刚发布时可用 `pia model refresh kimi-coding` 跳过缓存检查。部分供应商（如 OpenRouter）的个性化目录只在手动刷新时使用凭据查询。更新不会切换当前模型。列表只显示 Pi 判定已配置的模型，实际权限取决于套餐。
 
 ## 添加模型
 

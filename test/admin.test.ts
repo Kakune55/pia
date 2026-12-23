@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctor, inspect, startAdmin } from "../src/admin";
+import { doctor, inspect, queryChannels, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
 import { prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
@@ -42,7 +42,9 @@ test("owner-only local queries observe live state without claiming, stopping or 
     inbox.claimReports();
     inbox.notify("private reply");
     expect((await doctor(home)).ok).toBe(false);
+    expect((await queryChannels(home, "status")).ok).toBe(false);
     stop = start();
+    expect((await queryChannels(home, "tasks")).text).toBe("[telegram]\n#1 [pending] one");
     const unix = join(home, "run", "admin.sock");
     expect(statSync(unix).mode & 0o777).toBe(0o600);
     expect((await fetch("http://localhost/tasks", { unix, method: "POST" })).status).toBe(405);

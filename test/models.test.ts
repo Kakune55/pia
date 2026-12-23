@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
-import { reloadChannels, requestModel, startAdmin } from "../src/admin";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { queryChannels, reloadChannels, requestModel, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
-import { catalog, ModelControl } from "../src/models";
+import { catalog, ModelControl, updateCatalog } from "../src/models";
 import { scheduleTools } from "../src/schedules";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
@@ -253,6 +254,24 @@ test("local socket changes a single channel, rejects busy/unknown choices, and r
   inbox.models = new ModelControl(runtime.session, inbox);
   const close = startAdmin(root, runtime.session, inbox, tasks, terminal);
   try {
+    expect((await queryChannels(home, "status")).text).toContain("[qq]");
+    expect((await queryChannels(home, "/model status")).text).toContain("example/small");
+    expect((await queryChannels(home, "/model worker auto")).ok).toBe(true);
+    const stop = startAdmin(home, runtime.session, inbox, tasks, terminal);
+    try {
+      for (const command of ["tasks", "jobs", "schedules", "runs", "outbox", "/model status"]) {
+        const result = await queryChannels(home, command);
+        expect(result.ok).toBe(true);
+        expect(result.text).toContain("[telegram]");
+        expect(result.text).toContain("[qq]");
+      }
+      expect((await queryChannels(home, "/model worker example/org/large")).text).toContain(
+        "--channel",
+      );
+      expect(inbox.modelPreference("worker")).toBeNull();
+    } finally {
+      await stop();
+    }
     const cli = Bun.spawn(
       [
         process.execPath,
@@ -552,6 +571,47 @@ test("worker overrides persist independently and apply to actual new tasks", asy
   }
 });
 
+test("public catalog checks reuse Pi's cache and respect offline mode", async () => {
+  const offline = process.env.PI_OFFLINE;
+  const authPath = join(home, "auth.json");
+  writeFileSync(authPath, JSON.stringify({ "kimi-coding": { type: "api_key", key: "fictional" } }));
+  let calls = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      calls++;
+      expect(request.headers.has("authorization")).toBe(false);
+      return Response.json(
+        [{ ...runtime.getModels("kimi-coding")[0], id: "new-test", name: "New Test" }],
+        { headers: { "Last-Modified": "Sat, 01 Jan 2050 00:00:00 GMT" } },
+      );
+    },
+  });
+  delete process.env.PI_OFFLINE;
+  const runtime = await ModelRuntime.create({
+    authPath,
+    modelsPath: join(home, "models.json"),
+    catalogBaseUrl: server.url.origin,
+  });
+  try {
+    process.env.PI_OFFLINE = "1";
+    await updateCatalog(runtime, "kimi-coding");
+    expect(calls).toBe(0);
+    delete process.env.PI_OFFLINE;
+    await updateCatalog(runtime, "kimi-coding");
+    await updateCatalog(runtime, "kimi-coding");
+    expect(calls).toBe(1);
+    process.env.PI_OFFLINE = "1";
+    expect((await catalog(home, "list", "New Test")).text).toContain("kimi-coding/new-test");
+  } finally {
+    if (offline === undefined) delete process.env.PI_OFFLINE;
+    else process.env.PI_OFFLINE = offline;
+    server.stop(true);
+    await runtime.dispose();
+  }
+});
+
 test("Pi catalog lists configured IDs and saves a new default without exposing keys or clobbering settings", async () => {
   writeFileSync(
     join(home, "models.json"),
@@ -561,7 +621,7 @@ test("Pi catalog lists configured IDs and saves a new default without exposing k
           api: "openai-completions",
           baseUrl: "http://127.0.0.1:1/v1",
           apiKey: "fictional-secret",
-          models: [{ id: "org/v2" }],
+          models: [{ id: "org/v2", name: "Preview Two" }],
         },
       },
     }),
@@ -571,6 +631,8 @@ test("Pi catalog lists configured IDs and saves a new default without exposing k
   const listed = await catalog(home, "list", "demo/");
   expect(listed.text).toContain("demo/org/v2");
   expect(listed.text).not.toContain("fictional-secret");
+  expect((await catalog(home, "list", "preview two")).text).toContain("demo/org/v2 · Preview Two");
+  expect((await catalog(home, "refresh", "unknown-provider")).ok).toBe(false);
   expect((await catalog(home, "default", "demo/org/v2")).ok).toBe(true);
   expect((await catalog(home, "default", "demo/missing")).ok).toBe(false);
   expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({

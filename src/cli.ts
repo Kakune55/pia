@@ -3,7 +3,15 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { doctor, emit, inspect, queries, reloadChannels, requestModel } from "./admin";
+import {
+  doctor,
+  emit,
+  inspect,
+  queries,
+  queryChannels,
+  reloadChannels,
+  requestModel,
+} from "./admin";
 import { initMcp, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
 import { loginQQ } from "./qq";
@@ -50,23 +58,25 @@ async function modelCLI(args: string[]) {
   } = parsed;
   if (
     extra.length ||
-    (id !== undefined && (!id || /\s/.test(id))) ||
+    (id !== undefined && (!id.trim() || (action !== "list" && /\s/.test(id)))) ||
     (role !== undefined && (action !== "use" || !["assistant", "worker"].includes(role)))
   )
     return usage;
-  if (action === "list" || action === "default") {
+  if (action === "refresh" && !id) return usage;
+  if (action === "list" || action === "default" || action === "refresh") {
     if (channel !== undefined || (action === "default" && !id)) return usage;
     prepareHome(home);
     return catalog(home, action, id);
   }
-  const name = channel ?? "telegram";
-  if (name !== "qq" && name !== "wechat" && name !== "telegram") return usage;
+  const name = channel;
+  if (name !== undefined && name !== "qq" && name !== "wechat" && name !== "telegram") return usage;
   let command: string;
   if (action === "use" && id && (id.includes("/") || (role === "worker" && id === "auto")))
     command = `/model ${role === "worker" ? "worker " : ""}${id}`;
   else if (action === "status" && !id) command = "/model status";
   else if (action === "thinking") command = id ? `/thinking ${id}` : "/thinking";
   else return usage;
+  if (!name) return queryChannels(home, command);
   return requestModel(name === "telegram" ? home : join(home, name), command);
 }
 if (
@@ -207,7 +217,14 @@ if (args[0] === "--version") {
   }
 } else if (args.length === 1 && args[0] && queries.includes(args[0])) {
   try {
-    console.log(await inspect(home, args[0]));
+    if (channelQueries.includes(args[0])) {
+      const result = await queryChannels(home, args[0]);
+      if (result.ok) console.log(result.text);
+      else {
+        console.error(result.text);
+        process.exitCode = 1;
+      }
+    } else console.log(await inspect(home, args[0]));
   } catch {
     console.error("无法连接 pia 服务，请检查 PIA_HOME 并运行 pia doctor。");
     process.exitCode = 1;
