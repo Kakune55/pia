@@ -15,7 +15,7 @@ import {
 import { initMcp, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
 import { loginQQ } from "./qq";
-import { storage } from "./resources";
+import { applyProxy, storage } from "./resources";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
 import { loginWechat } from "./wechat";
@@ -26,6 +26,8 @@ process.umask(process.umask() | 0o077);
 const home = resolve(process.env.PIA_HOME || join(homedir(), ".pia"));
 // Pi's TUI also uses process-wide paths for config, credentials and logs.
 process.env.PI_CODING_AGENT_DIR = home;
+if (!args.length || ["serve", "-p", "model", "channel", "mcp"].includes(args[0] ?? ""))
+  applyProxy(home);
 if (args[0] !== "serve") {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;

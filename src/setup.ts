@@ -1,14 +1,16 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, linkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as ui from "@clack/prompts";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 import { doctor } from "./admin";
 import { offerRipgrep } from "./dependencies";
 import { initMcp, mcpChoices } from "./mcp";
 import { addModel } from "./model-wizard";
 import { loginQQ, qqAccount } from "./qq";
+import { applyProxy } from "./resources";
 import { prepareHome } from "./session";
 import { Telegram, telegramConfig, telegramFile, waitForPair } from "./telegram";
 import { loginWechat, wechatAccount } from "./wechat";
@@ -20,6 +22,39 @@ function answer(value: unknown) {
   return value;
 }
 class SetupError extends Error {}
+async function proxy(home: string) {
+  const file = join(home, "settings.json");
+  const raw = existsSync(file) ? readFileSync(file, "utf8") : "{}";
+  const errors: ParseError[] = [];
+  const settings = parse(raw, errors, { allowTrailingComma: true });
+  if (errors.length || !settings || typeof settings !== "object" || Array.isArray(settings))
+    throw new SetupError("请检查 settings.json 格式。");
+  const value = answer(
+    await ui.text({
+      message: `网络代理（可选）· 回车${settings.httpProxy ? "保留，输入 off 清除" : "跳过"}`,
+      placeholder: "http://192.168.1.1:7890",
+      validate(input) {
+        const url = input?.trim();
+        if (!url || url === "off") return;
+        if (!/^https?:\/\/[^/@?#\s]+\/?$/i.test(url) || !URL.canParse(url))
+          return "请输入不含账号密码的 HTTP(S) 代理地址。";
+      },
+    }),
+  ).trim();
+  if (!value) return;
+  const text = applyEdits(
+    raw,
+    modify(raw, ["httpProxy"], value === "off" ? undefined : value, {
+      formattingOptions: { tabSize: 2, insertSpaces: true },
+    }),
+  );
+  if ((existsSync(file) ? readFileSync(file, "utf8") : "{}") !== raw)
+    throw new SetupError("配置已变化，请重试。");
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
+  renameSync(tmp, file);
+  ui.log.success("代理设置已保存，运行中的服务需重启生效。");
+}
 async function pair(home: string) {
   const file = join(home, "telegram.env");
   if (existsSync(file)) throw new SetupError("已有 telegram.env，未覆盖。请先检查现有配置。");
@@ -192,6 +227,7 @@ async function setupRun(home: string, install: boolean, menu: boolean, escaped: 
             { value: "mcp", label: "MCP 服务" },
             ...(!install && scope ? [{ value: "service", label: "后台服务" }] : []),
             { value: "doctor", label: "环境检查" },
+            { value: "proxy", label: "网络代理" },
             { value: "quit", label: "退出" },
           ],
         }),
@@ -212,11 +248,16 @@ async function setupRun(home: string, install: boolean, menu: boolean, escaped: 
     }
     const steps =
       action === "all"
-        ? [...((await hasModel(home)) ? [] : ["model"]), "channels", "mcp"]
+        ? ["proxy", ...((await hasModel(home)) ? [] : ["model"]), "channels", "mcp"]
         : [action];
     for (let i = 0; i < steps.length; ) {
       try {
+        if (steps[i] === "model" || steps[i] === "channels") applyProxy(home);
         switch (steps[i]) {
+          case "proxy":
+            step = "网络代理";
+            await proxy(home);
+            break;
           case "model":
             step = "模型";
             if (

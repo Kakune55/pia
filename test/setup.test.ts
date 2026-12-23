@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +78,7 @@ async function dialog(steps: [string, string][], command = "src/cli.ts", args = 
 }
 test("Escape walks back through first setup and nested menus without saving secrets", async () => {
   await dialog([
+    ["网络代理（可选）", "\r"],
     ["现在配置模型", "n"],
     ["添加聊天渠道", "\r"],
     ["启用 MCP", "\x1b"],
@@ -88,6 +90,7 @@ test("Escape walks back through first setup and nested menus without saving secr
     ["搜索并选择供应商", "\x1b"],
     ["接入方式", "\x1b"],
     ["现在配置模型", "\x1b"],
+    ["网络代理（可选）", "\x1b"],
     ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
     ["启用 MCP", "\x1b"],
     ["检测到已有配置", "\x1b"],
@@ -95,8 +98,69 @@ test("Escape walks back through first setup and nested menus without saving secr
   expect(existsSync(join(home, "telegram.env"))).toBe(false);
 });
 
+test("setup proxy reaches Pi model requests and can be cleared without losing settings", async () => {
+  const requests: string[] = [];
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      requests.push(req.url);
+      return new Response(
+        `data: ${JSON.stringify({ id: "mock", object: "chat.completion.chunk", created: 1, model: "demo", choices: [{ index: 0, delta: { role: "assistant", content: "proxied" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    },
+  });
+  const file = join(home, "settings.json");
+  writeFileSync(
+    file,
+    JSON.stringify({ theme: "dark", defaultProvider: "fixture", defaultModel: "demo" }),
+  );
+  try {
+    await dialog([
+      ["网络代理（可选）", `${proxy.url.origin}\r`],
+      ["现在配置模型", "n"],
+      ["添加聊天渠道", "\r"],
+      ["启用 MCP", "\r"],
+    ]);
+    expect(JSON.parse(readFileSync(file, "utf8")).httpProxy).toBe(proxy.url.origin);
+    writeFileSync(
+      join(home, "models.json"),
+      JSON.stringify({
+        providers: {
+          fixture: {
+            api: "openai-completions",
+            apiKey: "fictional",
+            baseUrl: "http://model.invalid/v1",
+            models: [{ id: "demo" }],
+          },
+        },
+      }),
+    );
+    const proc = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "-p", "test"], {
+      env: { ...env(), PIA_NO_MCP: "1", http_proxy: "http://127.0.0.1:1" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 6000,
+    });
+    expect(await new Response(proc.stdout).text()).toContain("proxied");
+    expect(await proc.exited).toBe(0);
+    expect(requests).toContain("http://model.invalid/v1/chat/completions");
+    await dialog([
+      ["检测到已有配置", `${"\x1b[B".repeat(5)}\r`],
+      ["网络代理（可选）", "off\r"],
+    ]);
+    const settings = JSON.parse(readFileSync(file, "utf8"));
+    expect(settings.httpProxy).toBeUndefined();
+    expect(settings.theme).toBe("dark");
+  } finally {
+    proxy.stop(true);
+  }
+}, 12000);
+
 test("Ctrl+C exits setup directly", async () => {
   const text = await dialog([
+    ["网络代理（可选）", "\r"],
     ["现在配置模型", "n"],
     ["添加聊天渠道", "\x03"],
   ]);
@@ -105,6 +169,7 @@ test("Ctrl+C exits setup directly", async () => {
 
 test("setup can skip channels and models, disable Exa, and resume without replacing secrets", async () => {
   await dialog([
+    ["网络代理（可选）", "\r"],
     ["现在配置模型", "n"],
     ["添加聊天渠道", "\r"],
     ["启用 MCP", " \r"],
@@ -144,6 +209,7 @@ echo "$*" > "$HOME/invocation"
     );
     const text = await dialog([
       ["是否安装以启用记忆搜索", "y"],
+      ["网络代理（可选）", "\r"],
       ["现在配置模型", "n"],
       ["添加聊天渠道", "\r"],
       ["启用 MCP", "\r"],
@@ -180,6 +246,7 @@ test("setup verifies a private Telegram challenge before writing a masked, owner
   `,
   );
   await dialog([
+    ["网络代理（可选）", "\r"],
     ["现在配置模型", "n"],
     ["添加聊天渠道", " \r"],
     ["BotFather 提供", "42:fake-secret\r"],
@@ -299,6 +366,46 @@ test("user provision uses only the user manager and refuses to overwrite unmanag
   writeFileSync(unit, "custom");
   expect(run().success).toBe(false);
   expect(readFileSync(unit, "utf8")).toBe("custom");
+});
+
+test("bootstrap installs missing unzip before Bun on minimal Debian without consuming piped input", () => {
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  for (const name of ["bash", "grep", "mkdir", "mktemp", "flock", "rm", "cat", "chmod"]) {
+    const executable = Bun.which(name);
+    if (!executable) throw Error(name);
+    symlinkSync(executable, join(bin, name));
+  }
+  for (const [name, script] of Object.entries({
+    id: 'echo "$MOCK_UID"',
+    sudo: 'echo sudo >> "$HOME/calls"\nexec "$@"',
+    "apt-get": `echo "$*" >> "$HOME/calls"
+      if [ "$1" = install ]; then
+        echo '#!/bin/sh' > "$HOME/bin/unzip"
+        chmod +x "$HOME/bin/unzip"
+      fi`,
+    curl: `case "$*" in
+      *bun.sh/install*) command -v unzip >/dev/null && echo ready >> "$HOME/calls"; exit 1;;
+      */VERSION) echo v1.0.0;;
+      *SHA256SUMS*) echo '${"0".repeat(64)}  pia.tar.gz' > SHA256SUMS;;
+      *) : > pia.tar.gz;;
+    esac`,
+    sha256sum: "cat >/dev/null",
+    tar: "echo v1.0.0 > VERSION",
+  }))
+    writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+  for (const uid of ["0", "1001"]) {
+    writeFileSync(join(home, "calls"), "");
+    rmSync(join(bin, "unzip"), { force: true });
+    const run = Bun.spawnSync(["/bin/sh", "deploy/bootstrap.sh"], {
+      env: { HOME: home, PATH: bin, MOCK_UID: uid },
+    });
+    expect(run.success).toBe(false); // Stop at the stubbed Bun download.
+    const prefix = uid === "0" ? "" : "sudo\n";
+    expect(readFileSync(join(home, "calls"), "utf8")).toBe(
+      `${prefix}update\n${prefix}install -y --no-install-recommends unzip\nready\n`,
+    );
+  }
 });
 
 test("update checks, verifies and switches releases without setup or restart", () => {

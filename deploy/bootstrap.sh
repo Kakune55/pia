@@ -47,7 +47,19 @@ tar xzf pia.tar.gz
 rm pia.tar.gz SHA256SUMS
 export PATH="$PATH:$HOME/.bun/bin"
 if ! command -v bun >/dev/null; then
-  command -v bash >/dev/null && command -v unzip >/dev/null || die '自动安装 Bun 需要 bash 和 unzip，或请先安装 Bun 1.5。'
+  command -v bash >/dev/null || die '自动安装 Bun 需要 bash。'
+  if ! command -v unzip >/dev/null; then
+    command -v apt-get >/dev/null || die '请先安装 unzip，再重新运行安装脚本。'
+    elevate=
+    if [ "$(id -u)" != 0 ]; then
+      command -v sudo >/dev/null || die '请管理员安装 unzip，再重新运行安装脚本。'
+      elevate=sudo
+    fi
+    echo '安装 Bun 需要 unzip，正在通过 apt-get 安装。'
+    $elevate apt-get update </dev/null &&
+      $elevate apt-get install -y --no-install-recommends unzip </dev/null &&
+      command -v unzip >/dev/null || die '自动安装 unzip 失败，请检查软件源和权限。'
+  fi
   fetch https://bun.sh/install -o bun-install.sh
   BUN_INSTALL="$HOME/.bun" bash bun-install.sh bun-v1.5.0 </dev/null
   rm bun-install.sh

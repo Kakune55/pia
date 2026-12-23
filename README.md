@@ -30,7 +30,7 @@
 curl -fsSL https://github.com/kakune55/pia/releases/latest/download/install.sh | sh
 ```
 
-需要 systemd、curl、tar、sha256sum 和 flock。没有 Bun 时需 bash 和 unzip，脚本会安装 Bun 1.5.0。用当前账户运行，按向导选择安装方式。`pia update --check` 检查版本，`pia update` 安装最新稳定版。[更新与回退](docs/deployment.md#版本更新)。
+需要 systemd、curl、tar、sha256sum 和 flock。没有 Bun 时脚本会用 bash 安装 Bun 1.5.0；Debian/Ubuntu 缺少 unzip 时自动通过 apt-get 安装。用当前账户运行，按向导选择安装方式。`pia update --check` 检查版本，`pia update` 安装最新稳定版。[更新与回退](docs/deployment.md#版本更新)。
 
 从 Git 仓库安装或本地试用时，先准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
 
