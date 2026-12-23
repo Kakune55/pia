@@ -6,7 +6,7 @@ import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@eare
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { queryChannels, reloadChannels, requestModel, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
-import { catalog, ModelControl, updateCatalog } from "../src/models";
+import { catalog, ModelControl, selectWorker, updateCatalog } from "../src/models";
 import { Restarts } from "../src/restart";
 import { scheduleTools } from "../src/schedules";
 import { runChannel } from "../src/serve";
@@ -629,6 +629,24 @@ test("deferred reload runs once after reply, before queued input; failed turns d
     expect(output.at(-1)).toBe("last");
     expect(calls).toBe(2);
   } finally {
+    await runtime.dispose();
+  }
+});
+
+test("Worker selection checks the provider when the cached snapshot is stale", async () => {
+  const runtime = await open(provider());
+  const registry = runtime.session.modelRuntime;
+  const snapshot = registry.getAvailableSnapshot;
+  try {
+    registry.getAvailableSnapshot = () => [];
+    expect((await selectWorker(runtime.session, "example/org/large")).model).toBe(
+      "example/org/large",
+    );
+    await expect(selectWorker(runtime.session, "example/missing")).rejects.toThrow(
+      "Worker model unavailable",
+    );
+  } finally {
+    registry.getAvailableSnapshot = snapshot;
     await runtime.dispose();
   }
 });

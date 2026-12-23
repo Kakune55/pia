@@ -327,7 +327,14 @@ export async function selectWorker(
   thinking?: string | null,
 ) {
   if (id) {
-    const model = resolve(session.modelRuntime, id);
+    // Extension registration can return before Pi has refreshed its availability snapshot.
+    const model =
+      resolve(session.modelRuntime, id) ??
+      (
+        await session.modelRuntime.getAvailable(id.split("/")[0], {
+          signal: AbortSignal.timeout(5000),
+        })
+      ).find((candidate) => key(candidate) === id);
     if (!model) throw Error("Worker model unavailable");
     if (!session.model || key(session.model) !== id)
       await session.setModel(model, { persist: false });
