@@ -11,6 +11,7 @@ const sensitive = [
   "mcp-auth.json",
   "mcp.log",
   "telegram.env",
+  "pia.env",
   "models.json",
   "qq.json",
   "qq.sqlite",

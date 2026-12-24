@@ -1,22 +1,11 @@
-import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseEnv } from "node:util";
 import { type Channel, ChannelError, type Update } from "./channel";
+import { privateEnv } from "./env";
 import type { Entity } from "./format";
 
 export type { Attachment, Update } from "./channel";
 
 export function telegramFile(home: string) {
-  const file = join(home, "telegram.env");
-  const info = lstatSync(file, { throwIfNoEntry: false });
-  if (!info) return;
-  if (!info.isFile() || info.uid !== process.getuid?.() || info.mode & 0o077)
-    throw Error("请检查 telegram.env 的所有者和权限（600）。");
-  try {
-    return parseEnv(readFileSync(file, "utf8"));
-  } catch {
-    throw Error("无法解析 telegram.env。");
-  }
+  return privateEnv(home, "telegram.env");
 }
 
 export async function waitForPair(api: Pick<Telegram, "poll">, code: string, signal: AbortSignal) {

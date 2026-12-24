@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import "./startup";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -24,11 +24,7 @@ import { loginWechat } from "./wechat";
 
 const args = Bun.argv.slice(2);
 const interactive = process.stdin.isTTY && process.stdout.isTTY;
-// Pi creates settings.json using the process umask. Match the service's private defaults.
-process.umask(process.umask() | 0o077);
-const home = resolve(process.env.PIA_HOME || join(homedir(), ".pia"));
-// Pi's TUI also uses process-wide paths for config, credentials and logs.
-process.env.PI_CODING_AGENT_DIR = home;
+const home = process.env.PI_CODING_AGENT_DIR as string;
 if (!args.length || ["serve", "-p", "model", "channel", "mcp"].includes(args[0] ?? ""))
   applyProxy(home);
 if (args[0] !== "serve") {

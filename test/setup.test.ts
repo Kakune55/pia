@@ -12,6 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadEnv } from "../src/env";
+import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { telegramFile, type Update, waitForPair } from "../src/telegram";
 
@@ -30,6 +32,40 @@ function env() {
     PATH: home,
   };
 }
+test("pia.env is optional, private, literal and loaded before CLI model discovery", () => {
+  const file = join(home, "pia.env");
+  const vars: NodeJS.ProcessEnv = { KEEP: "", EXISTING: "shell" };
+  loadEnv(home, vars);
+  writeFileSync(
+    file,
+    `KEEP=other\nEXISTING=file\nPIA_HOME=/wrong\nPIA_VERSION=v9.9.9\nNOTE="hello # $KEEP"\nOPENAI_API_KEY=fake-secret\n`,
+    { mode: 0o600 },
+  );
+  loadEnv(home, vars);
+  expect(vars).toEqual({
+    KEEP: "",
+    EXISTING: "shell",
+    NOTE: "hello # $KEEP",
+    OPENAI_API_KEY: "fake-secret",
+  });
+  expect(credentialPath(home, file)).toBe(true);
+  const run = () =>
+    Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "model", "list"], {
+      env: env(),
+    });
+  const result = run();
+  expect(result.success).toBe(true);
+  expect(result.stdout.toString()).toContain("openai/");
+  expect(result.stdout.toString()).not.toContain("fake-secret");
+  chmodSync(file, 0o644);
+  const rejected = run();
+  expect(rejected.success).toBe(false);
+  expect(rejected.stderr.toString()).toContain("600");
+  expect(rejected.stderr.toString()).not.toContain("fake-secret");
+  rmSync(file);
+  symlinkSync(join(home, "rg"), file);
+  expect(() => loadEnv(home, vars)).toThrow("pia.env");
+});
 async function dialog(steps: [string, string][], command = "src/cli.ts", args = ["setup"]) {
   const decoder = new TextDecoder();
   let all = "",

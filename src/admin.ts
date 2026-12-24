@@ -243,6 +243,7 @@ export async function doctor(
     "models.json",
     "settings.json",
     "telegram.env",
+    "pia.env",
     "wechat.json",
     "qq.json",
     "mcp.json",
