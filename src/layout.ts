@@ -20,6 +20,22 @@ const stat = (p: string) => lstatSync(p, { throwIfNoEntry: false });
 const dbName = /^(qq|wechat|telegram-\d+)\.sqlite$/;
 const busy = "请先停止 pia 服务、退出本地会话并结束其他维护操作，再重试。";
 
+// Upgrade the CLI's own shared lock only for the offline operation.
+export async function exclusively<T>(lock: Database, work: () => T | Promise<T>) {
+  lock.exec("ROLLBACK");
+  try {
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+    } catch {
+      throw Error(busy);
+    }
+    return await work();
+  } finally {
+    if (lock.inTransaction) lock.exec("ROLLBACK");
+    lock.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
+  }
+}
+
 // A read transaction lasts for the life of each writer. SQLite releases it even on SIGKILL.
 export function layoutLock(home: string, exclusive: boolean) {
   mkdirSync(home, { recursive: true, mode: 0o700 });

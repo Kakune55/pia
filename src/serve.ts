@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -16,6 +17,7 @@ import { LowSpace } from "./resources";
 import { Restarts } from "./restart";
 import { localTime, scheduleTools } from "./schedules";
 import { openRuntime, prepareHome } from "./session";
+import { disabledChannels } from "./settings";
 import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
 import { Telegram, telegramConfig, telegramFile } from "./telegram";
@@ -652,11 +654,21 @@ export async function serve(home: string, signal: AbortSignal) {
           stop.abort();
         })
       : undefined;
-  const telegram = process.env.PIA_TELEGRAM_TOKEN ? process.env : telegramFile(home);
+  const disabled = disabledChannels(home);
+  if (disabled.includes("telegram")) {
+    delete process.env.PIA_TELEGRAM_TOKEN;
+    delete process.env.PIA_TELEGRAM_PROXY;
+  }
+  const telegram = disabled.includes("telegram")
+    ? undefined
+    : process.env.PIA_TELEGRAM_TOKEN
+      ? process.env
+      : telegramFile(home);
   const main = telegram?.PIA_TELEGRAM_TOKEN
     ? serveTelegram(home, closed, telegram, restarts, updates)
     : undefined;
   async function privateChat(name: "wechat" | "qq") {
+    if (disabled.includes(name)) return;
     const account = name === "wechat" ? wechatAccount(home) : qqAccount(home);
     if (!account) return;
     const inbox = new Inbox(
@@ -724,6 +736,17 @@ export async function serve(home: string, signal: AbortSignal) {
   if (main) channels.push(main);
   try {
     await Promise.all(channels);
+    if (
+      !closed.aborted &&
+      !main &&
+      disabled.length &&
+      (["wechat", "qq"] as const).every(
+        (name) => disabled.includes(name) || !existsSync(paths(home).account(name)),
+      )
+    ) {
+      console.info("pia: 没有启用的渠道，运行 pia channel 管理。");
+      return;
+    }
     if (!closed.aborted)
       throw Error(
         "没有运行中的渠道，请检查 Telegram 配置或运行 pia channel wechat login / pia channel qq login。",

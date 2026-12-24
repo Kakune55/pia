@@ -6,6 +6,8 @@ function __pia_candidates
         return
     end
     switch "$args[1]"
+        case debounce
+            test (count $args) -eq 1; and printf '%s\n' reset --help
         case clean
             test (count $args) -eq 1; and echo --dry-run
         case usage
@@ -23,13 +25,13 @@ function __pia_candidates
         case channel
             switch (count $args)
                 case 1
-                    printf '%s\n' telegram qq wechat --help
+                    printf '%s\n' list telegram qq wechat --help
                 case 2
                     switch "$args[2]"
                         case telegram
-                            printf '%s\n' status mcp-tools tasks jobs schedules runs outbox events event-history
+                            printf '%s\n' login enable disable unbind status mcp-tools tasks jobs schedules runs outbox events event-history
                         case qq wechat
-                            printf '%s\n' login status mcp-tools tasks jobs schedules runs outbox
+                            printf '%s\n' login enable disable unbind status mcp-tools tasks jobs schedules runs outbox
                     end
             end
         case mcp

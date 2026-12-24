@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -16,6 +17,7 @@ import { parse } from "jsonc-parser";
 import { loadEnv } from "../src/env";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
+import { enterLayout } from "../src/layout";
 import { telegramFile, type Update, waitForPair } from "../src/telegram";
 
 let home: string;
@@ -231,6 +233,77 @@ test("terminal model menus search display names, route Worker and thinking chang
     for (const server of servers) server.stop(true);
   }
 }, 30000);
+test("channel CLI pauses without logging in and unbind archives only the selected channel offline", async () => {
+  const run = (...args: string[]) =>
+    Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", ...args], {
+      env: env(),
+      timeout: 4000,
+    });
+  expect(run("migrate").success).toBe(true);
+  const root = join(home, "channels/qq");
+  const account = join(root, "qq.json");
+  writeFileSync(account, "invalid-for-network", { mode: 0o600 });
+  const db = new Inbox(join(root, "qq.sqlite"), 1, "QQ", 0, home);
+  db.notify("old reply");
+  db.close();
+  await Bun.write(join(home, "sessions/qq/test.jsonl"), "private");
+  await Bun.write(join(home, "sessions/wechat/test.jsonl"), "other");
+  expect(run("channel", "qq", "disable").success).toBe(true);
+  expect(run("channel", "list").stdout.toString()).toContain("QQ · 已暂停");
+  expect(run("serve").success).toBe(true);
+  expect(run("channel", "qq", "enable").success).toBe(true);
+  expect(run("channel", "list").stdout.toString()).toContain("QQ · 已启用");
+  const unbind = (answer: string) =>
+    dialog([["确认解除 QQ 绑定", answer]], "src/cli.ts", ["channel", "qq", "unbind"]);
+  await unbind("n");
+  expect(existsSync(account)).toBe(true);
+  const lock = enterLayout(home);
+  try {
+    await dialog(
+      [
+        ["选择操作", "\x1b[B\x1b[B\r"],
+        ["确认解除 QQ 绑定", "y"],
+        ["请先停止 pia 服务", "\x1b"],
+      ],
+      "src/cli.ts",
+      ["channel", "qq"],
+    );
+    expect(existsSync(account)).toBe(true);
+  } finally {
+    lock.close();
+  }
+  await unbind("y");
+  expect(existsSync(account)).toBe(false);
+  expect(existsSync(join(root, "qq.sqlite"))).toBe(false);
+  expect(existsSync(join(home, "sessions/qq"))).toBe(false);
+  expect(existsSync(join(home, "sessions/wechat/test.jsonl"))).toBe(true);
+  const archives = join(home, "channels/archive");
+  const dest = join(archives, readdirSync(archives)[0] ?? "");
+  expect(readFileSync(join(dest, "session-qq/test.jsonl"), "utf8")).toBe("private");
+  expect(existsSync(join(dest, "qq.sqlite"))).toBe(true);
+  expect(existsSync(join(dest, "qq.json"))).toBe(false);
+  expect(readdirSync(join(home, "backups"))).toHaveLength(1);
+}, 20000);
+test("setup dashboard refreshes after changing debounce and pausing a channel", async () => {
+  enterLayout(home).close();
+  await Bun.write(join(home, "channels/qq/qq.json"), "{}");
+  const down = "\x1b[B";
+  const text = await dialog([
+    ["检测到已有配置", `${down.repeat(4)}\r`],
+    ["连续消息等待秒数", "\x7f2\r"],
+    ["消息防抖 · 2 秒", `${down}\r`],
+    ["选择渠道", `${down.repeat(2)}\r`],
+    ["QQ · 选择操作", `${down}\r`],
+    ["选择操作 · 已暂停", "\x1b"],
+    ["选择渠道", "\x1b"],
+    ["检测到已有配置", "\x1b"],
+  ]);
+  expect(text).toContain("重启服务生效");
+  expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).pia).toEqual({
+    messageDebounce: 2,
+    disabledChannels: ["qq"],
+  });
+}, 12000);
 test("interactive cleanup confirms deletion and archives personal files before removal", async () => {
   const init = Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "migrate"], {
     env: env(),
@@ -280,8 +353,8 @@ test("Escape walks back through first setup and nested menus without saving secr
     ["接入方式", "\x1b"],
     ["现在配置模型", "\x1b"],
     ["网络代理（可选）", "\x1b"],
-    ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
-    ["联网搜索 ·", "\x1b"],
+    ["检测到已有配置", "\x1b[B\x1b[B\r"],
+    ["联网搜索 · 空格多选", "\x1b"],
     ["检测到已有配置", "\x1b"],
   ]);
   expect(existsSync(join(home, "telegram.env"))).toBe(false);
@@ -307,12 +380,9 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
   );
   try {
     await dialog([
+      ["检测到已有配置", `${"\x1b[B".repeat(5)}\r`],
       ["网络代理（可选）", `${proxy.url.origin}\r`],
-      ["现在配置模型", "n"],
-      ["添加聊天渠道", "\r"],
-      ["联网搜索 ·", "\r"],
-      ["EXA_API_KEY", "\r"],
-      ["启用 MCP", "\r"],
+      ["检测到已有配置", "\x1b"],
     ]);
     expect(JSON.parse(readFileSync(file, "utf8")).httpProxy).toBe(proxy.url.origin);
     writeFileSync(
@@ -343,6 +413,7 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
     await dialog([
       ["检测到已有配置", `${"\x1b[B".repeat(5)}\r`],
       ["网络代理（可选）", "off\r"],
+      ["检测到已有配置", "\x1b"],
     ]);
     const settings = JSON.parse(readFileSync(file, "utf8"));
     expect(settings.httpProxy).toBeUndefined();
@@ -404,8 +475,8 @@ test("setup can skip channels and models, disable Exa, and resume without replac
   writeFileSync(file, data, { mode: 0o600 });
   await dialog([
     ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
-    ["联网搜索 ·", "\r"],
     ["启用 MCP", " \r"],
+    ["检测到已有配置", "\x1b"],
   ]);
   expect(readFileSync(file, "utf8")).toBe(data);
   expect(JSON.parse(readFileSync(path, "utf8")).mcpServers.context7.enabled).toBe(true);
@@ -450,8 +521,9 @@ test("skipping the package prompt does not invoke apt and doctor uses color in a
   });
   writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
   const text = await dialog([
-    ["检测到已有配置", `${"\x1b[B".repeat(4)}\r`],
+    ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
     ["是否安装以启用记忆搜索", "n"],
+    ["检测到已有配置", "\x1b"],
   ]);
   expect(existsSync(join(home, "invocation"))).toBe(false);
   for (const marker of ["32m✓ 正常", "33m○ 可选", "31m! 警告"]) expect(text).toContain(marker);
@@ -461,7 +533,7 @@ test("setup verifies a private Telegram challenge before writing a masked, owner
     join(home, "mock.ts"),
     `
     globalThis.fetch=async url=>{
-      if(url==="https://api.telegram.org/bot42:fake-secret/getMe")
+      if(url==="https://api.telegram.org/bot42:fake-secret/getMe"||url==="https://api.telegram.org/bot42:replacement/getMe")
         return Response.json({ok:true,result:{id:42,username:"fixture_bot"}});
       if(url!=="https://api.telegram.org/bot42:fake-secret/getUpdates")throw Error("unexpected request");
       const file=Bun.file(process.env.HOME+"/challenge");
@@ -482,6 +554,20 @@ test("setup verifies a private Telegram challenge before writing a masked, owner
   ]);
   expect(telegramFile(home)?.PIA_TELEGRAM_OWNER).toBe("72");
   expect(telegramFile(home)?.PIA_TELEGRAM_OFFSET).toBe("101");
+  const output = await dialog(
+    [
+      ["BotFather 提供", "42:replacement\r"],
+      ["确认更新同一 Telegram Bot", "y"],
+    ],
+    "src/cli.ts",
+    ["channel", "telegram", "login"],
+  );
+  expect(output).not.toContain("42:replacement");
+  expect(telegramFile(home)).toMatchObject({
+    PIA_TELEGRAM_TOKEN: "42:replacement",
+    PIA_TELEGRAM_OWNER: "72",
+    PIA_TELEGRAM_OFFSET: "101",
+  });
   expect(statSync(join(home, "channels/telegram/telegram.env")).mode & 0o777).toBe(0o600);
 }, 10000);
 test("installer cancels before provisioning and never requests sudo for cancellation", async () => {

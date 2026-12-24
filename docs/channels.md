@@ -10,6 +10,27 @@
 
 用 `pia channel --help` 查看用法。`pia status` 按渠道显示服务状态，`tasks`、`jobs`、`schedules`、`runs` 和 `outbox` 同样按渠道汇总。只查一个渠道时用 `pia channel <telegram|wechat|qq> status` 或换成上述查询命令。Telegram 使用下文的环境变量配置，微信和 QQ 使用扫码登录。
 
+## 管理绑定
+
+在 `pia setup` 选择「聊天渠道」，或直接运行 `pia channel`。选择渠道后能查看运行状态、任务、定时安排和发件箱，也能管理绑定。`pia channel list` 显示本地配置，实时连接情况用 `pia status` 查看。
+
+```sh
+pia channel list
+pia channel qq             # 直接打开 QQ 菜单
+pia channel qq disable     # 暂停，保留绑定和历史
+pia channel qq enable      # 恢复
+pia channel qq login       # 首次绑定或用原账号重新登录
+pia channel qq unbind      # 停服后在终端确认解除绑定
+```
+
+可将 `qq` 换成 `wechat` 或 `telegram`。暂停和恢复写入 `settings.json` 的 `pia.disabledChannels`，例如 `["qq"]`。**重启服务后生效**。暂停期间不连接该渠道，也不处理它的任务和提醒；恢复后仍可处理积压消息。全部暂停时 `pia serve` 正常退出，恢复后需重新启动。
+
+重新登录保留原绑定身份，Telegram 只更新同一 Bot 的 Token。使用环境变量绑定 Telegram 时，先在来源处移除环境变量才能管理本地凭据。登录和解绑都需要私人交互终端。
+
+**解除绑定**前请停服、退出其他会话并关闭受管浏览器。确认后先创建含凭据的离线备份，再将该渠道的主会话、数据库、定时任务和发件箱移到 `channels/archive/` 下，并移除本地登录文件。新绑定从空会话开始；归档的主会话不再计入全局用量。解绑不能撤销平台端令牌，必要时请在平台端另行撤销。归档与备份均含私人数据，须妥善保管。
+
+解绑不清理共享工作区、记忆、附件或 Worker 文件。**更换实际使用者必须使用新的 `PIA_HOME`**，不要把原数据目录交给其他人。
+
 ## 连续消息合并（防抖）
 
 空闲时，pia 默认在最后一条消息到达 **5 秒**后开始处理；每收到一条新消息就重新计时，每批最多 16 条。各渠道独立合并，共用一套时间设置。修改从下一批起生效，不需要重启。正在处理的对话仍按原来的规则接收补充消息，`/stop` 等即时指令不等待。

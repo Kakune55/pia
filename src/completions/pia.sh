@@ -8,6 +8,7 @@ _pia_candidates() {
     return
   fi
   case "$1" in
+    debounce) if (( $# == 1 )); then echo 'reset --help'; fi ;;
     clean) if (( $# == 1 )); then echo --dry-run; fi ;;
     usage) if [[ ${*##* } == --role ]]; then echo 'assistant worker'; else echo 'today yesterday week month 7d 30d all --role --model --json --help'; fi ;;
     update) if (( $# == 1 )); then echo --check; fi ;;
@@ -15,9 +16,9 @@ _pia_candidates() {
     logs) if (( $# == 1 )); then echo '-f'; fi ;;
     channel)
       case "$#:${2-}" in
-        1:) echo 'telegram qq wechat --help' ;;
-        2:telegram) echo 'status mcp-tools tasks jobs schedules runs outbox events event-history' ;;
-        2:qq|2:wechat) echo 'login status mcp-tools tasks jobs schedules runs outbox' ;;
+        1:) echo 'list telegram qq wechat --help' ;;
+        2:telegram) echo 'login enable disable unbind status mcp-tools tasks jobs schedules runs outbox events event-history' ;;
+        2:qq|2:wechat) echo 'login enable disable unbind status mcp-tools tasks jobs schedules runs outbox' ;;
       esac ;;
     mcp)
       case "$#:${2-}" in

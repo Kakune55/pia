@@ -5,35 +5,13 @@ import { channels, queryChannels, requestModel } from "./admin";
 import { catalog, type ModelResult, modelOptions } from "./models";
 
 const cancel = { ok: true, text: "" };
-const labels: Record<string, string> = {
-  telegram: "Telegram",
-  wechat: "微信",
-  qq: "QQ",
-  status: "运行状态",
-  tasks: "后台任务",
-  jobs: "终端命令",
-  schedules: "定时安排",
-  runs: "执行历史",
-  outbox: "发件箱",
-  "mcp-tools": "MCP 工具",
-  login: "扫码登录",
-};
+const labels: Record<string, string> = { telegram: "Telegram", qq: "QQ", wechat: "微信" };
 function select(message: string, values: string[], initialValue?: string) {
   return ui.select({
     message,
     options: values.map((value) => ({ value, label: labels[value] ?? value })),
     initialValue,
   });
-}
-
-export async function channelMenu(queries: string[], name?: string) {
-  const channel = name ?? (await select("选择渠道", ["telegram", "wechat", "qq"]));
-  if (ui.isCancel(channel)) return;
-  const action = await select(
-    `${labels[channel]} · 选择操作`,
-    channel === "telegram" ? queries : [...queries, "login"],
-  );
-  if (!ui.isCancel(action)) return [channel, action];
 }
 
 export async function modelMenu(

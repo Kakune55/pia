@@ -407,11 +407,22 @@ export function mcpChoices(home: string) {
   });
   return {
     options,
-    async save(selected: string[], tokens: Record<string, string> = {}) {
-      if (options.some((o) => o.search && o.value === "brave" && selected.includes(o.value)))
+    async save(
+      selected: string[],
+      tokens: Record<string, string> = {},
+      section: "all" | "search" | "mcp" = "all",
+    ) {
+      if (
+        section !== "mcp" &&
+        options.some((o) => o.search && o.value === "brave" && selected.includes(o.value))
+      )
         await installBrave(home);
       let changed = false;
       for (const item of options) {
+        if (section !== "all" && item.search !== (section === "search")) {
+          if (item.virtual) delete servers[item.value];
+          continue;
+        }
         const entry = servers[item.value];
         const enabled = selected.includes(item.value);
         if (

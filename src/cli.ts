@@ -13,18 +13,25 @@ import {
   reloadChannels,
   requestModel,
 } from "./admin";
+import {
+  channelLabels,
+  channelMenu,
+  channelQueries,
+  channelStates,
+  channelUsage,
+  manageChannel,
+} from "./channel-management";
 import { backup, enterLayout, layoutLock, migrate } from "./layout";
 import { initMcp, McpInstallError, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
-import { pending } from "./paths";
-import { loginQQ } from "./qq";
+import { channelNames, pending } from "./paths";
+
 import { applyProxy, storage } from "./resources";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
 import { debounceCommand, debounceHelp } from "./settings";
 import { usageCommand, usageHelp } from "./usage";
 import { savePrintUsage } from "./usage-index";
-import { loginWechat } from "./wechat";
 
 const args = Bun.argv.slice(2);
 const interactive = process.stdin.isTTY && process.stdout.isTTY;
@@ -32,9 +39,12 @@ const home = process.env.PI_CODING_AGENT_DIR as string;
 const action = args[0] ?? "";
 const maintenance = ["backup", "clean", "migrate"].includes(action);
 const maintenanceHelp = "pia backup | clean [--dry-run] | migrate（请先停服并退出本地会话）";
+let activeLock: ReturnType<typeof enterLayout> | undefined;
 function acquire(init: boolean) {
   const lock = init ? enterLayout(home) : layoutLock(home, false);
+  activeLock = lock;
   process.once("exit", () => lock.close());
+  return lock;
 }
 try {
   if (maintenance) {
@@ -83,11 +93,6 @@ if (args[0] !== "serve") {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
 }
-const channelQueries = queries.filter((q) => q !== "events" && q !== "event-history");
-const channelUsage = `  pia channel [渠道]           # 交互选择渠道和操作
-  pia channel <qq|wechat> login
-  pia channel <telegram|qq|wechat> <${channelQueries.join("|")}>
-  Telegram 用 pia setup 配对，或设置 PIA_TELEGRAM_TOKEN 和 PIA_TELEGRAM_OWNER。`;
 async function modelCLI(args: string[]) {
   const usage = { ok: false, text: modelUsage };
   if (interactive && !args.length) {
@@ -232,7 +237,10 @@ if (args[0] === "--version") {
   (args.length === 1 || (args.length === 2 && args[1] === "--install"))
 ) {
   const { setup } = await import("./setup");
-  process.exitCode = await setup(home, args[1] === "--install");
+  if (!activeLock) {
+    console.error("请在私人交互终端运行 pia setup。");
+    process.exitCode = 1;
+  } else process.exitCode = await setup(home, args[1] === "--install", activeLock);
 } else if (args[0] === "mcp" && args.length === 1 && interactive) {
   prepareHome(home);
   try {
@@ -270,42 +278,49 @@ if (args[0] === "--version") {
     process.exitCode = 1;
   }
 } else if (args[0] === "channel") {
-  if (
-    interactive &&
-    (args.length === 1 ||
-      (args.length === 2 && ["qq", "telegram", "wechat"].includes(args[1] ?? "")))
-  ) {
-    const selected = await (await import("./menus")).channelMenu(channelQueries, args[1]);
-    if (!selected) process.exit(0);
-    args.splice(1, 1, ...selected);
-  }
-  const [, name, action] = args;
-  const valid = name === "qq" || name === "wechat" || name === "telegram";
-  const label = name === "qq" ? "QQ" : name === "wechat" ? "微信" : "Telegram";
-  if (args.length === 3 && (name === "qq" || name === "wechat") && action === "login") {
-    try {
-      acquire(true);
+  const name = channelNames.find((n) => n === args[1]);
+  const action = args[2] ?? "";
+  try {
+    if (args.length === 2 && args[1] === "list") {
+      for (const item of channelStates(home))
+        console.log(`${item.name} · ${item.label} · ${item.state}`);
+    } else if (interactive && (args.length === 1 || (args.length === 2 && name))) {
+      const lock = acquire(true);
       prepareHome(home);
-      await (name === "qq" ? loginQQ : loginWechat)(home);
-    } catch {
-      console.error(`${label}登录未完成。请用交互终端重新扫码，并确认是同一账号。`);
+      await channelMenu(home, lock, name);
+    } else if (
+      name &&
+      args.length === 3 &&
+      ["login", "enable", "disable", "unbind"].includes(action)
+    ) {
+      const lock = acquire(true);
+      prepareHome(home);
+      const result = await manageChannel(home, lock, name, action);
+      if (result) console.log(result);
+    } else if (
+      name &&
+      args.length === 3 &&
+      (name === "telegram" ? queries : channelQueries).includes(action)
+    ) {
+      try {
+        console.log(await inspect({ home, name }, action));
+      } catch {
+        console.error(`${channelLabels[name]}渠道未连接。请检查 pia logs 和渠道配置。`);
+        process.exitCode = 1;
+      }
+    } else {
+      console.log(channelUsage);
+      if (args.length !== 1 && !(args.length === 2 && args[1] === "--help")) process.exitCode = 1;
+    }
+  } catch (error) {
+    if (typeof error !== "symbol") {
+      console.error(
+        action === "login" || !(error instanceof Error)
+          ? "渠道操作未完成，请核对账号和配置。"
+          : error.message,
+      );
       process.exitCode = 1;
     }
-  } else if (
-    args.length === 3 &&
-    valid &&
-    action &&
-    (name === "telegram" ? queries : channelQueries).includes(action)
-  ) {
-    try {
-      console.log(await inspect({ home, name }, action));
-    } catch {
-      console.error(`${label}渠道未连接。请检查 pia logs 和渠道配置。`);
-      process.exitCode = 1;
-    }
-  } else {
-    console.log(channelUsage);
-    if (args.length !== 1 && !(args.length === 2 && name === "--help")) process.exitCode = 1;
   }
 } else if (args[0] === "emit" && args[1] && args[2] && args.length <= 4) {
   try {
@@ -411,7 +426,32 @@ if (args[0] === "--version") {
   }
 } else {
   console.log(
-    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | debounce | usage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}\n  ${usageHelp}\n  ${debounceHelp}\n  ${maintenanceHelp}`,
+    `pia · 个人助理   数据目录：$PIA_HOME 或 ~/.pia
+
+开始使用
+  pia                            # 继续本地对话
+  pia -p "问题"                  # 一次性会话
+  pia setup                      # 初始化或打开管理面板
+  pia completion bash|zsh|fish
+
+聊天渠道
+${channelUsage}
+  ${debounceHelp}
+
+模型与工具
+${modelUsage}
+${mcpUsage}
+
+运行与查询
+  pia serve | reload | doctor | logs [-f]
+  pia ${queries.join(" | ")}
+  pia emit NAME JSON [KEY]
+  ${usageHelp}
+
+数据与维护
+  pia storage
+  ${maintenanceHelp}
+  pia --version | update [--check | vX.Y.Z] | uninstall`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

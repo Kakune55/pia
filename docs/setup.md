@@ -4,6 +4,13 @@
 
 [常驻安装向导](deployment.md)支持当前用户和专用 pia 账户。已安装后可运行 `pia setup`；直接从源码配置可用 `bun run pia setup`。
 
+首次运行按步骤初始化。已有配置时，`pia setup` 打开管理面板，显示默认模型、已启用的渠道、搜索、其他 MCP、防抖时间和代理配置。完成一项后返回面板，可连续修改。方向键移动，回车选择，多选用空格，Esc 返回。选择「继续初始化」可再走一遍向导。
+
+- **模型管理**与 `pia model` 共用菜单，可添加供应商、选择默认模型、调整在线渠道的模型和思考等级。
+- **聊天渠道**与 `pia channel` 共用菜单，支持[暂停、恢复、重新登录和解除绑定](channels.md#管理绑定)。
+- **联网搜索**和**其他 MCP**独立保存。`pia mcp` 仍可一起配置。
+- **数据管理**可查看磁盘占用。备份和清理需要先停服并退出其他会话。受管安装还会显示后台服务入口。
+
 只体验本地对话，可使用 Bun 1.5.0，在交互式终端中运行：
 
 ```sh
@@ -64,6 +71,7 @@ description: 用户要求汇总当天笔记时使用
   "defaultModel": "gpt-5.4",
   "pia": {
     "messageDebounce": 5,
+    "disabledChannels": [],
     "attachments": { "maxReceiveMiB": 20, "maxSendMiB": 20 },
     "checkForUpdates": true
   }

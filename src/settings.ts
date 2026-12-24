@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
+import { type ChannelName, channelNames } from "./paths";
 
 export const debounceHelp = "pia debounce [秒数 | reset]  # 所有聊天渠道，默认 5 秒";
 
@@ -24,7 +25,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function readSettings(home: string) {
+export function readSettings(home: string) {
   const file = join(home, "settings.json");
   const raw = rawSettings(file);
   const errors: ParseError[] = [];
@@ -37,6 +38,22 @@ function readSettings(home: string) {
 
 export function piaSettings(home: string) {
   return readSettings(home).pia;
+}
+
+export function disabledChannels(home: string, pia = piaSettings(home)): ChannelName[] {
+  const value = pia.disabledChannels;
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((name) => !channelNames.includes(name)))
+    throw Error("请检查 pia.disabledChannels 渠道列表。");
+  return value;
+}
+
+export function setChannelEnabled(home: string, name: ChannelName, enabled: boolean) {
+  const { file, raw, pia } = readSettings(home);
+  const disabled = new Set(disabledChannels(home, pia));
+  if (enabled) disabled.delete(name);
+  else disabled.add(name);
+  save(file, raw, edit(raw, ["pia", "disabledChannels"], [...disabled]));
 }
 
 function edit(raw: string, path: string[], value: unknown) {
