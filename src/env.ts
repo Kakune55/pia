@@ -2,22 +2,21 @@ import {
   closeSync,
   constants,
   fstatSync,
+  linkSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual, parseEnv } from "node:util";
 
-function rawEnv(home: string, name: "pia.env" | "telegram.env") {
+function readPrivate(file: string) {
+  const name = basename(file);
   let fd: number;
   try {
-    fd = openSync(
-      join(home, name),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw Error(`无法打开 ${name}，请检查文件和权限（600）。`);
@@ -35,13 +34,41 @@ function rawEnv(home: string, name: "pia.env" | "telegram.env") {
     closeSync(fd);
   }
 }
+
+// A login or key prompt can stay open for minutes. Recheck before replacing credentials.
+export function privateFile(file: string) {
+  const raw = readPrivate(file);
+  function save(next: string) {
+    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+    writeFileSync(tmp, next, { flag: "wx", mode: 0o600 });
+    try {
+      if (raw === undefined) linkSync(tmp, file);
+      else {
+        if (readPrivate(file) !== raw) throw Error("凭据已变化，请重试。");
+        renameSync(tmp, file);
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
+  return { raw, save };
+}
+
+export function privateAccount<T>(file: string, validate: (value: T) => T) {
+  const { raw, save } = privateFile(file);
+  return {
+    account: raw === undefined ? undefined : validate(JSON.parse(raw)),
+    save: (next: T) => save(JSON.stringify(validate(next))),
+  };
+}
+
 export function privateEnv(home: string, name: "pia.env" | "telegram.env") {
-  const raw = rawEnv(home, name);
+  const raw = readPrivate(join(home, name));
   if (raw !== undefined) return parseEnv(raw);
 }
 
 export function saveSearchKeys(home: string, tokens: Record<string, string>) {
-  const raw = rawEnv(home, "pia.env");
+  const { raw, save } = privateFile(join(home, "pia.env"));
   let next = raw ?? "";
   const before = parseEnv(next);
   for (const [key, token] of Object.entries(tokens)) {
@@ -63,15 +90,7 @@ export function saveSearchKeys(home: string, tokens: Record<string, string>) {
           );
   }
   if (!isDeepStrictEqual(parseEnv(next), { ...before, ...tokens })) throw Error("请检查 pia.env");
-  const file = join(home, "pia.env");
-  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(tmp, next, { flag: "wx", mode: 0o600 });
-  try {
-    if (rawEnv(home, "pia.env") !== raw) throw Error();
-    renameSync(tmp, file);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
+  save(next);
   Object.assign(process.env, tokens);
 }
 

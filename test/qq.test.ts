@@ -29,12 +29,23 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+test("a stale login cannot replace a new binding or a refreshed credential", () => {
+  const first = qqAccount(home);
+  qqAccount(home).save(account);
+  expect(() => first.save({ ...account, userOpenid: "other" })).toThrow();
+  const stale = qqAccount(home);
+  const rotated = { ...account, appSecret: "rotated" };
+  qqAccount(home).save(rotated);
+  expect(() => stale.save(account)).toThrow("凭据已变化");
+  expect(qqAccount(home).account).toEqual(rotated);
+});
+
 test("QQ credentials require private permissions and a stable bot and peer", () => {
   const file = join(home, "qq.json");
-  expect(qqAccount(home)).toBeUndefined();
+  expect(qqAccount(home).account).toBeUndefined();
   writeFileSync(file, JSON.stringify(account), { mode: 0o600 });
   expect(credentialPath(home, file)).toBe(true);
-  expect(qqAccount(home)).toEqual(account);
+  expect(qqAccount(home).account).toEqual(account);
   chmodSync(file, 0o644);
   expect(() => qqAccount(home)).toThrow();
   new QQ(inbox, account);

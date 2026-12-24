@@ -2,14 +2,25 @@ import { join } from "node:path";
 import * as ui from "@clack/prompts";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { channels, queryChannels, requestModel } from "./admin";
+import { channelLabels, isChannelName } from "./channel";
 import { catalog, type ModelResult, modelOptions } from "./models";
 
+export const cancelled = Symbol();
+export function answer<T>(value: T): Exclude<T, symbol>;
+export function answer(value: unknown) {
+  if (typeof value === "symbol") throw cancelled;
+  return value;
+}
+export class SetupError extends Error {}
+
 const cancel = { ok: true, text: "" };
-const labels: Record<string, string> = { telegram: "Telegram", qq: "QQ", wechat: "微信" };
+function label(key: string) {
+  return isChannelName(key) ? channelLabels[key] : key;
+}
 function select(message: string, values: string[], initialValue?: string) {
   return ui.select({
     message,
-    options: values.map((value) => ({ value, label: labels[value] ?? value })),
+    options: values.map((value) => ({ value, label: label(value) })),
     initialValue,
   });
 }
@@ -88,18 +99,14 @@ export async function modelMenu(
     if (action === "thinking") {
       const result = await requestModel(root, "/thinking");
       if (!result.ok || !result.levels?.length) return result;
-      const level = await select(
-        `${labels[channel]} · 选择思考等级`,
-        result.levels,
-        result.current,
-      );
+      const level = await select(`${label(channel)} · 选择思考等级`, result.levels, result.current);
       return ui.isCancel(level) ? cancel : requestModel(root, `/thinking ${level}`);
     }
     const status = await requestModel(root, "/model status");
     if (!status.ok) return status;
     ui.log.info(status.text);
     initialValue = worker ? status.worker : status.current;
-    title = `${labels[channel]} · 选择${worker ? "新 Worker" : "主助理"}模型`;
+    title = `${label(channel)} · 选择${worker ? "新 Worker" : "主助理"}模型`;
     if (!worker) ui.log.warn("更换供应商后，已有对话上下文可能发送给新供应商。");
   }
   const { models } = await modelOptions(home, true);

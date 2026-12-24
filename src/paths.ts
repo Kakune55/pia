@@ -1,8 +1,7 @@
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { ChannelName } from "./channel";
 
-export const channelNames = ["telegram", "wechat", "qq"] as const;
-export type ChannelName = (typeof channelNames)[number];
 export const marker = (home: string) => join(home, "state", "layout-v2");
 export const modern = (home: string) => existsSync(marker(home));
 export const pending = (home: string) => join(home, "state", "migrating");

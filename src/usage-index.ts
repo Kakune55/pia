@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isChannelName } from "./channel";
 import { modern, paths, privateDir } from "./paths";
 
 export type Filter = { period?: string; role?: string; model?: string };
@@ -221,7 +222,7 @@ function refresh(db: Database, home: string) {
     for (const dir of readdirSync(root, { withFileTypes: true })) {
       if (!dir.isDirectory()) continue;
       const source = /^telegram-\d+-\d+$/.test(dir.name) ? "telegram" : dir.name;
-      if (!["telegram", "wechat", "qq", "workers", "local"].includes(source)) continue;
+      if (!isChannelName(source) && source !== "workers" && source !== "local") continue;
       for (const item of readdirSync(join(root, dir.name), { withFileTypes: true })) {
         if (!item.isFile() || !item.name.endsWith(".jsonl")) continue;
         const file = join(dir.name, item.name);

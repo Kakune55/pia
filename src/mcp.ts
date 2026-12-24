@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { inspect } from "./admin";
+import { channelNames } from "./channel";
 import { saveSearchKeys } from "./env";
 import { paths } from "./paths";
 
@@ -287,7 +288,7 @@ async function wizard() {
 }
 async function live(home: string) {
   const results = await Promise.all(
-    ["telegram", "wechat", "qq"].map(async (channel) => {
+    channelNames.map(async (channel) => {
       try {
         return `${channel} · ${await inspect({ home, name: channel }, "mcp-tools")}`;
       } catch {

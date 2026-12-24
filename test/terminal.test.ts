@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
 import { scheduleTools } from "../src/schedules";
-import { runTelegram } from "../src/serve";
+import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
 import { Terminal, terminalTools } from "../src/terminal";
 
@@ -171,7 +171,7 @@ test("a foreground answer consumes only its own already-read successful completi
       },
     ]);
     inbox.accept([message(1, "search")], 0);
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>
@@ -243,7 +243,7 @@ test(
         },
       ]);
       inbox.accept([message(1, "run")], 0);
-      await runTelegram(
+      await runChannel(
         {
           poll: async (_, signal) =>
             new Promise<never>((_, reject) =>

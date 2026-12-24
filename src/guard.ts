@@ -37,7 +37,7 @@ export function credentialPath(home: string, path: string) {
         name,
       ) ||
       /^(qq|wechat|telegram-\d+)\.sqlite(?:-journal|-wal|-shm)?$/.test(name) ||
-      /^(mcp\.json\.|\.pair-)/.test(name)
+      /^(mcp\.json\.|pia\.env\.|\.pair-)/.test(name)
     );
   }
   return (

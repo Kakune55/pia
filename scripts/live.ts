@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Inbox } from "../src/inbox";
-import { runTelegram } from "../src/serve";
+import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { assistantTools } from "../src/task-tools";
 import { TaskManager } from "../src/tasks";
@@ -68,7 +68,7 @@ async function delegation() {
     );
     const stop = new AbortController();
     const replies: string[] = [];
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>

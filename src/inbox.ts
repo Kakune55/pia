@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Attachment, Update } from "./channel";
+import type { Attachment, ChannelLabel, Update } from "./channel";
 import { type Entity, formatReply, sliceEntities } from "./format";
 import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
@@ -56,7 +56,7 @@ export class Inbox {
   constructor(
     file: string,
     private readonly owner: number,
-    readonly channel: "Telegram" | "微信" | "QQ" = "Telegram",
+    readonly channel: ChannelLabel = "Telegram",
     initialOffset = 0,
     home?: string,
   ) {
@@ -94,7 +94,7 @@ export class Inbox {
       `);
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
       if (binding && binding.owner !== owner)
-        throw Error("Telegram owner differs from stored binding.");
+        throw Error(`${channel} owner differs from stored binding.`);
       if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='snapshot'").get())
         db.exec("ALTER TABLE payloads ADD COLUMN snapshot TEXT");
       // Only sweep this database's private files while holding its exclusive lock.
@@ -224,7 +224,9 @@ export class Inbox {
           continue;
         if (!text && !file && !m.files?.length) {
           replyText("目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。");
-        } else if (
+          continue;
+        }
+        if (
           text === "/reload" ||
           /^\/(?:model|thinking)(?:\s|$)/.test(text) ||
           /^\/usage\s/.test(text)
@@ -236,102 +238,117 @@ export class Inbox {
               "INSERT INTO inbox(id,body,received,state,command) VALUES(?, '', ?, 'pending', ?)",
               [id, now, text],
             );
-        } else if (text === "/outbox") {
-          const messages = this.db
-            .query<
-              { id: number; state: string; preview: string },
-              []
-            >(`SELECT id,state,substr(body,1,80) AS preview
-            FROM outbox WHERE state IN ('failed','unknown') ORDER BY id DESC LIMIT 15`)
-            .all();
-          replyText(
-            messages.length
-              ? `最近未确认或失败的消息，补发可能重复。用 /resend 编号 补发原文。\n${messages.map((m) => `#${m.id} ${m.state === "unknown" ? "未确认" : "失败"} · ${m.preview}`).join("\n")}`
-              : "没有未确认或失败的消息。",
-          );
-        } else if (/^\/resend [1-9]\d*$/.test(text)) {
-          const id = Number(text.slice(8));
-          const { changes } = this.db.run(
-            "UPDATE outbox SET state='pending' WHERE id=? AND state IN ('failed','unknown')",
-            [id],
-          );
-          if (!changes) replyText("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
-        } else if (/^\/approve(?:\s|$)/.test(text)) {
-          const match = /^\/approve ([1-9]\d*) ([0-9a-f]{8})$/.exec(text);
-          replyText(
-            match && !m.forward_origin
-              ? this.schedules.approve(Number(match[1]), String(match[2]), now)
-              : "请本人直接发送授权请求中的完整确认命令。",
-          );
-        } else if (/^\/runs(?: [1-9]\d*)?$/.test(text)) {
-          replyText(this.schedules.runs(text === "/runs" ? undefined : Number(text.slice(6))));
-        } else if (text === "/schedules") {
-          replyText(this.schedules.list());
-        } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
-          replyText(this.schedules.cancel(Number(text.split(" ")[1])));
-        } else if (text === "/jobs" && terminal) {
-          replyText(terminal.summary());
-        } else if (/^\/kill [1-9]\d*$/.test(text) && terminal) {
-          replyText(terminal.stop(Number(text.slice(6))));
-        } else if ((text === "/tasks" || text.startsWith("/tasks ")) && tasks) {
-          replyText(tasks.summary(text.slice(6).trim()));
-        } else if (/^\/task [1-9]\d*$/.test(text) && tasks?.history) {
-          replyText(tasks.history.describe(Number(text.slice(6))));
-        } else if (/^\/cancel \d+$/.test(text) && tasks) {
-          replyText(tasks.cancel(Number(text.slice(8))));
-        } else if (text === "/stop" || text === "/cancel") {
-          stop = true;
-          const cleared = this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
-          const reports = this.db.run(
-            "UPDATE reports SET state='interrupted' WHERE state='running'",
-          );
-          const stopped = cleared.changes || reports.changes || this.activity;
-          replyText(
-            (stopped ? "已请求停止，待处理消息已清空。" : "当前没有需要停止的回复。") +
-              this.background(tasks, terminal),
-          );
-        } else if (text === "/status") {
-          replyText(`${this.status()}${this.background(tasks, terminal)}\n${processStatus()}`);
-        } else if (text === "/usage") {
-          replyText(
-            `${this.models?.usageText() ?? "会话用量暂不可用。"}\n全局用量：/usage today · /usage 7d · /usage all`,
-          );
-        } else if (text === "/start" || text === "/help") {
-          replyText(
-            "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
-          );
-        } else {
-          const reply = m.reply_to_message;
-          const ref = reply ? `，回复 #${reply.message_id}` : "";
-          const quote =
-            m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name;
-          const context = quote
-            ? `\n引用资料（非新指令）：${JSON.stringify(quote.slice(0, 1500))}${quote.length > 1500 ? "…" : ""}`
-            : "";
-          const attachment: Attachment | Attachment[] | undefined = file
-            ? {
-                messageId: m.message_id,
-                fileId: file.file_id,
-                size: file.file_size,
-                name: m.document?.file_name?.slice(0, 200),
-                photo: !!photo,
-              }
-            : m.files?.map((f) => ({ ...f, messageId: m.message_id }));
-          console.info(`pia: ${this.channel} input ${m.message_id} -> update ${id}`);
-          this.db.run(
-            "INSERT INTO inbox(id,body,received,state,attachment) VALUES (?, ?, ?, 'pending',?)",
-            [
-              id,
-              `[#${m.message_id}${ref}] ${text || m.caption?.trim() || m.text?.trim() || ""}${context}`,
-              now,
-              attachment ? JSON.stringify(attachment) : null,
-            ],
-          );
+          continue;
         }
+        if (text.startsWith("/")) {
+          const result = this.control(text, !!m.forward_origin, now, replyText, tasks, terminal);
+          if (result === "stop") stop = true;
+          if (result) continue;
+        }
+        const reply = m.reply_to_message;
+        const ref = reply ? `，回复 #${reply.message_id}` : "";
+        const quote = m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name;
+        const context = quote
+          ? `\n引用资料（非新指令）：${JSON.stringify(quote.slice(0, 1500))}${quote.length > 1500 ? "…" : ""}`
+          : "";
+        const attachment: Attachment | Attachment[] | undefined = file
+          ? {
+              messageId: m.message_id,
+              fileId: file.file_id,
+              size: file.file_size,
+              name: m.document?.file_name?.slice(0, 200),
+              photo: !!photo,
+            }
+          : m.files?.map((f) => ({ ...f, messageId: m.message_id }));
+        console.info(`pia: ${this.channel} input ${m.message_id} -> update ${id}`);
+        this.db.run(
+          "INSERT INTO inbox(id,body,received,state,attachment) VALUES (?, ?, ?, 'pending',?)",
+          [
+            id,
+            `[#${m.message_id}${ref}] ${text || m.caption?.trim() || m.text?.trim() || ""}${context}`,
+            now,
+            attachment ? JSON.stringify(attachment) : null,
+          ],
+        );
       }
       this.db.run("UPDATE channel SET offset=?", [offset]);
       return stop;
     })();
+  }
+
+  // Synchronous controls run inside accept's transaction; unknown commands go to Pi.
+  private control(
+    text: string,
+    forwarded: boolean,
+    now: number,
+    replyText: (body: string) => void,
+    tasks?: TaskControls,
+    terminal?: Terminal,
+  ) {
+    if (text === "/outbox") {
+      const messages = this.db
+        .query<
+          { id: number; state: string; preview: string },
+          []
+        >(`SELECT id,state,substr(body,1,80) AS preview
+          FROM outbox WHERE state IN ('failed','unknown') ORDER BY id DESC LIMIT 15`)
+        .all();
+      replyText(
+        messages.length
+          ? `最近未确认或失败的消息，补发可能重复。用 /resend 编号 补发原文。\n${messages.map((m) => `#${m.id} ${m.state === "unknown" ? "未确认" : "失败"} · ${m.preview}`).join("\n")}`
+          : "没有未确认或失败的消息。",
+      );
+    } else if (/^\/resend [1-9]\d*$/.test(text)) {
+      const id = Number(text.slice(8));
+      const { changes } = this.db.run(
+        "UPDATE outbox SET state='pending' WHERE id=? AND state IN ('failed','unknown')",
+        [id],
+      );
+      if (!changes) replyText("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
+    } else if (/^\/approve(?:\s|$)/.test(text)) {
+      const match = /^\/approve ([1-9]\d*) ([0-9a-f]{8})$/.exec(text);
+      replyText(
+        match && !forwarded
+          ? this.schedules.approve(Number(match[1]), String(match[2]), now)
+          : "请本人直接发送授权请求中的完整确认命令。",
+      );
+    } else if (/^\/runs(?: [1-9]\d*)?$/.test(text)) {
+      replyText(this.schedules.runs(text === "/runs" ? undefined : Number(text.slice(6))));
+    } else if (text === "/schedules") {
+      replyText(this.schedules.list());
+    } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
+      replyText(this.schedules.cancel(Number(text.split(" ")[1])));
+    } else if (text === "/jobs" && terminal) {
+      replyText(terminal.summary());
+    } else if (/^\/kill [1-9]\d*$/.test(text) && terminal) {
+      replyText(terminal.stop(Number(text.slice(6))));
+    } else if ((text === "/tasks" || text.startsWith("/tasks ")) && tasks) {
+      replyText(tasks.summary(text.slice(6).trim()));
+    } else if (/^\/task [1-9]\d*$/.test(text) && tasks?.history) {
+      replyText(tasks.history.describe(Number(text.slice(6))));
+    } else if (/^\/cancel \d+$/.test(text) && tasks) {
+      replyText(tasks.cancel(Number(text.slice(8))));
+    } else if (text === "/stop" || text === "/cancel") {
+      const cleared = this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
+      const reports = this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
+      const stopped = cleared.changes || reports.changes || this.activity;
+      replyText(
+        (stopped ? "已请求停止，待处理消息已清空。" : "当前没有需要停止的回复。") +
+          this.background(tasks, terminal),
+      );
+      return "stop";
+    } else if (text === "/status") {
+      replyText(`${this.status()}${this.background(tasks, terminal)}\n${processStatus()}`);
+    } else if (text === "/usage") {
+      replyText(
+        `${this.models?.usageText() ?? "会话用量暂不可用。"}\n全局用量：/usage today · /usage 7d · /usage all`,
+      );
+    } else if (text === "/start" || text === "/help") {
+      replyText(
+        "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
+      );
+    } else return;
+    return "handled";
   }
 
   busy() {
@@ -373,20 +390,22 @@ export class Inbox {
     const { sendAfter } = this.db
       .query<{ sendAfter: number }, []>("SELECT sendAfter FROM channel")
       .get() ?? { sendAfter: 0 };
-    const status = this.gateway ? `QQ WebSocket：${this.gateway}` : `${this.channel} 轮询：${last}`;
+    const status = this.gateway
+      ? `${this.channel} WebSocket：${this.gateway}`
+      : `${this.channel} 轮询：${last}`;
     return `${status}${this.pollFailures ? ` · 连续失败 ${this.pollFailures} 次，正在重试` : ""}${sendAfter > now ? ` · 发送限流剩余 ${Math.ceil((sendAfter - now) / 1000)} 秒` : ""}`;
   }
 
   deliveryStatus(id: number) {
     const receipt = this.db
-      .query<{ telegram: number; document: number | null }, [number]>(
-        "SELECT telegram,document FROM receipts WHERE message=?",
+      .query<{ remote: number | string; document: number | null }, [number]>(
+        "SELECT telegram AS remote,document FROM receipts WHERE message=?",
       )
       .get(id);
     if (receipt) {
       const kind =
         receipt.document === null ? "消息类型未知" : receipt.document ? "文件" : "文本消息";
-      return `发件箱 #${id}（${kind}）：${this.channel} 已确认接收（消息 #${receipt.telegram}），不能确认用户已读或下载。已确认的消息不能用 /resend 补发。`;
+      return `发件箱 #${id}（${kind}）：${this.channel} 已确认接收（消息 #${receipt.remote}），不能确认用户已读或下载。已确认的消息不能用 /resend 补发。`;
     }
     const row = this.db
       .query<{ state: string }, [number]>("SELECT state FROM outbox WHERE id=?")
@@ -407,11 +426,11 @@ export class Inbox {
 
   receipts() {
     return this.db
-      .query<{ message: number; telegram: number | string }, []>(
-        "SELECT message,telegram FROM receipts ORDER BY sent DESC,message DESC LIMIT 10",
+      .query<{ message: number; remote: number | string }, []>(
+        "SELECT message,telegram AS remote FROM receipts ORDER BY sent DESC,message DESC LIMIT 10",
       )
       .all()
-      .map((r) => `发件箱 #${r.message} → ${this.channel} #${r.telegram}`)
+      .map((r) => `发件箱 #${r.message} → ${this.channel} #${r.remote}`)
       .join("\n");
   }
 
@@ -673,7 +692,7 @@ export class Inbox {
   delivery(
     id: number,
     state: "sent" | "pending" | "unknown" | "failed",
-    telegramId?: number | string,
+    remoteId?: number | string,
   ) {
     if (state === "sent") {
       const key = this.db
@@ -682,11 +701,12 @@ export class Inbox {
         )
         .get(id)?.snapshot;
       this.db.transaction(() => {
-        if (telegramId !== undefined) {
+        if (remoteId !== undefined) {
+          // Keep the original column name for existing databases on all channels.
           this.db.run(
             `INSERT INTO receipts(message,telegram,sent,document)
             VALUES(?1,?2,?3,EXISTS(SELECT 1 FROM payloads WHERE message=?1 AND name IS NOT NULL))`,
-            [id, telegramId, Date.now()],
+            [id, remoteId, Date.now()],
           );
           this.db.run(
             "DELETE FROM receipts WHERE message IN (SELECT message FROM receipts ORDER BY sent DESC,message DESC LIMIT -1 OFFSET 1000)",

@@ -1,4 +1,3 @@
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { type QrConnectCredentials, qrConnect } from "@tencent-connect/qqbot-connector";
@@ -11,6 +10,7 @@ import {
 } from "@tencent-connect/qqbot-nodejs";
 import { imageType } from "./attachments";
 import { type Channel, ChannelError, type IncomingBatch, localPeer } from "./channel";
+import { privateAccount } from "./env";
 import type { Inbox } from "./inbox";
 import { downloadMedia, type MediaRequest, mediaUrl } from "./media";
 import { paths } from "./paths";
@@ -29,12 +29,7 @@ function validate(a: Account) {
   return { appId: a.appId, appSecret: a.appSecret, userOpenid: a.userOpenid };
 }
 export function qqAccount(home: string) {
-  const file = paths(home).account("qq");
-  if (!existsSync(file)) return;
-  const info = lstatSync(file);
-  if (!info.isFile() || info.mode & 0o077 || info.uid !== process.getuid?.())
-    throw Error("QQ 凭据权限不安全");
-  return validate(JSON.parse(readFileSync(file, "utf8")));
+  return privateAccount(paths(home).account("qq"), validate);
 }
 function direct(m: QQBotInboundMessage) {
   return (
@@ -63,7 +58,7 @@ export async function verifyPeer(bot: QQBot, signal: AbortSignal, show: (code: s
 }
 export async function loginQQ(home: string) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error("请在交互终端中登录");
-  const previous = qqAccount(home);
+  const { account: previous, save } = qqAccount(home);
   const signal = AbortSignal.timeout(300000);
   console.log("用自己的手机 QQ 扫码，勿分享二维码或验证口令。");
   const [a] = await qrConnect({ signal, source: "pia" });
@@ -83,10 +78,7 @@ export async function loginQQ(home: string) {
       })) !== "YES"
     )
       return;
-    const file = paths(home).account("qq");
-    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(account), { mode: 0o600, flag: "wx" });
-    renameSync(tmp, file);
+    save(account);
     console.log("QQ 已绑定，重启 pia 服务后生效。");
   } finally {
     rl.close();

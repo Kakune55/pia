@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -13,12 +14,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { parse } from "jsonc-parser";
+import type { Update } from "../src/channel";
 import { loadEnv } from "../src/env";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { enterLayout } from "../src/layout";
-import { telegramFile, type Update, waitForPair } from "../src/telegram";
+import { paths } from "../src/paths";
+import { readSettings, setProxy } from "../src/settings";
+import { telegramFile, waitForPair } from "../src/telegram";
 
 let home: string;
 beforeEach(() => {
@@ -90,6 +96,7 @@ test("pia.env is optional, private, literal and loaded before CLI model discover
     OPENAI_API_KEY: "fake-secret",
   });
   expect(credentialPath(home, file)).toBe(true);
+  expect(credentialPath(home, `${file}.test.tmp`)).toBe(true);
   const run = () =>
     Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "model", "list"], {
       env: env(),
@@ -107,7 +114,24 @@ test("pia.env is optional, private, literal and loaded before CLI model discover
   symlinkSync(join(home, "rg"), file);
   expect(() => loadEnv(home, vars)).toThrow("pia.env");
 });
-async function dialog(steps: [string, string][], command = "src/cli.ts", args = ["setup"]) {
+test("proxy edits preserve JSONC and refuse to overwrite a concurrent settings change", () => {
+  const file = join(home, "settings.json");
+  writeFileSync(file, '{\n// keep\n"pia":{"messageDebounce":2},\n}');
+  const initial = readSettings(home);
+  setProxy(initial, "http://127.0.0.1:1234");
+  expect(() => setProxy(initial, "http://127.0.0.1:9876")).toThrow("配置已变化");
+  const current = readSettings(home);
+  expect(current.settings.httpProxy).toBe("http://127.0.0.1:1234");
+  expect(current.raw).toContain("// keep");
+  expect(current.pia.messageDebounce).toBe(2);
+});
+
+async function dialog(
+  steps: [string, string][],
+  command = "src/cli.ts",
+  args = ["setup"],
+  exitCode = 0,
+) {
   const decoder = new TextDecoder();
   let all = "",
     current = "";
@@ -147,7 +171,7 @@ async function dialog(steps: [string, string][], command = "src/cli.ts", args = 
     const code = await proc.exited;
     expect(all).not.toContain("fake-secret");
     expect(steps.map((s) => s[0])).toEqual([]);
-    expect(code).toBe(0);
+    expect(code).toBe(exitCode);
     return all;
   } finally {
     proc.terminal?.close();
@@ -233,6 +257,71 @@ test("terminal model menus search display names, route Worker and thinking chang
     for (const server of servers) server.stop(true);
   }
 }, 30000);
+test("serve resumes three independent sessions, keeps events on Telegram and shuts down cleanly", () => {
+  enterLayout(home).close();
+  const files = paths(home);
+  writeFileSync(
+    files.account("qq"),
+    JSON.stringify({ appId: "123", appSecret: "fake-secret", userOpenid: "owner" }),
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    files.account("wechat"),
+    JSON.stringify({
+      bot: "bot",
+      owner: "owner",
+      token: "fake-secret",
+      base: "https://ilinkai.weixin.qq.com",
+    }),
+    { mode: 0o600 },
+  );
+  mkdirSync(join(home, "extensions"));
+  writeFileSync(
+    join(home, "extensions/faux.ts"),
+    "export default pi => pi.registerProvider(globalThis.testProvider)",
+  );
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }),
+  );
+  const sessions = Object.entries({ Telegram: "telegram-42-72", 微信: "wechat", QQ: "qq" }).map(
+    ([label, dir]) => {
+      const manager = SessionManager.create(join(home, "workspace"), join(home, "sessions", dir));
+      manager.appendMessage(fauxAssistantMessage("earlier"));
+      return `${label} 主会话 ${manager.getSessionId()}`;
+    },
+  );
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", "test/fixtures/channels.ts"], {
+    env: {
+      ...env(),
+      PIA_NO_MCP: "1",
+      PIA_EVENT_PORT: "0",
+      PIA_TELEGRAM_TOKEN: "42:fake-secret",
+      PIA_TELEGRAM_OWNER: "72",
+      PIA_TELEGRAM_OFFSET: "101",
+    },
+    timeout: 10000,
+  });
+  expect(result.stderr.toString()).not.toContain("fake-secret");
+  expect(result.exitCode).toBe(0);
+  const text = result.stdout.toString();
+  expect(text).not.toContain("fake-secret");
+  for (const session of sessions) expect(text).toContain(session);
+  for (const name of ["telegram", "wechat", "qq"] as const) {
+    const db = new Database(files.database(name, 42), { readonly: true });
+    try {
+      expect(db.query("SELECT owner,offset FROM channel").get()).toEqual(
+        name === "telegram" ? { owner: 72, offset: 101 } : { owner: 1, offset: 0 },
+      );
+      expect(!!db.query("SELECT 1 FROM sqlite_schema WHERE name='event_rules'").get()).toBe(
+        name === "telegram",
+      );
+    } finally {
+      db.close();
+    }
+  }
+}, 15000);
+
 test("channel CLI pauses without logging in and unbind archives only the selected channel offline", async () => {
   const run = (...args: string[]) =>
     Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", ...args], {
@@ -431,6 +520,25 @@ test("Ctrl+C exits setup directly", async () => {
   ]);
   expect(text).not.toContain("检测到已有配置");
 });
+
+test("installer distinguishes cancellation from a ready setup and skips configured models", async () => {
+  await dialog([["网络代理（可选）", "\x03"]], "src/cli.ts", ["setup", "--install"], 2);
+  writeFileSync(join(home, "pia.env"), "OPENAI_API_KEY=fake-secret\n", { mode: 0o600 });
+  writeFileSync(join(home, "channels/qq/qq.json"), "{}", { mode: 0o600 });
+  const text = await dialog(
+    [
+      ["检测到已有配置", "\r"],
+      ["网络代理（可选）", "\r"],
+      ["添加聊天渠道", "\r"],
+      ["联网搜索 ·", " \r"],
+      ["启用 MCP", "\r"],
+    ],
+    "src/cli.ts",
+    ["setup", "--install"],
+  );
+  expect(text).not.toContain("现在配置模型");
+  expect(text).toContain("配置完成。");
+}, 15000);
 
 test("search selection masks, cancels, reuses and rotates keys", async () => {
   const run = (move: string, secret: string, last = "\r") =>

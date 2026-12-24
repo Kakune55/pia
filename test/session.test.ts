@@ -17,7 +17,7 @@ import { deliveryTools, prepareAttachments, snapshotExport } from "../src/attach
 import { shellRisk } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { defaults } from "../src/resources";
-import { runTelegram } from "../src/serve";
+import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { Telegram, TelegramError } from "../src/telegram";
 
@@ -197,7 +197,7 @@ test("queued Telegram photos, documents and selected quotes reach the same Pi tu
     "base64",
   );
   try {
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>
@@ -269,7 +269,7 @@ test("download failure does not run a partial instruction, /stop interrupts a do
     let response = "";
     let aborted = false;
     try {
-      await runTelegram(
+      await runChannel(
         {
           async poll(offset, signal) {
             if (stop && offset === 2) {
@@ -334,7 +334,7 @@ test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", 
     );
   });
   try {
-    await runTelegram(
+    await runChannel(
       api,
       42,
       session,
@@ -361,7 +361,7 @@ test("polling reconnects at the durable cursor while queued delivery stays avail
   const sent: string[] = [];
   const controller = new AbortController();
   try {
-    await runTelegram(
+    await runChannel(
       {
         async poll(offset, signal) {
           offsets.push(offset);
@@ -411,7 +411,7 @@ test("damaged snapshots fail without sending bytes or stopping the delivery loop
     writeFileSync(join(inbox.spool, inbox.payload(id)?.snapshot ?? ""), "changed");
     let attempted = false;
     let notice = "";
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>
@@ -456,7 +456,7 @@ test("shutdown cancels a stalled Telegram upload and preserves it for explicit r
       }),
   );
   try {
-    await runTelegram(api, 42, session, inbox, controller.signal);
+    await runChannel(api, 42, session, inbox, controller.signal);
     inbox.close();
     inbox = new Inbox(file, 42);
     expect(inbox.nextOutput()?.body).toContain("未能确认");
@@ -489,7 +489,7 @@ test("busy Telegram user turn consumes a correction exactly once before replying
     },
   ]);
   try {
-    await runTelegram(
+    await runChannel(
       {
         async poll(offset, signal) {
           await entered.promise;
@@ -548,7 +548,7 @@ test("a Pi tool delivers a file to the bound owner, followed by a formatted repl
   const controller = new AbortController();
   const sent: unknown[] = [];
   try {
-    await runTelegram(
+    await runChannel(
       {
         async poll(_, signal) {
           return new Promise<never>((_, reject) =>
@@ -603,7 +603,7 @@ for (const [error, expected] of [
     ]);
     inbox.accept([tg(1, "work")], 0);
     try {
-      await runTelegram(
+      await runChannel(
         {
           poll: async (_, signal) =>
             new Promise<never>((_, reject) =>
@@ -649,7 +649,7 @@ test("a day boundary annotates only the first new turn after reopening", async (
   inbox.accept([tg(1, "today"), tg(2, "/thinking"), tg(3, "same day")], 0);
   let count = 0;
   try {
-    await runTelegram(
+    await runChannel(
       {
         async poll(_, signal) {
           return new Promise((resolve) => signal.addEventListener("abort", () => resolve([])));
@@ -707,7 +707,7 @@ test("Telegram stop and status bypass the busy Pi turn", async () => {
     },
   };
   try {
-    await runTelegram(api, 42, session, inbox, controller.signal);
+    await runChannel(api, 42, session, inbox, controller.signal);
     expect(sent[0]).toMatch(/正在处理消息，已用时 \d+ 秒/);
     expect(sent[1]).toContain("停止");
     expect(sent).toHaveLength(2);

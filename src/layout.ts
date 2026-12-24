@@ -12,8 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { channelNames } from "./channel";
 import { migrateBrowser } from "./mcp";
-import { channelNames, marker, modern, paths, pending, privateDir } from "./paths";
+import { marker, modern, paths, pending, privateDir } from "./paths";
 import { planSettingsMigration } from "./settings";
 
 const stat = (p: string) => lstatSync(p, { throwIfNoEntry: false });

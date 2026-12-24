@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
-import { type ChannelName, channelNames } from "./paths";
+import { type ChannelName, channelNames } from "./channel";
 
 export const debounceHelp = "pia debounce [秒数 | reset]  # 所有聊天渠道，默认 5 秒";
 
@@ -15,7 +15,7 @@ function rawSettings(file: string) {
 }
 
 export const defaultDebounce = 5;
-function validate(seconds: unknown = defaultDebounce) {
+function validateDebounce(seconds: unknown = defaultDebounce) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0 || seconds > 60)
     throw Error("pia.messageDebounce 须为 0 到 60 秒。");
   return seconds;
@@ -25,15 +25,39 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export function readSettings(home: string) {
+function settingsDocument(home: string) {
   const file = join(home, "settings.json");
   const raw = rawSettings(file);
   const errors: ParseError[] = [];
   const settings = parse(raw, errors, { allowTrailingComma: true });
+  return { file, raw, settings, errors };
+}
+
+export function readSettings(home: string) {
+  const { file, raw, settings, errors } = settingsDocument(home);
   if (errors.length || !object(settings)) throw Error("请检查 settings.json 格式。");
   const pia = settings.pia === undefined ? {} : settings.pia;
   if (!object(pia)) throw Error("settings.json 的 pia 必须是对象。");
   return { file, raw, settings, pia };
+}
+
+// Pi's CLI applies httpProxy itself; embedded SDK sessions need the same environment.
+const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
+const inheritedProxy = new Map(proxyKeys.map((key) => [key, process.env[key]]));
+export function applyProxy(home: string) {
+  // Keep read-only CLI commands usable even if unrelated settings need repair.
+  const proxy = settingsDocument(home).settings?.httpProxy;
+  for (const [key, original] of inheritedProxy) {
+    const value = (typeof proxy === "string" && proxy.trim()) || original;
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+export function setProxy(
+  { file, raw }: ReturnType<typeof readSettings>,
+  value: string | undefined,
+) {
+  save(file, raw, edit(raw, ["httpProxy"], value));
 }
 
 export function piaSettings(home: string) {
@@ -95,6 +119,10 @@ export function planSettingsMigration(home: string) {
   }
 }
 
+export function validDebounceInput(value: string) {
+  return /^\d+(?:\.\d{1,3})?$/.test(value) && Number(value) <= 60;
+}
+
 export function debounceCommand(home: string, args: string[]) {
   if (args.length === 1 && args[0] === "--help") return debounceHelp;
   const { file, raw, pia } = readSettings(home);
@@ -103,10 +131,10 @@ export function debounceCommand(home: string, args: string[]) {
   let next = value;
   if (reset) next = undefined;
   else if (args.length) {
-    if (args.length !== 1 || !/^\d+(?:\.\d{1,3})?$/.test(args[0] ?? "")) throw Error(debounceHelp);
+    if (args.length !== 1 || !validDebounceInput(args[0] ?? "")) throw Error(debounceHelp);
     next = Number(args[0]);
   }
-  const seconds = validate(next);
+  const seconds = validateDebounce(next);
   if (args.length && (!reset || value !== undefined)) {
     save(file, raw, edit(raw, ["pia", "messageDebounce"], next));
   }
@@ -114,5 +142,5 @@ export function debounceCommand(home: string, args: string[]) {
 }
 
 export function currentDebounce(home: string) {
-  return validate(piaSettings(home).messageDebounce);
+  return validateDebounce(piaSettings(home).messageDebounce);
 }

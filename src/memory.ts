@@ -5,7 +5,7 @@ import { Type } from "typebox";
 
 const outputLimit = 12000;
 
-export async function searchMemory(cwd: string, terms: string[], signal?: AbortSignal) {
+async function searchMemory(cwd: string, terms: string[], signal?: AbortSignal) {
   const words = [...new Set(terms.map((t) => t.trim()).filter(Boolean))];
   if (!words.length || words.some((t) => /[\r\n\0]/.test(t))) throw Error("需要非空的单行关键词。");
   const paths: string[] = [];

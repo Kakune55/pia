@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { join, relative } from "node:path";
+import { channelNames } from "./channel";
 import { backup, offline } from "./layout";
-import { channelNames, modern, paths } from "./paths";
+import { modern, paths } from "./paths";
 
 const groups = [
   "用量索引（可重建）",

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
-import { runTelegram } from "../src/serve";
+import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
 import { TelegramError } from "../src/telegram";
 
@@ -62,7 +62,7 @@ async function runRound() {
     const stop = new AbortController();
     const sent: string[] = [];
     let refused = false;
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>

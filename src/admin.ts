@@ -1,10 +1,11 @@
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { channelNames } from "./channel";
 import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
 import type { ModelResult } from "./models";
-import { channelNames, modern, paths, pending } from "./paths";
+import { modern, paths, pending } from "./paths";
 import { processStatus } from "./resources";
 import type { TaskManager } from "./tasks";
 import type { Terminal } from "./terminal";

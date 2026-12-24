@@ -1,46 +1,36 @@
 import type { Database } from "bun:sqlite";
-import { randomBytes } from "node:crypto";
-import { existsSync, linkSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { parseEnv } from "node:util";
 import * as ui from "@clack/prompts";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 import { doctor } from "./admin";
-import { channelMenu, channelStates } from "./channel-management";
+import { channelNames } from "./channel";
+import { channelMenu, channelStates, loginChannel } from "./channel-management";
 import { clean } from "./clean";
 import { offerRipgrep } from "./dependencies";
 import { privateEnv } from "./env";
 import { backup, exclusively } from "./layout";
 import { initMcp, McpInstallError, mcpChoices, searchKey } from "./mcp";
-import { modelMenu } from "./menus";
+import { answer, cancelled, modelMenu, SetupError } from "./menus";
 import { addModel } from "./model-wizard";
-import { channelNames, paths } from "./paths";
-import { loginQQ } from "./qq";
-import { applyProxy, storage } from "./resources";
+import { paths } from "./paths";
+import { storage } from "./resources";
 import { prepareHome } from "./session";
-import { currentDebounce, debounceCommand, readSettings } from "./settings";
-import { Telegram, telegramConfig, telegramFile, waitForPair } from "./telegram";
-import { loginWechat } from "./wechat";
+import {
+  applyProxy,
+  currentDebounce,
+  debounceCommand,
+  readSettings,
+  setProxy,
+  validDebounceInput,
+} from "./settings";
 
-const cancelled = Symbol();
-function answer<T>(value: T): Exclude<T, symbol>;
-function answer(value: unknown) {
-  if (typeof value === "symbol") throw cancelled;
-  return value;
-}
-class SetupError extends Error {}
 async function proxy(home: string) {
-  const file = join(home, "settings.json");
-  const raw = existsSync(file) ? readFileSync(file, "utf8") : "{}";
-  const errors: ParseError[] = [];
-  const settings = parse(raw, errors, { allowTrailingComma: true });
-  if (errors.length || !settings || typeof settings !== "object" || Array.isArray(settings))
-    throw new SetupError("请检查 settings.json 格式。");
+  const snapshot = readSettings(home);
   const value = answer(
     await ui.text({
-      message: `网络代理（可选）· 回车${settings.httpProxy ? "保留，输入 off 清除" : "跳过"}`,
+      message: `网络代理（可选）· 回车${snapshot.settings.httpProxy ? "保留，输入 off 清除" : "跳过"}`,
       placeholder: "http://192.168.1.1:7890",
       validate(input) {
         const url = input?.trim();
@@ -51,87 +41,8 @@ async function proxy(home: string) {
     }),
   ).trim();
   if (!value) return;
-  const text = applyEdits(
-    raw,
-    modify(raw, ["httpProxy"], value === "off" ? undefined : value, {
-      formattingOptions: { tabSize: 2, insertSpaces: true },
-    }),
-  );
-  if ((existsSync(file) ? readFileSync(file, "utf8") : "{}") !== raw)
-    throw new SetupError("配置已变化，请重试。");
-  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
-  renameSync(tmp, file);
+  setProxy(snapshot, value === "off" ? undefined : value);
   ui.log.success("代理设置已保存，运行中的服务需重启生效。");
-}
-export async function pair(home: string) {
-  const file = paths(home).account("telegram");
-  const previous = telegramFile(home);
-  const original = previous ? telegramConfig(previous) : undefined;
-  if (original) ui.log.info("只允许更新同一 Bot 的 Token，将保留原用户和对话。请先停服。");
-  else ui.log.warn("请使用新建的专用 Bot。配对会轮询并确认该 Bot 的更新，请先停用其他轮询程序。");
-  const token = answer(
-    await ui.password({
-      message: "BotFather 提供的 Bot Token",
-      validate: (v) => (/^[1-9]\d*:[\w-]+$/.test(v ?? "") ? undefined : "请检查令牌格式"),
-    }),
-  );
-  const api = new Telegram(token);
-  const signal = AbortSignal.timeout(180000);
-  const bot = await api.me(signal);
-  if (original) {
-    if (String(bot.id) !== original.token.split(":")[0])
-      throw new SetupError("Bot 与原绑定不同，请先解除绑定。");
-    if (
-      !answer(
-        await ui.confirm({ message: "确认更新同一 Telegram Bot 的 Token？", initialValue: false }),
-      )
-    )
-      return;
-    const raw = readFileSync(file, "utf8");
-    const updated = raw.replace(
-      /^(\s*(?:export\s+)?PIA_TELEGRAM_TOKEN\s*=\s*)["']?[\w:-]+["']?/m,
-      (_, prefix) => prefix + token,
-    );
-    const tmp = join(home, `.pair-${crypto.randomUUID()}`);
-    if (
-      telegramFile(home)?.PIA_TELEGRAM_TOKEN !== original.token ||
-      parseEnv(updated).PIA_TELEGRAM_TOKEN !== token ||
-      parseEnv(updated).PIA_TELEGRAM_OWNER !== String(original.owner)
-    )
-      throw new SetupError("请检查 telegram.env 格式。");
-    writeFileSync(tmp, updated, { flag: "wx", mode: 0o600 });
-    renameSync(tmp, file);
-    ui.log.success("Token 已更新，重启服务后生效。");
-    return;
-  }
-  if (existsSync(paths(home).database("telegram", bot.id)))
-    throw new SetupError("发现已有 Bot 的聊天数据库，未改绑。请恢复原有 telegram.env。");
-  const code = randomBytes(12).toString("hex");
-  const name = bot.username && /^\w+$/.test(bot.username) ? `@${bot.username}` : `Bot ${bot.id}`;
-  ui.note(`/start ${code}`, `3 分钟内私聊 ${name} 发送以下内容，勿转发`);
-  const { owner, offset } = await waitForPair(api, code, signal);
-  if (
-    !answer(
-      await ui.confirm({
-        message: `确认 Telegram 账号 ${owner} 是本人，并授权其使用本机工具？`,
-        initialValue: false,
-      }),
-    )
-  )
-    return;
-  const tmp = join(home, `.pair-${randomBytes(12).toString("hex")}`);
-  writeFileSync(
-    tmp,
-    `PIA_TELEGRAM_TOKEN=${token}\nPIA_TELEGRAM_OWNER=${owner}\nPIA_TELEGRAM_OFFSET=${offset}\n`,
-    { mode: 0o600, flag: "wx" },
-  );
-  try {
-    linkSync(tmp, file);
-  } finally {
-    unlinkSync(tmp);
-  }
-  ui.log.success("Telegram 已绑定，重启服务后生效。");
 }
 async function channels(home: string, escaped: () => boolean): Promise<void> {
   const options = channelStates(home)
@@ -149,8 +60,7 @@ async function channels(home: string, escaped: () => boolean): Promise<void> {
     }),
   );
   try {
-    for (const name of selected)
-      await (name === "telegram" ? pair : name === "wechat" ? loginWechat : loginQQ)(home);
+    for (const name of selected) await loginChannel(home, name);
   } catch (e) {
     if (e === cancelled && escaped()) return channels(home, escaped);
     throw e;
@@ -231,10 +141,7 @@ export async function mcp(
         required: false,
       })
     : [];
-  if (ui.isCancel(selected)) {
-    if (standalone) return;
-    throw cancelled;
-  }
+  if (ui.isCancel(selected)) return cancel();
   selected.push(...search);
   await save(selected, tokens, section);
   ui.log.success(
@@ -253,20 +160,18 @@ async function hasModel(home: string) {
     await runtime.dispose();
   }
 }
-async function model(home: string, escaped: () => boolean) {
-  const result = await addModel(home, escaped);
-  if (result.ok && !result.text) throw cancelled;
-  if (!result.ok) throw new SetupError(result.text);
+function activeChannels(home: string) {
+  return channelStates(home)
+    .filter((o) => o.bound && !o.paused)
+    .map((o) => o.label);
 }
-async function dashboard(home: string, scope: string | undefined, install: boolean) {
+function dashboard(home: string, scope: string | undefined, install: boolean) {
   const { settings } = readSettings(home);
   const model = [settings.defaultProvider, settings.defaultModel]
     .filter((v) => typeof v === "string")
     .join("/")
     .replace(/[\p{Cc}]/gu, "");
-  const active = channelStates(home)
-    .filter((o) => o.bound && !o.paused)
-    .map((o) => o.label);
+  const active = activeChannels(home);
   let search = "Exa",
     other = "未启用";
   if (existsSync(join(home, "mcp.json"))) {
@@ -303,8 +208,8 @@ async function dashboard(home: string, scope: string | undefined, install: boole
     maxItems: 12,
   });
 }
-export async function setup(home: string, install: boolean, lock: Database) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+export async function setup(home: string, install: boolean, lock: Database | undefined) {
+  if (!lock || !process.stdin.isTTY || !process.stdout.isTTY) {
     console.error("请在私人交互终端运行 pia setup。");
     return 1;
   }
@@ -317,10 +222,11 @@ export async function setup(home: string, install: boolean, lock: Database) {
   };
   process.stdin.on("keypress", keypress);
   try {
+    const files = paths(home);
     let menu =
       ["auth.json", "models.json", "mcp.json", "settings.json"].some((n) =>
         existsSync(join(home, n)),
-      ) || channelNames.some((name) => existsSync(paths(home).account(name)));
+      ) || channelNames.some((name) => existsSync(files.account(name)));
     while (true) {
       const result = await setupRun(home, install, menu, () => pressedEscape, lock);
       if (result !== undefined) return result;
@@ -330,6 +236,100 @@ export async function setup(home: string, install: boolean, lock: Database) {
     process.stdin.off("keypress", keypress);
   }
 }
+async function manage(home: string, action: string, lock: Database) {
+  if (action === "channels") await channelMenu(home, lock);
+  if (action === "model") {
+    applyProxy(home);
+    const result = await modelMenu(home);
+    if (result.text) (result.ok ? ui.log.info : ui.log.error)(result.text);
+  }
+  if (action === "search" || action === "mcp") {
+    applyProxy(home);
+    await mcp(home, false, action);
+  }
+  if (action === "proxy") await proxy(home);
+  if (action === "messages") {
+    const value = answer(
+      await ui.text({
+        message: "连续消息等待秒数 · 0 关闭，默认 5",
+        initialValue: String(currentDebounce(home)),
+        validate: (v) => (!validDebounceInput(v ?? "") ? "请输入 0 到 60 秒" : undefined),
+      }),
+    );
+    ui.log.success(debounceCommand(home, [value]));
+  }
+  if (action === "data") {
+    ui.note(await storage(home), "数据占用");
+    const choice = answer(
+      await ui.select({
+        message: "数据管理 · 备份与清理需要停服",
+        options: [
+          { value: "back", label: "返回" },
+          { value: "backup", label: "创建备份（包含凭据）" },
+          { value: "clean", label: "预览并选择清理内容" },
+        ],
+      }),
+    );
+    if (choice === "backup")
+      ui.log.success(`备份完成：${await exclusively(lock, () => backup(home))}`);
+    if (choice === "clean") await exclusively(lock, () => clean(home, false));
+  }
+}
+
+async function configureService(scope: string, ready: boolean) {
+  const ctl = scope === "user" ? ["systemctl", "--user"] : ["systemctl"];
+  const active = Bun.spawnSync([...ctl, "is-active", "--quiet", "pia.service"]).success;
+  ui.log.info(`后台服务：${active ? "运行中" : "未运行"}`);
+  if (
+    ready &&
+    scope !== "dedicated" &&
+    answer(
+      await ui.confirm({
+        message:
+          scope === "user" ? "登录时自动启动并立即启用服务？" : "开机自动启动并立即启用服务？",
+        initialValue: false,
+      }),
+    )
+  ) {
+    if (!Bun.spawnSync([...ctl, "enable", "--now", "pia.service"], { stderr: "inherit" }).success)
+      throw new SetupError("启用失败，请检查 systemd 权限。");
+    ui.log.success("已启用。已运行的服务不会自动重启。");
+  }
+}
+
+async function initialize(home: string, escaped: () => boolean) {
+  const steps = ["proxy", ...((await hasModel(home)) ? [] : ["model"]), "channels", "mcp"];
+  for (let i = 0; i < steps.length; ) {
+    const step = steps[i];
+    try {
+      if (step === "proxy") await proxy(home);
+      if (step === "model") {
+        applyProxy(home);
+        if (
+          answer(await ui.confirm({ message: "现在配置模型？", active: "配置", inactive: "跳过" }))
+        ) {
+          const result = await addModel(home, escaped);
+          if (!result.ok) throw new SetupError(result.text);
+          if (!result.text) {
+            if (escaped()) continue;
+            throw cancelled;
+          }
+        }
+      }
+      if (step === "channels") await channels(home, escaped);
+      if (step === "mcp") {
+        applyProxy(home);
+        await mcp(home);
+      }
+      i++;
+    } catch (error) {
+      if (error !== cancelled || !escaped() || i === 0) throw error;
+      i--;
+      if (steps[i] === "channels" && channelStates(home).every((item) => item.bound)) i--;
+    }
+  }
+}
+
 async function setupRun(
   home: string,
   install: boolean,
@@ -337,154 +337,38 @@ async function setupRun(
   escaped: () => boolean,
   lock: Database,
 ) {
-  let step = "配置";
+  const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
   let atMenu = menu;
   try {
     prepareHome(home);
-
-    let action = "all";
-    const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
-    if (menu) {
-      action = answer(await dashboard(home, scope, install));
-    }
+    const action = menu ? answer(await dashboard(home, scope, install)) : "all";
     if (action === "quit") {
       ui.outro("设置已结束。");
       return install ? 2 : 0;
     }
     atMenu = false;
-    if (menu && action !== "all" && action !== "doctor" && action !== "service") {
-      step = action;
-      applyProxy(home);
-      if (action === "channels") await channelMenu(home, lock);
-      if (action === "model") {
-        const result = await modelMenu(home);
-        if (result.text) (result.ok ? ui.log.info : ui.log.error)(result.text);
-      }
-      if (action === "search" || action === "mcp") await mcp(home, false, action);
-      if (action === "proxy") await proxy(home);
-      if (action === "messages") {
-        const value = answer(
-          await ui.text({
-            message: "连续消息等待秒数 · 0 关闭，默认 5",
-            initialValue: String(currentDebounce(home)),
-            validate: (v) =>
-              !/^\d+(?:\.\d{1,3})?$/.test(v ?? "") || Number(v) > 60
-                ? "请输入 0 到 60 秒"
-                : undefined,
-          }),
-        );
-        ui.log.success(debounceCommand(home, [value]));
-      }
-      if (action === "data") {
-        ui.note(await storage(home), "数据占用");
-        const choice = answer(
-          await ui.select({
-            message: "数据管理 · 备份与清理需要停服",
-            options: [
-              { value: "back", label: "返回" },
-              { value: "backup", label: "创建备份（包含凭据）" },
-              { value: "clean", label: "预览并选择清理内容" },
-            ],
-          }),
-        );
-        if (choice === "backup")
-          ui.log.success(`备份完成：${await exclusively(lock, () => backup(home))}`);
-        if (choice === "clean") await exclusively(lock, () => clean(home, false));
-      }
+    if (action !== "all" && action !== "doctor" && action !== "service") {
+      await manage(home, action, lock);
       return;
     }
-    if (
-      (action === "all" || action === "doctor") &&
-      !(install && scope === "dedicated") &&
-      !(await offerRipgrep())
-    )
+    if (action !== "service" && !(install && scope === "dedicated") && !(await offerRipgrep()))
       throw cancelled;
     if (action === "doctor") {
       ui.note((await doctor(home)).text, "环境检查");
-      if (menu && !install) return;
+      if (!install) return;
       ui.outro("检查结束。");
-      return install ? 2 : 0;
+      return 2;
     }
-    const steps =
-      action === "all"
-        ? ["proxy", ...((await hasModel(home)) ? [] : ["model"]), "channels", "mcp"]
-        : [action];
-    for (let i = 0; i < steps.length; ) {
-      try {
-        if (steps[i] === "model" || steps[i] === "channels") applyProxy(home);
-        switch (steps[i]) {
-          case "proxy":
-            step = "网络代理";
-            await proxy(home);
-            break;
-          case "model":
-            step = "模型";
-            if (
-              action === "model" ||
-              answer(
-                await ui.confirm({ message: "现在配置模型？", active: "配置", inactive: "跳过" }),
-              )
-            ) {
-              try {
-                await model(home, escaped);
-              } catch (e) {
-                if (action === "all" && e === cancelled && escaped()) continue;
-                throw e;
-              }
-            }
-            break;
-          case "channels":
-            step = "聊天渠道";
-            await channels(home, escaped);
-            break;
-          case "mcp":
-            step = "MCP";
-            await mcp(home);
-            break;
-        }
-        i++;
-      } catch (e) {
-        if (e !== cancelled || !escaped() || i === 0) throw e;
-        i--;
-        if (steps[i] === "channels" && channelStates(home).every((item) => item.bound)) {
-          if (i === 0) throw e;
-          i--;
-        }
-      }
-    }
-    step = "配置检查";
-    const names = channelStates(home)
-      .filter((o) => o.bound && !o.paused)
-      .map((o) => o.label);
+    if (action === "all") await initialize(home, escaped);
+    const names = activeChannels(home);
     const available = await hasModel(home);
     ui.log.info(
       `本地模型：${available ? "可用" : "未发现可用模型"} · 已配置渠道：${names.join("、") || "无"}`,
     );
     const ready = available && names.length > 0;
-    if (!install && action === "service" && scope) {
-      const ctl = scope === "user" ? ["systemctl", "--user"] : ["systemctl"];
-      const active = Bun.spawnSync([...ctl, "is-active", "--quiet", "pia.service"]).success;
-      ui.log.info(`后台服务：${active ? "运行中" : "未运行"}`);
-      if (
-        ready &&
-        scope !== "dedicated" &&
-        answer(
-          await ui.confirm({
-            message:
-              scope === "user" ? "登录时自动启动并立即启用服务？" : "开机自动启动并立即启用服务？",
-            initialValue: false,
-          }),
-        )
-      ) {
-        if (
-          !Bun.spawnSync([...ctl, "enable", "--now", "pia.service"], { stderr: "inherit" }).success
-        )
-          throw new SetupError("启用失败，请检查 systemd 权限。");
-        ui.log.success("已启用。已运行的服务不会自动重启。");
-      }
-    }
+    if (action === "service" && scope) await configureService(scope, ready);
     if (menu && !install) return;
-    if (!install && ready && (action !== "service" || scope === "dedicated")) {
+    if (!install && ready) {
       ui.log.info(
         scope
           ? `请${scope === "dedicated" ? "以管理员身份" : ""}启用服务：systemctl ${scope === "user" ? "--user " : ""}enable --now pia。新增渠道需在空闲时重启服务。`
@@ -495,25 +379,21 @@ async function setupRun(
     return install && !ready ? 2 : 0;
   } catch (e) {
     if (e === cancelled) {
-      if (!atMenu && escaped()) return undefined;
+      if (!atMenu && escaped()) return;
       ui.cancel("已取消，已保存的步骤保留。");
       return install ? 2 : 0;
     }
+    const message =
+      e instanceof SetupError ||
+      e instanceof McpInstallError ||
+      (e instanceof Error && e.message.startsWith("请先停止"))
+        ? e.message
+        : "设置未完成，请检查服务状态、配置、权限和网络。";
     if (menu && !atMenu && !install) {
-      ui.log.error(
-        e instanceof SetupError ||
-          e instanceof McpInstallError ||
-          (e instanceof Error && e.message.startsWith("请先停止"))
-          ? e.message
-          : "操作未完成，请检查服务状态、配置、权限和网络。",
-      );
+      ui.log.error(message);
       return;
     }
-    ui.cancel(
-      e instanceof SetupError || e instanceof McpInstallError
-        ? e.message
-        : `${step}设置未完成，请检查文件权限、配置和网络后重试。`,
-    );
+    ui.cancel(message);
     return 1;
   }
 }

@@ -3,8 +3,6 @@ import { privateEnv } from "./env";
 import type { Entity } from "./format";
 import { paths } from "./paths";
 
-export type { Attachment, Update } from "./channel";
-
 export function telegramFile(home: string) {
   return privateEnv(paths(home).channel("telegram"), "telegram.env");
 }

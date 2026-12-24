@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@clack/prompts": "1.9.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@tencent-connect/qqbot-connector": "1.2.0",
@@ -23,7 +24,6 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
-    "@earendil-works/pi-ai": "1.11.0",
     "@types/bun": "1.5.0",
     "@types/qrcode-terminal": "0.12.2",
     "typescript": "7.1.2"

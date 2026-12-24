@@ -13,10 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareAttachments, snapshotExport } from "../src/attachments";
+import type { Update } from "../src/channel";
 import { formatReply } from "../src/format";
 import { Inbox } from "../src/inbox";
-import { telegramRead } from "../src/serve";
-import { Telegram, TelegramError, telegramConfig, type Update } from "../src/telegram";
+import { channelRead } from "../src/serve";
+import { Telegram, TelegramError, telegramConfig } from "../src/telegram";
 import { collect } from "./collect";
 
 const owner = 7123456789;
@@ -652,18 +653,18 @@ test("Telegram downloads use the proxy, bound streaming size and hide token-bear
 test("startup retries transient failures, respects shutdown and surfaces invalid credentials", async () => {
   const controller = new AbortController();
   let tries = 0;
-  const result = await telegramRead("getMe", controller.signal, async () => {
+  const result = await channelRead("getMe", controller.signal, async () => {
     if (++tries === 1) throw new TelegramError(0, 0, "timeout");
     return { id: 42 };
   });
   expect(result).toEqual({ id: 42 });
   expect(tries).toBe(2);
   await expect(
-    telegramRead("getMe", controller.signal, async () => {
+    channelRead("getMe", controller.signal, async () => {
       throw new TelegramError(401);
     }),
   ).rejects.toThrow("401");
-  const waiting = telegramRead("getMe", controller.signal, async () => {
+  const waiting = channelRead("getMe", controller.signal, async () => {
     throw new TelegramError(429, 60);
   });
   await Promise.resolve();

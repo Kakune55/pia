@@ -1,12 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import {
-  createWriteStream,
-  existsSync,
-  lstatSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { createWriteStream } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -15,6 +8,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import qr from "qrcode-terminal";
 import { imageType } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
+import { privateAccount } from "./env";
 import type { Inbox } from "./inbox";
 import { downloadMedia, mediaUrl } from "./media";
 import { paths } from "./paths";
@@ -134,13 +128,8 @@ function validate(a: Account) {
   return { ...a, base: endpoint(a.base) };
 }
 
-export function wechatAccount(home: string): Account | undefined {
-  const file = paths(home).account("wechat");
-  if (!existsSync(file)) return;
-  const info = lstatSync(file);
-  if (!info.isFile() || info.mode & 0o077 || info.uid !== process.getuid?.())
-    throw Error("微信凭据权限不安全");
-  return validate(JSON.parse(readFileSync(file, "utf8")));
+export function wechatAccount(home: string) {
+  return privateAccount(paths(home).account("wechat"), validate);
 }
 
 export async function pairWechat(
@@ -212,7 +201,7 @@ export function displayWechatQr(url: string, display: (code: string) => void = c
 
 export async function loginWechat(home: string) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error("请在交互终端中登录");
-  const previous = wechatAccount(home);
+  const { account: previous, save } = wechatAccount(home);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const signal = AbortSignal.timeout(300000);
@@ -233,10 +222,7 @@ export async function loginWechat(home: string) {
       })) !== "YES"
     )
       return;
-    const file = paths(home).account("wechat");
-    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(account), { mode: 0o600, flag: "wx" });
-    renameSync(tmp, file);
+    save(account);
     console.log("微信已绑定，重启 pia 服务后生效。");
   } finally {
     rl.close();
@@ -247,7 +233,6 @@ const base_info = { channel_version: version, bot_agent: "pia/1.0" };
 
 // One verified peer per database. These numeric IDs are local queue positions,
 // never WeChat identity or delivery evidence.
-export { localPeer };
 export class Wechat implements Channel {
   constructor(
     private inbox: Inbox,

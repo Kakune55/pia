@@ -1,24 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { lstat, readdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
-import { parse } from "jsonc-parser";
 import { piaSettings } from "./settings";
 
 export const MiB = 1024 * 1024;
 
-// Pi's CLI applies httpProxy itself; embedded SDK sessions need the same environment.
-const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
-const inheritedProxy = new Map(proxyKeys.map((key) => [key, process.env[key]]));
-export function applyProxy(home: string) {
-  const file = join(home, "settings.json");
-  if (!existsSync(file)) return;
-  const proxy = parse(readFileSync(file, "utf8"), [], { allowTrailingComma: true })?.httpProxy;
-  for (const [key, original] of inheritedProxy) {
-    const value = (typeof proxy === "string" && proxy.trim()) || original;
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-}
 export const defaults = {
   maxReceiveMiB: 20,
   maxSendMiB: 20,
@@ -62,7 +48,7 @@ export async function requireSpace(dir: string, bytes: number, reserveMiB: numbe
 }
 
 const release = join(import.meta.dir, "../VERSION");
-const version =
+export const version =
   process.env.PIA_VERSION ??
   (existsSync(release) ? readFileSync(release, "utf8").trim() : "source");
 export function processStatus() {

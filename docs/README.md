@@ -7,7 +7,7 @@
 | 想做什么 | 从这里开始 |
 | --- | --- |
 | 连接模型供应商、切换当前对话或后台任务的模型 | [模型配置与切换](models.md) |
-| 开关 Exa 搜索、查询技术文档、添加 MCP 服务 | [联网搜索与 MCP](mcp.md) |
+| 管理 Exa、Tavily、Brave Search，查询技术文档，添加 MCP 服务 | [联网搜索与 MCP](mcp.md) |
 | 设置工作目录、修改长期记忆、添加技能 | [本地配置与扩展](setup.md) · [运行权限](setup.md#运行权限) |
 | 让 pia 在手机上回复我 | [Telegram](channels.md#telegram) · [微信](channels.md#微信) · [QQ](channels.md#qq) |
 | 交代后台工作、补充要求、找回以前的结果 | [私聊命令与后台任务](tasks.md) |

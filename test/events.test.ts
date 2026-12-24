@@ -7,7 +7,7 @@ import { emit, inspect, startAdmin } from "../src/admin";
 import { eventTools } from "../src/event-tools";
 import { Events, eventReport, startWebhook } from "../src/events";
 import { Inbox } from "../src/inbox";
-import { runTelegram } from "../src/serve";
+import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
 import { Terminal } from "../src/terminal";
@@ -277,7 +277,7 @@ test("busy assistant receives the event separately and untrusted data cannot man
   ]);
   try {
     await runtime.session.bindExtensions({});
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>

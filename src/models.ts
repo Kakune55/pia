@@ -11,6 +11,7 @@ import {
   ModelRuntime,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { channelNames } from "./channel";
 import type { Inbox } from "./inbox";
 import { readMcp } from "./mcp";
 
@@ -20,14 +21,15 @@ const missing =
   "未找到可用模型。请用 /model list 查看完整 ID，并在终端检查 /login 和 models.json。";
 const help =
   "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | worker auto]，/thinking [等级]";
+const channelOption = `[--channel ${channelNames.join("|")}]`;
 export const modelUsage = `  pia model                     # 交互管理；use、default、refresh 可省略目标搜索选择
   pia model add
   pia model list [关键词]
   pia model refresh <供应商>
   pia model default <供应商/模型>
-  pia model status [--channel telegram|wechat|qq]
-  pia model use <供应商/模型> [--role assistant|worker] [--channel telegram|wechat|qq]
-  pia model thinking [等级] [--channel telegram|wechat|qq]
+  pia model status ${channelOption}
+  pia model use <供应商/模型> [--role assistant|worker] ${channelOption}
+  pia model thinking [等级] ${channelOption}
   Worker 可用 auto 恢复默认。状态按渠道显示，多渠道切换请指定 --channel。`;
 
 function matchesModel(m: Model, search: string) {

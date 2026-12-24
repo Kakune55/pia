@@ -13,8 +13,8 @@ import {
   reloadChannels,
   requestModel,
 } from "./admin";
+import { channelLabels, isChannelName } from "./channel";
 import {
-  channelLabels,
   channelMenu,
   channelQueries,
   channelStates,
@@ -24,12 +24,11 @@ import {
 import { backup, enterLayout, layoutLock, migrate } from "./layout";
 import { initMcp, McpInstallError, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
-import { channelNames, pending } from "./paths";
-
-import { applyProxy, storage } from "./resources";
+import { pending } from "./paths";
+import { storage, version } from "./resources";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
-import { debounceCommand, debounceHelp } from "./settings";
+import { applyProxy, debounceCommand, debounceHelp } from "./settings";
 import { usageCommand, usageHelp } from "./usage";
 import { savePrintUsage } from "./usage-index";
 
@@ -37,12 +36,17 @@ const args = Bun.argv.slice(2);
 const interactive = process.stdin.isTTY && process.stdout.isTTY;
 const home = process.env.PI_CODING_AGENT_DIR as string;
 const action = args[0] ?? "";
+const local = args.length === 0 && interactive;
+const serving = action === "serve" && args.length === 1;
+const prompt = action === "-p" && args.length === 2 && args[1]?.trim() ? args[1] : undefined;
+const sessionCommand = local || serving || !!prompt;
+const setupCommand =
+  action === "setup" && (args.length === 1 || (args.length === 2 && args[1] === "--install"));
 const maintenance = ["backup", "clean", "migrate"].includes(action);
 const maintenanceHelp = "pia backup | clean [--dry-run] | migrate（请先停服并退出本地会话）";
-let activeLock: ReturnType<typeof enterLayout> | undefined;
+let setupLock: ReturnType<typeof enterLayout> | undefined;
 function acquire(init: boolean) {
   const lock = init ? enterLayout(home) : layoutLock(home, false);
-  activeLock = lock;
   process.once("exit", () => lock.close());
   return lock;
 }
@@ -70,12 +74,10 @@ try {
     }
     process.exit(0);
   }
-  if (
-    (!action && interactive) ||
-    (action === "serve" && args.length === 1) ||
+  if (setupCommand && interactive) setupLock = acquire(true);
+  else if (
+    sessionCommand ||
     (action === "debounce" && args[1] !== "--help") ||
-    (action === "setup" && (args.length === 1 || args[1] === "--install") && interactive) ||
-    (action === "-p" && args.length === 2 && args[1]?.trim()) ||
     (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
   ) {
     acquire(true);
@@ -87,9 +89,8 @@ try {
   console.error("pia:", error instanceof Error ? error.message : "目录维护失败。");
   process.exit(1);
 }
-if (!args.length || ["serve", "-p", "model", "channel", "mcp"].includes(args[0] ?? ""))
-  applyProxy(home);
-if (args[0] !== "serve") {
+if (sessionCommand || action === "model" || action === "mcp") applyProxy(home);
+if (!serving) {
   delete process.env.PIA_TELEGRAM_TOKEN;
   delete process.env.PIA_TELEGRAM_PROXY;
 }
@@ -125,7 +126,7 @@ async function modelCLI(args: string[]) {
     (role !== undefined && (action !== "use" || !["assistant", "worker"].includes(role)))
   )
     return usage;
-  if (channel !== undefined && !["qq", "wechat", "telegram"].includes(channel)) return usage;
+  if (channel !== undefined && !isChannelName(channel)) return usage;
   if (
     interactive &&
     !id &&
@@ -140,145 +141,17 @@ async function modelCLI(args: string[]) {
     prepareHome(home);
     return catalog(home, action, id);
   }
-  const name = channel;
   let command: string;
   if (action === "use" && id && (id.includes("/") || (role === "worker" && id === "auto")))
     command = `/model ${role === "worker" ? "worker " : ""}${id}`;
   else if (action === "status" && !id) command = "/model status";
   else if (action === "thinking") command = id ? `/thinking ${id}` : "/thinking";
   else return usage;
-  if (!name) return queryChannels(home, command);
-  return requestModel({ home, name }, command);
+  return channel ? requestModel({ home, name: channel }, command) : queryChannels(home, command);
 }
-if (
-  process.env.PIA_NO_MCP !== "1" &&
-  ((!args.length && process.stdin.isTTY && process.stdout.isTTY) ||
-    (args.length === 1 && args[0] === "serve") ||
-    (args.length === 2 && args[0] === "-p"))
-) {
-  prepareHome(home);
-  try {
-    initMcp(home);
-  } catch {
-    console.warn("pia: 无法初始化 MCP，继续启动。");
-  }
-}
-if (args[0] === "--version") {
-  const version = Bun.file(join(import.meta.dir, "../VERSION"));
-  const release = (await version.exists()) ? (await version.text()).trim() : "source";
-  console.log(`pia ${process.env.PIA_VERSION ?? release}`);
-} else if (action === "debounce") {
-  try {
-    console.log(debounceCommand(home, args.slice(1)));
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : debounceHelp);
-    process.exitCode = 1;
-  }
-} else if (args[0] === "usage") {
-  const result = await usageCommand(home, args.slice(1));
-  if (result.ok) console.log(result.text);
-  else {
-    console.error(result.text);
-    process.exitCode = 1;
-  }
-} else if (args.length === 1 && args[0] === "storage") {
-  try {
-    console.log(await storage(home));
-  } catch {
-    console.error("无法统计 pia 数据目录，请检查 PIA_HOME 和读取权限。");
-    process.exitCode = 1;
-  }
-} else if (args[0] === "update") {
-  console.error("请使用新版安装入口运行 pia update。源码目录请使用 Git 更新。");
-  process.exitCode = 1;
-} else if (args[0] === "completion") {
-  const shell = args[1];
-  if (args.length === 2 && (shell === "bash" || shell === "zsh" || shell === "fish")) {
-    process.stdout.write(
-      await Bun.file(
-        join(import.meta.dir, "completions", shell === "fish" ? "pia.fish" : "pia.sh"),
-      ).text(),
-    );
-  } else {
-    console.error("用法：pia completion bash|zsh|fish");
-    process.exitCode = 1;
-  }
-} else if (args[0] === "__complete") {
-  // Only opaque, shell-safe identifiers leave the process. Never print diagnostics on Tab.
-  try {
-    const kind = args[1];
-    const names =
-      kind === "models"
-        ? await modelIds(home)
-        : kind === "enable" || kind === "disable" || kind === "remove"
-          ? mcpChoices(home)
-              .options.filter((item) =>
-                kind === "remove" ? !item.virtual : item.enabled === (kind === "disable"),
-              )
-              .map((item) => item.value)
-          : [];
-    for (const name of names) if (/^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]*$/.test(name)) console.log(name);
-  } catch {
-    process.exitCode = 1;
-  }
-} else if (
-  args[0] === "--confirm-uninstall" &&
-  args.length === 2 &&
-  args[1] &&
-  process.env.PIA_SERVICE_SCOPE
-) {
-  const { confirmUninstall } = await import("./setup");
-  process.exitCode = await confirmUninstall(args[1]);
-} else if (args[0] === "uninstall") {
-  console.error("请通过安装后的 pia uninstall 卸载。旧版入口需先用原账户更新安装脚本。");
-  process.exitCode = 1;
-} else if (
-  args[0] === "setup" &&
-  (args.length === 1 || (args.length === 2 && args[1] === "--install"))
-) {
-  const { setup } = await import("./setup");
-  if (!activeLock) {
-    console.error("请在私人交互终端运行 pia setup。");
-    process.exitCode = 1;
-  } else process.exitCode = await setup(home, args[1] === "--install", activeLock);
-} else if (args[0] === "mcp" && args.length === 1 && interactive) {
-  prepareHome(home);
-  try {
-    await (await import("./setup")).mcp(home, true);
-  } catch (error) {
-    console.error(
-      error instanceof McpInstallError
-        ? error.message
-        : "无法管理 MCP，请检查 mcp.json 和目录权限。",
-    );
-    process.exitCode = 1;
-  }
-} else if (args[0] === "mcp" || (args[0] === "reload" && args.length === 1)) {
-  if (args[0] === "mcp") prepareHome(home);
-  const result =
-    args[0] === "reload" ? await reloadChannels(home) : await mcpCLI(home, args.slice(1));
-  if (result.ok) console.log(result.text);
-  else {
-    console.error(result.text);
-    process.exitCode = 1;
-  }
-} else if (args[0] === "model") {
-  try {
-    const result = await modelCLI(args.slice(1));
-    if (result.ok) {
-      if (result.text) console.log(result.text);
-    } else {
-      console.error(result.text);
-      process.exitCode = 1;
-    }
-  } catch {
-    console.error(
-      "无法确认模型设置。请检查模型配置、渠道服务和 PIA_HOME，用 pia model status 核对。",
-    );
-    process.exitCode = 1;
-  }
-} else if (args[0] === "channel") {
-  const name = channelNames.find((n) => n === args[1]);
+
+async function channelCLI() {
+  const name = args[1] && isChannelName(args[1]) ? args[1] : undefined;
   const action = args[2] ?? "";
   try {
     if (args.length === 2 && args[1] === "list") {
@@ -322,7 +195,117 @@ if (args[0] === "--version") {
       process.exitCode = 1;
     }
   }
-} else if (args[0] === "emit" && args[1] && args[2] && args.length <= 4) {
+}
+
+function report(result: { ok: boolean; text: string }) {
+  if (!result.ok) {
+    console.error(result.text);
+    process.exitCode = 1;
+  } else if (result.text) console.log(result.text);
+}
+
+if (sessionCommand && process.env.PIA_NO_MCP !== "1") {
+  prepareHome(home);
+  try {
+    initMcp(home);
+  } catch {
+    console.warn("pia: 无法初始化 MCP，继续启动。");
+  }
+}
+if (action === "--version") {
+  console.log(`pia ${version}`);
+} else if (action === "debounce") {
+  try {
+    console.log(debounceCommand(home, args.slice(1)));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : debounceHelp);
+    process.exitCode = 1;
+  }
+} else if (action === "usage") {
+  report(await usageCommand(home, args.slice(1)));
+} else if (args.length === 1 && action === "storage") {
+  try {
+    console.log(await storage(home));
+  } catch {
+    console.error("无法统计 pia 数据目录，请检查 PIA_HOME 和读取权限。");
+    process.exitCode = 1;
+  }
+} else if (action === "update") {
+  console.error("请使用新版安装入口运行 pia update。源码目录请使用 Git 更新。");
+  process.exitCode = 1;
+} else if (action === "completion") {
+  const shell = args[1];
+  if (args.length === 2 && (shell === "bash" || shell === "zsh" || shell === "fish")) {
+    process.stdout.write(
+      await Bun.file(
+        join(import.meta.dir, "completions", shell === "fish" ? "pia.fish" : "pia.sh"),
+      ).text(),
+    );
+  } else {
+    console.error("用法：pia completion bash|zsh|fish");
+    process.exitCode = 1;
+  }
+} else if (action === "__complete") {
+  // Only opaque, shell-safe identifiers leave the process. Never print diagnostics on Tab.
+  try {
+    const kind = args[1];
+    const names =
+      kind === "models"
+        ? await modelIds(home)
+        : kind === "enable" || kind === "disable" || kind === "remove"
+          ? mcpChoices(home)
+              .options.filter((item) =>
+                kind === "remove" ? !item.virtual : item.enabled === (kind === "disable"),
+              )
+              .map((item) => item.value)
+          : [];
+    for (const name of names) if (/^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]*$/.test(name)) console.log(name);
+  } catch {
+    process.exitCode = 1;
+  }
+} else if (
+  action === "--confirm-uninstall" &&
+  args.length === 2 &&
+  args[1] &&
+  process.env.PIA_SERVICE_SCOPE
+) {
+  const { confirmUninstall } = await import("./setup");
+  process.exitCode = await confirmUninstall(args[1]);
+} else if (action === "uninstall") {
+  console.error("请通过安装后的 pia uninstall 卸载。旧版入口需先用原账户更新安装脚本。");
+  process.exitCode = 1;
+} else if (setupCommand) {
+  const { setup } = await import("./setup");
+  process.exitCode = await setup(home, args[1] === "--install", setupLock);
+} else if (action === "mcp" && args.length === 1 && interactive) {
+  prepareHome(home);
+  try {
+    await (await import("./setup")).mcp(home, true);
+  } catch (error) {
+    console.error(
+      error instanceof McpInstallError
+        ? error.message
+        : "无法管理 MCP，请检查 mcp.json 和目录权限。",
+    );
+    process.exitCode = 1;
+  }
+} else if (action === "mcp") {
+  prepareHome(home);
+  report(await mcpCLI(home, args.slice(1)));
+} else if (action === "reload" && args.length === 1) {
+  report(await reloadChannels(home));
+} else if (action === "model") {
+  try {
+    report(await modelCLI(args.slice(1)));
+  } catch {
+    console.error(
+      "无法确认模型设置。请检查模型配置、渠道服务和 PIA_HOME，用 pia model status 核对。",
+    );
+    process.exitCode = 1;
+  }
+} else if (action === "channel") {
+  await channelCLI();
+} else if (action === "emit" && args[1] && args[2] && args.length <= 4) {
   try {
     console.log(await emit(home, args[1], args[2], args[3]));
   } catch (error) {
@@ -334,25 +317,19 @@ if (args[0] === "--version") {
     );
     process.exitCode = 1;
   }
-} else if (args.length === 1 && args[0] && queries.includes(args[0])) {
+} else if (args.length === 1 && queries.includes(action)) {
   try {
-    if (channelQueries.includes(args[0])) {
-      const result = await queryChannels(home, args[0]);
-      if (result.ok) console.log(result.text);
-      else {
-        console.error(result.text);
-        process.exitCode = 1;
-      }
-    } else console.log(await inspect(home, args[0]));
+    if (channelQueries.includes(action)) report(await queryChannels(home, action));
+    else console.log(await inspect(home, action));
   } catch {
     console.error("无法连接 pia 服务，请检查 PIA_HOME 并运行 pia doctor。");
     process.exitCode = 1;
   }
-} else if (args.length === 1 && args[0] === "doctor") {
-  const report = await doctor(home);
-  console.log(report.text);
-  if (!report.ok) process.exitCode = 1;
-} else if (args[0] === "logs" && (args.length === 1 || (args.length === 2 && args[1] === "-f"))) {
+} else if (args.length === 1 && action === "doctor") {
+  const result = await doctor(home);
+  console.log(result.text);
+  if (!result.ok) process.exitCode = 1;
+} else if (action === "logs" && (args.length === 1 || (args.length === 2 && args[1] === "-f"))) {
   const journal = Bun.which("journalctl");
   if (!journal) {
     console.error("pia logs 需要 systemd journalctl。");
@@ -375,7 +352,7 @@ if (args[0] === "--version") {
     );
     process.exitCode = await child.exited;
   }
-} else if (args.length === 1 && args[0] === "serve") {
+} else if (serving) {
   const controller = new AbortController();
   process.once("SIGINT", () => controller.abort());
   process.once("SIGTERM", () => controller.abort());
@@ -387,7 +364,7 @@ if (args[0] === "--version") {
       process.exitCode = 1;
     }
   }
-} else if (args[0] === "-p" && args.length === 2 && args[1]?.trim()) {
+} else if (prompt) {
   const { cwd } = prepareHome(home);
   process.chdir(cwd);
   const runtime = await openRuntime({
@@ -399,7 +376,7 @@ if (args[0] === "--version") {
     const { session } = runtime;
     await session.bindExtensions({});
     if (!session.model) throw Error("No model available. Configure /login and /model in the TUI.");
-    await session.prompt(args[1], { expandPromptTemplates: false });
+    await session.prompt(prompt, { expandPromptTemplates: false });
     const last = session.messages.at(-1);
     if (last?.role !== "assistant" || last.stopReason !== "stop")
       throw Error("Model turn did not finish.");
@@ -415,7 +392,7 @@ if (args[0] === "--version") {
     }
     await runtime.dispose();
   }
-} else if (!args.length && process.stdin.isTTY && process.stdout.isTTY) {
+} else if (local) {
   const manager = localSession(home);
   process.chdir(manager.getCwd());
   const runtime = await openRuntime({ home, role: "assistant", manager });
@@ -453,5 +430,5 @@ ${mcpUsage}
   ${maintenanceHelp}
   pia --version | update [--check | vX.Y.Z] | uninstall`,
   );
-  process.exitCode = args[0] === "--help" ? 0 : 1;
+  process.exitCode = action === "--help" ? 0 : 1;
 }

@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../../src/inbox";
-import { runTelegram } from "../../src/serve";
+import { runChannel } from "../../src/serve";
 import { localSession, openRuntime, prepareHome } from "../../src/session";
 import { TaskManager } from "../../src/tasks";
 
@@ -25,7 +25,7 @@ if (point === "delivery") {
   });
   await runtime.session.bindExtensions({});
   inbox.notify("one reply");
-  await runTelegram(
+  await runChannel(
     {
       poll: async () => new Promise<never>(() => {}),
       async send(_, body) {

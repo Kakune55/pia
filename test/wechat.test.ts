@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { prepareAttachments } from "../src/attachments";
+import { localPeer } from "../src/channel";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
-import { displayWechatQr, localPeer, pairWechat, Wechat, wechatAccount } from "../src/wechat";
+import { displayWechatQr, pairWechat, Wechat, wechatAccount } from "../src/wechat";
 import { collect } from "./collect";
 
 const account = {
@@ -93,7 +94,7 @@ test("QR pairing uses the verified scanner and rejects untrusted credential dest
   }
   const file = join(home, "wechat.json");
   writeFileSync(file, JSON.stringify(account), { mode: 0o600 });
-  expect(wechatAccount(home)).toEqual(account);
+  expect(wechatAccount(home).account).toEqual(account);
   expect(credentialPath(home, file)).toBe(true);
   expect(credentialPath(home, join(home, "wechat.sqlite"))).toBe(true);
   chmodSync(file, 0o644);

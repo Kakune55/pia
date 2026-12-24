@@ -1,6 +1,6 @@
 # 开发与验证
 
-在仓库根目录执行 `bun install --frozen-lockfile` 安装开发依赖。开发约定见 [AGENTS.md](../AGENTS.md)。
+在仓库根目录执行 `bun install --frozen-lockfile` 安装开发依赖。完整测试需要 Bash、Zsh 和 Fish 来验证命令补全。开发约定见 [AGENTS.md](../AGENTS.md)。
 
 ## 离线检查
 
@@ -10,6 +10,8 @@ bun test
 ```
 
 离线测试使用 Pi 自带的脚本化模型运行真实 SDK，覆盖角色提示词、资源隔离、并发会话、运行中插入指令、结果唤醒、工具调用、恢复与分叉。Telegram 测试使用模拟 HTTP 响应和临时 SQLite，覆盖身份校验、聚合、中断和重启。微信使用模拟 HTTP 请求，QQ 使用本机模拟网关测试 WebSocket 续连和收发。测试不需要 API Key 或 Bot 令牌，也不评估真实模型的委派判断。
+
+`bun test test/setup.test.ts -t 'serve resumes'` 在同一个子进程中启动三个模拟渠道，通过管理套接字核对各自恢复的 Pi 会话 ID，退出后检查数据库绑定、游标和事件表。
 
 `bun test test/crash.test.ts` 在临时目录创建独立子进程，在文件写入、Worker 结果提交和模拟 Telegram 发送三个时点分别强制退出，重开数据库两次核对。`PIA_LONG_TEST=1 bun test test/terminal.test.ts -t 'Telegram Bash returns'` 用 120 秒的真实命令验证中途聊天、部分输出与完成通知。
 

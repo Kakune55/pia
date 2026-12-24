@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
 import { scheduleTools } from "../src/schedules";
-import { runTelegram } from "../src/serve";
+import { runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { assistantTools } from "../src/task-tools";
 import { TaskManager } from "../src/tasks";
@@ -612,7 +612,7 @@ test("a requested timed worker runs without a second confirmation and reports on
   worker.setResponses([tool("task_complete", { summary: "review complete" })]);
   try {
     await runtime.session.bindExtensions({});
-    await runTelegram(
+    await runChannel(
       {
         async poll(_, signal) {
           return new Promise<never>((_, reject) =>
@@ -700,7 +700,7 @@ test("a timer created during a busy turn wakes delivery; a queued check waits fo
       ],
       0,
     );
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>
@@ -774,7 +774,7 @@ test("Telegram user gets an immediate response and a later assistant-authored re
       ],
       0,
     );
-    await runTelegram(
+    await runChannel(
       {
         poll: async (_, signal) =>
           new Promise<never>((_, reject) =>
