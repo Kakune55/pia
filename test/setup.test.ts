@@ -64,7 +64,7 @@ test("debounce CLI reads, validates and resets without losing unrelated settings
   expect(run().stdout.toString()).toContain("不等待");
   expect(run("reset").success).toBe(true);
   expect(run().stdout.toString()).toContain("末条消息后等 5 秒");
-  writeFileSync(file, '{"messageDebounce":{"seconds":12}}');
+  writeFileSync(file, "{}");
   expect(run("3").success).toBe(true);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ pia: { messageDebounce: 3 } });
   writeFileSync(file, '{"pia":false}');

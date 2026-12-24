@@ -70,4 +70,4 @@ description: 用户要求汇总当天笔记时使用
 }
 ```
 
-旧版顶层的 `messageDebounce.seconds`、`attachments` 和 `checkForUpdates` 仍可读取。每项优先使用 `pia` 下的配置；其中 `attachments` 整组取用。`pia debounce` 修改等待时间时会改写为新格式。附件和更新检查设置在重启服务后生效。
+升级后首次启动会将旧版顶层的 `messageDebounce.seconds`、`attachments` 和 `checkForUpdates` 一次性迁入 `pia`。已有同名设置时以 `pia` 下的值为准，`attachments` 整组取用。迁移完成后只读取新格式。附件和更新检查设置在重启服务后生效。

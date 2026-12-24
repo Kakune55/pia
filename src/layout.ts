@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import { migrateBrowser } from "./mcp";
 import { channelNames, marker, modern, paths, pending, privateDir } from "./paths";
+import { planSettingsMigration } from "./settings";
 
 const stat = (p: string) => lstatSync(p, { throwIfNoEntry: false });
 const dbName = /^(qq|wechat|telegram-\d+)\.sqlite$/;
@@ -171,6 +172,7 @@ function plan(home: string) {
   return moves;
 }
 
+const settingsMarker = (home: string) => join(home, "state/settings-v1");
 export function migrate(home: string) {
   const next = paths(home, true);
   for (const dir of ["state", "channels", "tools", "browser", "cache"]) privateDir(join(home, dir));
@@ -182,13 +184,23 @@ export function migrate(home: string) {
     if (!stat(marker(home))?.isFile() || stat(pending(home)))
       throw Error("目录版本标记异常，请核对 state/。");
     if (plan(home).length) throw Error("发现旧版数据，请先核对新旧目录，未合并或覆盖。");
+    if (!stat(settingsMarker(home))) {
+      const apply = planSettingsMigration(home);
+      if (apply) {
+        console.error(`pia: 已备份旧目录：${backup(home, true)}`);
+        apply();
+      }
+      writeFileSync(settingsMarker(home), "", { flag: "wx", mode: 0o600 });
+    }
     return;
   }
   offline(home);
+  const apply = planSettingsMigration(home);
   const moves = plan(home);
   const journal = pending(home);
   if (!stat(journal)) {
-    const archive = moves.length || existsSync(join(home, "mcp.json")) ? backup(home, true) : "";
+    const archive =
+      apply || moves.length || existsSync(join(home, "mcp.json")) ? backup(home, true) : "";
     writeFileSync(journal, archive, { flag: "wx", mode: 0o600 });
     if (archive) console.error(`pia: 已备份旧目录：${archive}`);
   } else if (!stat(journal)?.isFile()) throw Error("迁移标记无效。");
@@ -197,7 +209,9 @@ export function migrate(home: string) {
     renameSync(from, to);
   }
   migrateBrowser(home);
+  apply?.();
   renameSync(journal, marker(home));
+  writeFileSync(settingsMarker(home), "", { flag: "wx", mode: 0o600 });
   for (const dir of ["outbox", "qq/run", "wechat/run", "qq", "wechat"]) {
     if (dir.includes("/") && !stat(join(home, dir.split("/")[0] ?? ""))?.isDirectory()) continue;
     try {
@@ -209,7 +223,7 @@ export function migrate(home: string) {
 }
 
 export function enterLayout(home: string, maintenance = false) {
-  const exclusive = maintenance || !modern(home);
+  const exclusive = maintenance || !modern(home) || !stat(settingsMarker(home));
   const lock = layoutLock(home, exclusive);
   try {
     if (!maintenance) {

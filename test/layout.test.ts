@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "jsonc-parser";
 import { inspect, queryChannels, startAdmin } from "../src/admin";
 import { snapshotExport } from "../src/attachments";
 import { cleanPlan } from "../src/clean";
@@ -45,6 +46,43 @@ function restore(file: string, to: string) {
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(Bun.spawnSync(["tar", "xzf", file, "-C", to]).success).toBe(true);
 }
+
+test("settings upgrade archives the original, preserves Pi fields and runs once", () => {
+  const file = join(home, "settings.json");
+  const original = `{
+    // keep Pi settings
+    "defaultModel":"demo","httpProxy":"http://localhost:9000",
+    "messageDebounce":{"seconds":0,"maxSeconds":8},
+    "attachments":{"maxSendMiB":42},"checkForUpdates":true,
+    "pia":{"checkForUpdates":false,"custom":7},
+  }`;
+  writeFileSync(file, original);
+  enterLayout(home).close();
+  const migrated = readFileSync(file, "utf8");
+  expect(migrated).toContain("// keep Pi settings");
+  expect(parse(migrated, [], { allowTrailingComma: true })).toEqual({
+    defaultModel: "demo",
+    httpProxy: "http://localhost:9000",
+    pia: { messageDebounce: 0, attachments: { maxSendMiB: 42 }, checkForUpdates: false, custom: 7 },
+  });
+  const previous = join(dir, "before");
+  restore(readFileSync(marker(home), "utf8"), previous);
+  expect(readFileSync(join(previous, "settings.json"), "utf8")).toBe(original);
+  enterLayout(home).close();
+  expect(readFileSync(file, "utf8")).toBe(migrated);
+  expect(readdirSync(paths(home).backups)).toHaveLength(1);
+});
+test("early v2 installations migrate settings once and leave future Pi fields alone", () => {
+  migrate(home);
+  rmSync(join(home, "state/settings-v1"));
+  const file = join(home, "settings.json");
+  writeFileSync(file, '{"checkForUpdates":false}');
+  enterLayout(home).close();
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ pia: { checkForUpdates: false } });
+  writeFileSync(file, '{"attachments":"future"}');
+  enterLayout(home).close();
+  expect(readFileSync(file, "utf8")).toBe('{"attachments":"future"}');
+});
 
 test("0.1 data moves once, preserves bindings, queued snapshots and tasks; both archive generations restore", async () => {
   const old = paths(home, false),

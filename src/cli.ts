@@ -63,12 +63,13 @@ try {
   if (
     (!action && interactive) ||
     (action === "serve" && args.length === 1) ||
+    (action === "debounce" && args[1] !== "--help") ||
     (action === "setup" && (args.length === 1 || args[1] === "--install") && interactive) ||
     (action === "-p" && args.length === 2 && args[1]?.trim()) ||
     (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
   ) {
     acquire(true);
-  } else if (["usage", "model", "mcp", "debounce"].includes(action) && args[1] !== "--help") {
+  } else if (["usage", "model", "mcp"].includes(action) && args[1] !== "--help") {
     if (existsSync(pending(home))) throw Error("目录迁移未完成，请运行 pia migrate。");
     acquire(false);
   }

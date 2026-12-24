@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 
@@ -24,7 +24,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export function piaSettings(home: string) {
+function readSettings(home: string) {
   const file = join(home, "settings.json");
   const raw = rawSettings(file);
   const errors: ParseError[] = [];
@@ -32,23 +32,56 @@ export function piaSettings(home: string) {
   if (errors.length || !object(settings)) throw Error("请检查 settings.json 格式。");
   const pia = settings.pia === undefined ? {} : settings.pia;
   if (!object(pia)) throw Error("settings.json 的 pia 必须是对象。");
-  // Only recognize the old debounce object, leaving unrelated top-level fields alone.
-  const old = object(settings.messageDebounce) ? settings.messageDebounce.seconds : undefined;
-  return {
-    file,
+  return { file, raw, settings, pia };
+}
+
+export function piaSettings(home: string) {
+  return readSettings(home).pia;
+}
+
+function edit(raw: string, path: string[], value: unknown) {
+  return applyEdits(
     raw,
-    legacy: old !== undefined,
-    hasDebounce: pia.messageDebounce !== undefined,
-    messageDebounce: pia.messageDebounce === undefined ? old : pia.messageDebounce,
-    attachments: pia.attachments === undefined ? settings.attachments : pia.attachments,
-    checkForUpdates:
-      pia.checkForUpdates === undefined ? settings.checkForUpdates : pia.checkForUpdates,
-  };
+    modify(raw, path, value, { formattingOptions: { insertSpaces: true, tabSize: 2 } }),
+  );
+}
+
+function save(file: string, raw: string, text: string) {
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+  try {
+    if (rawSettings(file) !== raw) throw Error("配置已变化，请重试。");
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+// Plan before backup, commit under the layout lock after the archive is verified.
+export function planSettingsMigration(home: string) {
+  const { file, raw, settings, pia } = readSettings(home);
+  let text = raw;
+  for (const key of ["attachments", "checkForUpdates", "messageDebounce"]) {
+    const old = settings[key];
+    if (old === undefined) continue;
+    let value: unknown = old;
+    if (key === "messageDebounce") {
+      if (!object(old) || !("seconds" in old)) continue;
+      value = old.seconds;
+    }
+    if (pia[key] === undefined) text = edit(text, ["pia", key], value);
+    text = edit(text, [key], undefined);
+  }
+  if (text !== raw) {
+    if (!lstatSync(file).isFile()) throw Error("迁移前请确认 settings.json 是普通文件。");
+    return () => save(file, raw, text);
+  }
 }
 
 export function debounceCommand(home: string, args: string[]) {
   if (args.length === 1 && args[0] === "--help") return debounceHelp;
-  const { file, raw, legacy, hasDebounce, messageDebounce: value } = piaSettings(home);
+  const { file, raw, pia } = readSettings(home);
+  const value = pia.messageDebounce;
   const reset = args.length === 1 && args[0] === "reset";
   let next = value;
   if (reset) next = undefined;
@@ -58,19 +91,7 @@ export function debounceCommand(home: string, args: string[]) {
   }
   const seconds = validate(next);
   if (args.length && (!reset || value !== undefined)) {
-    const options = { formattingOptions: { insertSpaces: true, tabSize: 2 } };
-    let text = raw;
-    if (legacy) text = applyEdits(text, modify(text, ["messageDebounce"], undefined, options));
-    if (!reset || hasDebounce)
-      text = applyEdits(text, modify(text, ["pia", "messageDebounce"], next, options));
-    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-    writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
-    try {
-      if (rawSettings(file) !== raw) throw Error("配置已变化，请重试。");
-      renameSync(tmp, file);
-    } finally {
-      rmSync(tmp, { force: true });
-    }
+    save(file, raw, edit(raw, ["pia", "messageDebounce"], next));
   }
   return `所有聊天渠道 · ${seconds === 0 ? "不等待后续消息" : `末条消息后等 ${seconds} 秒`}。`;
 }

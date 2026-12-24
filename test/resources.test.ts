@@ -33,7 +33,7 @@ test("attachment settings keep defaults, respect channel ceilings and reject inv
     qq.close();
   }
   for (const value of [-1, 0, "10", 101, 5.5, null]) {
-    writeFileSync(settings, JSON.stringify({ attachments: { maxSendMiB: value } }));
+    writeFileSync(settings, JSON.stringify({ pia: { attachments: { maxSendMiB: value } } }));
     expect(() => attachmentLimits(home)).toThrow("maxSendMiB");
   }
 });
@@ -43,7 +43,7 @@ test("space guard prevents downloads and leaves neither partial snapshot nor que
   mkdirSync(cwd);
   writeFileSync(
     join(home, "settings.json"),
-    JSON.stringify({ attachments: { minFreeMiB: 1048576 } }),
+    JSON.stringify({ pia: { attachments: { minFreeMiB: 1048576 } } }),
   );
   const inbox = new Inbox(join(home, "t.sqlite"), 1);
   try {

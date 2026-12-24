@@ -400,16 +400,16 @@ test("only bound private messages enter Pi, including control commands", () => {
   expect(inbox.nextBatch()).toBeUndefined();
 });
 
-test("debounce settings apply per batch, including short waits, ignored legacy caps and zero", () => {
-  const save = (seconds: number, maxSeconds: number) =>
+test("debounce settings apply per batch, including short waits and zero", () => {
+  const save = (seconds: number) =>
     writeFileSync(
       join(dir, "settings.json"),
-      JSON.stringify({ messageDebounce: { seconds, maxSeconds } }),
+      JSON.stringify({ pia: { messageDebounce: seconds } }),
     );
-  save(1.5, 2);
+  save(1.5);
   inbox.accept([message(1, "one")], 0);
   expect(inbox.nextBatch(0)).toEqual({ delay: 1500 });
-  save(0, 0);
+  save(0);
   inbox.accept([message(2, "two")], 1000);
   expect(inbox.nextBatch(2499)).toEqual({ delay: 1 });
   expect(inbox.nextBatch(2500)).toMatchObject({ id: 1 });
@@ -417,7 +417,7 @@ test("debounce settings apply per batch, including short waits, ignored legacy c
   inbox.accept([message(3, "now")], 2600);
   expect(inbox.nextBatch(2600)).toMatchObject({ id: 3 });
   inbox.finish(3, "ok");
-  save(12, 20);
+  save(12);
   inbox.accept([message(4, "long")], 2700);
   expect(inbox.nextBatch(2700)).toEqual({ delay: 12000 });
 });

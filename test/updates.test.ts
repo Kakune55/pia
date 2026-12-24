@@ -118,8 +118,6 @@ test("settings can disable managed updates", () => {
   const old = process.env.PIA_VERSION;
   try {
     process.env.PIA_VERSION = "v1.0.0";
-    writeFileSync(join(home, "settings.json"), '{"checkForUpdates":false}');
-    expect(startUpdates(home, AbortSignal.abort())).toBeUndefined();
     writeFileSync(
       join(home, "settings.json"),
       '{"checkForUpdates":true,"pia":{"checkForUpdates":false}}',
