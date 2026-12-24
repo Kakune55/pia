@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } f
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Attachment, Update } from "./channel";
+import { currentDebounce, defaultDebounce } from "./debounce";
 import { type Entity, formatReply, sliceEntities } from "./format";
 import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
@@ -27,8 +28,14 @@ interface TaskControls {
   cancel(id: number): string;
 }
 
-export function batchDelay(first: number, last: number, now: number) {
-  return Math.max(0, Math.min(first + 8000, last + 5000) - now);
+export function batchDelay(first: number, last: number, now: number, config = defaultDebounce) {
+  return Math.max(
+    0,
+    Math.min(
+      first + Math.round(config.maxSeconds * 1000),
+      last + Math.round(config.seconds * 1000),
+    ) - now,
+  );
 }
 
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
@@ -418,6 +425,8 @@ export class Inbox {
       .join("\n");
   }
 
+  private debounce = defaultDebounce;
+  private batchStart?: number;
   nextBatch(
     now = Date.now(),
   ):
@@ -437,7 +446,20 @@ export class Inbox {
       return { id: first.id, command: first.command };
     }
     if (boundary > 0) rows.splice(boundary);
-    const delay = batchDelay(first.received, rows.at(-1)?.received ?? first.received, now);
+    if (this.home && this.batchStart !== first.id) {
+      this.batchStart = first.id;
+      try {
+        this.debounce = currentDebounce(this.home);
+      } catch {
+        console.warn("pia: 请检查 settings.json 的 messageDebounce，暂时沿用上次有效的等待时间。");
+      }
+    }
+    const delay = batchDelay(
+      first.received,
+      rows.at(-1)?.received ?? first.received,
+      now,
+      this.debounce,
+    );
     if (delay > 0) return { delay };
     const last = rows.at(-1) ?? first;
     console.info(

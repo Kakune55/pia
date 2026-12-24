@@ -32,6 +32,25 @@ function env() {
     PATH: home,
   };
 }
+test("debounce CLI reads, validates and resets without losing unrelated settings", () => {
+  const run = (...args: string[]) =>
+    Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "debounce", ...args], {
+      env: env(),
+    });
+  const file = join(home, "settings.json");
+  writeFileSync(file, '{\n// keep\n"defaultModel":"demo",\n}');
+  expect(run().stdout.toString()).toContain("5 秒，首条起最多等 8 秒");
+  expect(run("12").stdout.toString()).toContain("15 秒");
+  expect(run("1.5", "4").success).toBe(true);
+  const text = readFileSync(file, "utf8");
+  expect(text).toContain("// keep");
+  expect(text).toContain("demo");
+  expect(run("5", "2").success).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(text);
+  expect(run("reset").success).toBe(true);
+  expect(readFileSync(file, "utf8")).not.toContain("messageDebounce");
+  expect(run().stdout.toString()).toContain("5 秒，首条起最多等 8 秒");
+}, 15000);
 test("pia.env is optional, private, literal and loaded before CLI model discovery", () => {
   const file = join(home, "pia.env");
   const vars: NodeJS.ProcessEnv = { KEEP: "", EXISTING: "shell" };

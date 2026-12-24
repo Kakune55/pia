@@ -13,6 +13,7 @@ import {
   reloadChannels,
   requestModel,
 } from "./admin";
+import { debounceCommand, debounceHelp } from "./debounce";
 import { backup, enterLayout, layoutLock, migrate } from "./layout";
 import { initMcp, McpInstallError, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
@@ -67,7 +68,7 @@ try {
     (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
   ) {
     acquire(true);
-  } else if (["usage", "model", "mcp"].includes(action) && args[1] !== "--help") {
+  } else if (["usage", "model", "mcp", "debounce"].includes(action) && args[1] !== "--help") {
     if (existsSync(pending(home))) throw Error("目录迁移未完成，请运行 pia migrate。");
     acquire(false);
   }
@@ -160,6 +161,13 @@ if (args[0] === "--version") {
   const version = Bun.file(join(import.meta.dir, "../VERSION"));
   const release = (await version.exists()) ? (await version.text()).trim() : "source";
   console.log(`pia ${process.env.PIA_VERSION ?? release}`);
+} else if (action === "debounce") {
+  try {
+    console.log(debounceCommand(home, args.slice(1)));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : debounceHelp);
+    process.exitCode = 1;
+  }
 } else if (args[0] === "usage") {
   const result = await usageCommand(home, args.slice(1));
   if (result.ok) console.log(result.text);
@@ -402,7 +410,7 @@ if (args[0] === "--version") {
   }
 } else {
   console.log(
-    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | usage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}\n  ${usageHelp}\n  ${maintenanceHelp}`,
+    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | debounce | usage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}\n  ${usageHelp}\n  ${debounceHelp}\n  ${maintenanceHelp}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

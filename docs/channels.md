@@ -10,6 +10,22 @@
 
 用 `pia channel --help` 查看用法。`pia status` 按渠道显示服务状态，`tasks`、`jobs`、`schedules`、`runs` 和 `outbox` 同样按渠道汇总。只查一个渠道时用 `pia channel <telegram|wechat|qq> status` 或换成上述查询命令。Telegram 使用下文的环境变量配置，微信和 QQ 使用扫码登录。
 
+## 连续消息合并（防抖）
+
+空闲时，pia 默认在最后一条消息到达 **5 秒**后开始处理；连续发送时，从第一条起最多等 **8 秒**，每批最多 16 条。各渠道独立合并，共用一套时间设置。修改从下一批起生效，不需要重启。正在处理的对话仍按原来的规则接收补充消息，`/stop` 等即时指令不等待。
+
+- 聊天：告诉 pia「把消息合并等待改成 2 秒，最多等 6 秒」或「恢复默认防抖时间」。
+- 终端：`pia debounce` 查询，`pia debounce 2 6` 修改，`pia debounce 0` 取消等待，`pia debounce reset` 恢复默认。
+- 配置文件：在 `~/.pia/settings.json` 顶层增加以下字段，保留其他设置：
+
+```json
+{
+  "messageDebounce": { "seconds": 2, "maxSeconds": 6 }
+}
+```
+
+`seconds` 可设为 0 到 60 秒，支持小数。`maxSeconds` 不小于 `seconds`，上限 120 秒。只设置等待时间时，最长时间自动加 3 秒，例如 `pia debounce 10` 最多等 13 秒。设为 0 时不额外等待，同一批已收到的消息仍可能一起处理。
+
 ## Telegram
 
 先在 TUI 里确认模型可用，再通过 [BotFather](https://t.me/BotFather) 创建专用 Bot。使用 Long Polling，无需公网端口。请确保该 Bot 没有启用 Webhook，也没有其他程序在轮询。
@@ -33,7 +49,7 @@ PIA_TELEGRAM_OWNER=<你本人的 Telegram 数字用户 ID>
 bun run pia serve
 ```
 
-向 Bot 发送 `/start` 测试连接，再发送文字或带说明的截图、文件。空闲时连续消息按顺序合并，通常在停止输入 5 秒后处理，最长聚合 8 秒，每批最多 16 条。回复消息时，优先传入你选中的引用片段，否则引用原文、说明或文件名，最多 1500 个字符。模型回复中的标题、强调、代码块和 HTTP(S) 链接转换为 Telegram 原生格式，格式被拒绝时回退到纯文本。
+向 Bot 发送 `/start` 测试连接，再发送文字或带说明的截图、文件。回复消息时，优先传入你选中的引用片段，否则引用原文、说明或文件名，最多 1500 个字符。模型回复中的标题、强调、代码块和 HTTP(S) 链接转换为 Telegram 原生格式，格式被拒绝时回退到纯文本。
 
 ## 图片和文件
 

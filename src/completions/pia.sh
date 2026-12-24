@@ -4,7 +4,7 @@ _pia_candidates() {
   local cur=$1
   shift
   if (( $# == 0 )); then
-    echo 'setup update uninstall serve reload model mcp channel completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+    echo 'setup update uninstall serve reload model mcp channel debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
     return
   fi
   case "$1" in
