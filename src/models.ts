@@ -51,6 +51,15 @@ function list(runtime: ModelRuntime, search = "", limit = Infinity) {
 function resolve(runtime: ModelRuntime, id: string) {
   return runtime.getAvailableSnapshot().find((m) => key(m) === id);
 }
+// An extension can finish registering before the availability snapshot catches up.
+async function available(runtime: ModelRuntime, id: string) {
+  return (
+    resolve(runtime, id) ??
+    (await runtime.getAvailable(id.split("/")[0], { signal: AbortSignal.timeout(5000) })).find(
+      (candidate) => key(candidate) === id,
+    )
+  );
+}
 
 export async function modelOptions(home: string, interactive = false) {
   // Avoid creating Pi credential and catalog files just because someone pressed Tab.
@@ -251,7 +260,7 @@ export class ModelControl {
     if (s.messages.length) return;
     const saved = this.inbox.modelPreference("assistant");
     if (!saved) return;
-    const model = resolve(s.modelRuntime, saved.model);
+    const model = await available(s.modelRuntime, saved.model);
     if (!model) {
       console.warn(`pia: ${this.inbox.channel} 保存的模型不可用`);
       return;
@@ -357,14 +366,7 @@ export async function selectWorker(
   thinking?: string | null,
 ) {
   if (id) {
-    // Extension registration can return before Pi has refreshed its availability snapshot.
-    const model =
-      resolve(session.modelRuntime, id) ??
-      (
-        await session.modelRuntime.getAvailable(id.split("/")[0], {
-          signal: AbortSignal.timeout(5000),
-        })
-      ).find((candidate) => key(candidate) === id);
+    const model = await available(session.modelRuntime, id);
     if (!model) throw Error("Worker model unavailable");
     if (!session.model || key(session.model) !== id)
       await session.setModel(model, { persist: false });

@@ -163,9 +163,6 @@ fi
 cat >>"$launcher" <<EOF2
 exec "$bun" --no-env-file "$app/src/cli.ts" "\$@"
 EOF2
-# Never have the system manager read an unprivileged user's environment file as root.
-env_line="EnvironmentFile=-$home/.pia/telegram.env"
-if [ "$scope" = dedicated ]; then env_line=; fi
 cat >"$service" <<EOF2
 $marker
 # pia-scope=$scope
@@ -179,7 +176,6 @@ $user_line
 WorkingDirectory=$app
 Environment=HOME=$home
 Environment=PATH=$(dirname "$bun"):$home/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
-$env_line
 ExecStart=$bin serve
 Restart=on-failure
 Environment=PIA_MANAGED_RESTART=1

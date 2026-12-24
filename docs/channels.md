@@ -14,9 +14,9 @@
 
 先在 TUI 里确认模型可用，再通过 [BotFather](https://t.me/BotFather) 创建专用 Bot。使用 Long Polling，无需公网端口。请确保该 Bot 没有启用 Webhook，也没有其他程序在轮询。
 
-运行 `pia setup`，选择添加聊天渠道，在 Telegram 上按空格选中后回车。隐藏输入 Bot Token，按提示在 3 分钟内用本人账号私聊 Bot 发送完整的 `/start 配对码`。不要转发或分享配对码。回到终端确认账号 ID 和授权后，向导将令牌、账号 ID 和起始位置写入 `~/.pia/telegram.env`（权限 `600`）。配对会确认此前的更新，请使用新建的专用 Bot。已有配置文件或同一个 Bot 的聊天数据库时不会覆盖或改绑。
+运行 `pia setup`，选择添加聊天渠道，在 Telegram 上按空格选中后回车。隐藏输入 Bot Token，按提示在 3 分钟内用本人账号私聊 Bot 发送完整的 `/start 配对码`。不要转发或分享配对码。回到终端确认账号 ID 和授权后，向导将令牌、账号 ID 和起始位置写入 `~/.pia/channels/telegram/telegram.env`（权限 `600`）。配对会确认此前的更新，请使用新建的专用 Bot。已有配置文件或同一个 Bot 的聊天数据库时不会覆盖或改绑。
 
-也可手动在 `~/.pia/telegram.env` 或启动环境中设置以下变量。已设置环境变量 `PIA_TELEGRAM_TOKEN` 时使用启动环境，否则 `pia serve` 读取文件。文件应归当前运行账户所有，权限设为 `600`。
+也可手动在 `~/.pia/channels/telegram/telegram.env` 或启动环境中设置以下变量。已设置环境变量 `PIA_TELEGRAM_TOKEN` 时使用启动环境，否则 `pia serve` 读取文件。文件应归当前运行账户所有，权限设为 `600`。
 
 ```dotenv
 PIA_TELEGRAM_TOKEN=<BotFather 提供的令牌>
@@ -47,7 +47,7 @@ bun run pia serve
 
 可以说「把结果整理成 CSV 发给我」。主助理的 `send_file` 可直接交付绝对路径或相对工作目录的路径（如 `./结果.csv`），裸文件名仍从 `exports/` 取。只向绑定私聊发送非空普通文件，默认最多 20 MiB，拒绝文件符号链接、硬链接和 pia 凭据配置。Telegram 按原文件发送，微信和 QQ 将 JPEG、PNG、WebP 作为图片发送，平台可能压缩。发件箱在入队时保存副本，发送成功后删除副本，保留原件。`/resend` 使用入队时的内容。
 
-`send_file` 的副本按渠道存放在 pia 数据目录的 `outbox/` 下。每次发送前校验 SHA-256；副本损坏或丢失时需从原件重新发起发送。微信上传时还会暂存一份密文。旧版排队的文件和自动生成的 Webhook 凭据仍可从 SQLite 发送。停服备份时请同时保留数据库和 `outbox/`，回退至旧版本前先处理完待发文件。
+`send_file` 的副本存放在 `channels/<渠道>/outbox/` 下。每次发送前校验 SHA-256；副本损坏或丢失时需从原件重新发起发送。微信上传时还会暂存一份密文。旧版排队的文件和自动生成的 Webhook 凭据仍可从 SQLite 发送。停服备份时请同时保留数据库和 `outbox/`，回退至旧版本前先处理完待发文件。
 
 ### 可选附件设置
 
@@ -90,7 +90,7 @@ pia channel wechat login
 pia channel wechat status
 ```
 
-绑定后先从微信发一条文字消息，以建立回复上下文。只处理扫码账号发来的私聊。凭据保存在 `wechat.json`（600），`wechat.sqlite` 含会话令牌，备份也须保密。授权的账号可以操作本机工具，勿分享二维码。登录失效后重新扫码；不允许原地换绑其他账号。
+绑定后先从微信发一条文字消息，以建立回复上下文。只处理扫码账号的私聊。`channels/wechat/` 内的 `wechat.json`（600）和 `wechat.sqlite` 含凭据和会话令牌，备份也须保密。授权的账号可以操作本机工具，勿分享二维码。登录失效后重新扫码；不允许原地换绑其他账号。
 
 微信可用 `pia channel wechat tasks`、`jobs`、`schedules`、`runs`、`outbox` 查询（各命令都加 `pia channel wechat` 前缀）。Webhook 保留在 Telegram 渠道。微信会话过期可能导致提醒或后台回复无法送达；仅有成功状态而没有消息编号时记作未确认。
 
@@ -108,7 +108,7 @@ pia channel qq login
 pia channel qq status
 ```
 
-看到 `QQ WebSocket：connected` 后私聊机器人发送 `/start`，再试「一分钟后提醒我喝水」。只处理绑定账号的私聊，忽略群聊和其他人。请勿分享二维码或口令。凭据存于 `qq.json`（600），数据库 `qq.sqlite` 绑定机器人和用户身份，不支持原地换绑。QQ 有独立会话、任务和提醒，与其他渠道共用工作区和记忆。可用 `pia channel qq tasks`、`pia channel qq schedules` 和 `pia channel qq outbox` 检查。
+看到 `QQ WebSocket：connected` 后私聊机器人发送 `/start`，再试「一分钟后提醒我喝水」。只处理绑定账号的私聊，忽略群聊和其他人。请勿分享二维码或口令。凭据存于 `channels/qq/qq.json`（600），同目录的 `qq.sqlite` 绑定机器人和用户身份，不支持原地换绑。QQ 有独立会话、任务和提醒，与其他渠道共用工作区和记忆。可用 `pia channel qq tasks`、`pia channel qq schedules` 和 `pia channel qq outbox` 检查。
 
 普通回复在有效期内关联原消息。后台汇报、提醒以及超出回复窗口或条数的内容走主动发送，受 QQ 权限、用户设置与限流影响。未确认送达时先查 `/outbox`。SDK 会尝试断线续连；服务离线期间的消息能否补齐取决于 QQ 网关。
 

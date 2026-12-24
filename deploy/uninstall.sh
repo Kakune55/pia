@@ -45,7 +45,7 @@ if [ "$scope" = dedicated ]; then check_tree /home/pia/.local/share/pia; fi
 ctl disable --now pia.service || die '停止服务失败，未删除文件。'
 case "$(ctl show -p ActiveState --value pia.service)" in inactive|failed) ;; *) die '未能确认服务已经停止。';; esac
 if [ "$choice" = 21 ]; then
-  for sock in "$data/run/admin.sock" "$data/qq/run/admin.sock" "$data/wechat/run/admin.sock"; do
+  for sock in "$data/run/"*.sock "$data/qq/run/admin.sock" "$data/wechat/run/admin.sock"; do
     [ ! -S "$sock" ] || die '还有渠道套接字，请确认前台实例已退出。'
   done
   check_tree "$data"

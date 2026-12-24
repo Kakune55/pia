@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { modern, paths, privateDir } from "./paths";
 
 export type Filter = { period?: string; role?: string; model?: string };
 const day = (date: Date) =>
@@ -192,7 +193,7 @@ export function savePrintUsage(home: string, entries: SessionEntry[]) {
   }
   if (!records.length) return;
   const fd = openSync(
-    join(home, "usage-cli.jsonl"),
+    paths(home).print,
     constants.O_CREAT | constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
     0o600,
   );
@@ -211,7 +212,7 @@ function refresh(db: Database, home: string) {
       .all()
       .map((r) => r.file),
   );
-  const print = join(home, "usage-cli.jsonl");
+  const print = paths(home).print;
   if (lstatSync(print, { throwIfNoEntry: false })?.isFile()) {
     indexFile(db, print, "usage-cli.jsonl", "cli");
     remaining.delete("usage-cli.jsonl");
@@ -277,7 +278,8 @@ type Row = {
 export function buildReport(home: string, filter: Filter = {}, now = new Date()) {
   const { period = "all", role, model } = filter;
   const { from, to } = range(period, now);
-  const db = new Database(join(home, "usage-index.sqlite"), { create: true, strict: true });
+  if (modern(home)) privateDir(join(home, "cache"));
+  const db = new Database(paths(home).index, { create: true, strict: true });
   try {
     db.exec(`PRAGMA busy_timeout=10000;
       CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,ino INTEGER,size INTEGER,mtime REAL,offset INTEGER,skipped INTEGER);

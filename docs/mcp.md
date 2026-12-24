@@ -10,7 +10,7 @@
 
 在 `pia setup` 勾选 agent-browser，或运行 `pia mcp enable agent-browser`。旧配置没有该条目也可选择，未选时不会补写。启用时用 Bun 安装 agent-browser 0.45.1 并下载 Chrome（约 200 MB），需要联网。使用已有同名自定义服务时保留原配置，不自动安装。重载后主助理和 Worker 可使用配套 Skill，同名用户 Skill 优先。
 
-程序和浏览器资料位于 `$PIA_HOME/agent-browser/`。各渠道和 Worker 共享登录状态，请避免同时操作。停用并重载后不再加载内置 Skill 和 MCP，保留下载和登录资料。Linux 精简系统可能需要管理员安装 Chrome 依赖；在 pia 数据目录下运行 `HOME="$PWD/agent-browser" bun agent-browser/node_modules/agent-browser/bin/agent-browser.js install --with-deps` 会调用系统包管理器。
+程序和 Chrome 位于 `$PIA_HOME/tools/agent-browser/`，`browser/config.json` 和 `browser/profile/` 保存配置与登录资料。各渠道和 Worker 共享登录状态，请避免同时操作。停用并重载后不再加载内置 Skill 和 MCP，保留下载和登录资料。Linux 精简系统可能需要管理员安装 Chrome 依赖；在 pia 数据目录下运行 `HOME="$PWD/tools/agent-browser" bun tools/agent-browser/node_modules/agent-browser/bin/agent-browser.js install --with-deps` 会调用系统包管理器。
 
 启动会话时 Pi 连接启用的服务，获取工具列表。调用工具时，查询词、网址或其他参数会发送给对应服务。不要在查询中包含私聊原文、内部地址或凭据。仅添加信任的服务，本地 stdio 配置会以运行账户的权限启动程序。
 

@@ -10,6 +10,7 @@ import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
 import { ModelControl } from "./models";
+import { paths } from "./paths";
 import { QQ, qqAccount } from "./qq";
 import { LowSpace } from "./resources";
 import { Restarts } from "./restart";
@@ -648,8 +649,13 @@ export async function serve(home: string, signal: AbortSignal) {
   async function privateChat(name: "wechat" | "qq") {
     const account = name === "wechat" ? wechatAccount(home) : qqAccount(home);
     if (!account) return;
-    const root = join(home, name);
-    const inbox = new Inbox(join(home, `${name}.sqlite`), localPeer, name === "qq" ? "QQ" : "微信");
+    const inbox = new Inbox(
+      paths(home).database(name),
+      localPeer,
+      name === "qq" ? "QQ" : "微信",
+      0,
+      home,
+    );
     try {
       const api = "appId" in account ? new QQ(inbox, account) : new Wechat(inbox, account);
       const tasks = new TaskManager(home, inbox);
@@ -670,7 +676,7 @@ export async function serve(home: string, signal: AbortSignal) {
         const session = runtime.session;
         await session.bindExtensions({});
         if (!session.model) throw Error("未配置模型");
-        const closeAdmin = startAdmin(root, session, inbox, tasks, terminal);
+        const closeAdmin = startAdmin({ home, name }, session, inbox, tasks, terminal);
         try {
           console.info(`pia: ${inbox.channel} started`);
           await runChannel(
@@ -736,7 +742,13 @@ async function serveTelegram(
   const bot = await channelRead("getMe", signal, () => api.me(signal));
   if (!bot || signal.aborted) return;
   const { cwd, sessions } = prepareHome(home);
-  const inbox = new Inbox(join(home, `telegram-${bot.id}.sqlite`), owner, "Telegram", offset);
+  const inbox = new Inbox(
+    paths(home).database("telegram", bot.id),
+    owner,
+    "Telegram",
+    offset,
+    home,
+  );
   try {
     const manager = SessionManager.continueRecent(
       cwd,

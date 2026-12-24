@@ -1,11 +1,12 @@
 import { type Channel, ChannelError, type Update } from "./channel";
 import { privateEnv } from "./env";
 import type { Entity } from "./format";
+import { paths } from "./paths";
 
 export type { Attachment, Update } from "./channel";
 
 export function telegramFile(home: string) {
-  return privateEnv(home, "telegram.env");
+  return privateEnv(paths(home).channel("telegram"), "telegram.env");
 }
 
 export async function waitForPair(api: Pick<Telegram, "poll">, code: string, signal: AbortSignal) {

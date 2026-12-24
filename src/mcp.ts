@@ -10,11 +10,12 @@ import {
 import { join } from "node:path";
 import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { inspect } from "./admin";
+import { paths } from "./paths";
 
 const browser = "agent-browser";
 const version = "0.45.1";
-function browserPreset(home: string) {
-  const root = join(home, browser);
+function browserPreset(home: string, v2?: boolean) {
+  const { tool: root, browser: data } = paths(home, v2);
   return {
     command: process.execPath,
     args: [
@@ -22,11 +23,11 @@ function browserPreset(home: string) {
       join(root, "node_modules/agent-browser/bin/agent-browser.js"),
       "mcp",
       "--config",
-      join(root, "config.json"),
+      join(data, "config.json"),
     ],
     env: {
       HOME: root,
-      AGENT_BROWSER_PROFILE: join(root, "profile"),
+      AGENT_BROWSER_PROFILE: join(data, "profile"),
       AGENT_BROWSER_SESSION: `pia-${Bun.hash(home).toString(16)}`,
     },
     enabled: false,
@@ -34,6 +35,25 @@ function browserPreset(home: string) {
     description: "操作本地无头浏览器，读取动态网页、点击、填写表单和截图。",
     timeout: 60,
   } satisfies McpServerConfig;
+}
+export function migrateBrowser(home: string) {
+  if (!lstatSync(pathOf(home), { throwIfNoEntry: false })) return;
+  const { original, config, servers } = readMcp(home);
+  const entry = servers[browser];
+  const old = browserPreset(home, false);
+  if (
+    !object(entry) ||
+    JSON.stringify(entry.args) !== JSON.stringify(old.args) ||
+    !object(entry.env) ||
+    entry.env.HOME !== old.env.HOME ||
+    entry.env.AGENT_BROWSER_PROFILE !== old.env.AGENT_BROWSER_PROFILE
+  )
+    return;
+  const next = browserPreset(home, true);
+  entry.args = next.args;
+  entry.command = process.execPath;
+  entry.env = { ...entry.env, ...next.env };
+  saveMcp(home, original, config);
 }
 function managed(home: string, entry: unknown) {
   return (
@@ -62,7 +82,9 @@ async function installBrowser(home: string) {
       format({ private: true, dependencies: { [browser]: version } }),
       { mode: 0o600 },
     );
-    const config = join(cwd, "config.json");
+    const data = paths(home).browser;
+    mkdirSync(data, { recursive: true, mode: 0o700 });
+    const config = join(data, "config.json");
     if (!lstatSync(config, { throwIfNoEntry: false }))
       writeFileSync(config, "{}\n", { flag: "wx", mode: 0o600 });
     for (const command of [
@@ -196,7 +218,7 @@ async function live(home: string) {
   const results = await Promise.all(
     ["telegram", "wechat", "qq"].map(async (channel) => {
       try {
-        return `${channel} · ${await inspect(channel === "telegram" ? home : join(home, channel), "mcp-tools")}`;
+        return `${channel} · ${await inspect({ home, name: channel }, "mcp-tools")}`;
       } catch {
         return undefined;
       }
@@ -269,7 +291,7 @@ export async function mcpCLI(home: string, args: string[]) {
 
 function saveMcp(home: string, original: string, config: Record<string, unknown>) {
   const path = pathOf(home);
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, format(config), { flag: "wx", mode: 0o600 });
   let saved = false;
   try {

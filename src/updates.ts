@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { parse } from "jsonc-parser";
 import type { Inbox } from "./inbox";
+import { paths } from "./paths";
 
 export const updateReport = Number.MIN_SAFE_INTEGER + 1;
 const releases = "https://github.com/Kakune55/pia/releases";
@@ -35,7 +36,7 @@ export class UpdateChecks {
     private version: () => string | undefined = installed,
     private request: (url: string, options: RequestInit) => Promise<Response> = fetch,
   ) {
-    this.file = join(home, "update-check.json");
+    this.file = paths(home).check;
   }
 
   register(inbox: Inbox, wake: () => void) {

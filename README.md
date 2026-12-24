@@ -32,6 +32,8 @@ curl -fsSL https://github.com/kakune55/pia/releases/latest/download/install.sh |
 
 需要 systemd、curl、tar、sha256sum 和 flock。没有 Bun 时脚本会用 bash 安装 Bun 1.5.0；Debian/Ubuntu 缺少 unzip 时自动通过 apt-get 安装。用当前账户运行，按向导选择安装方式。`pia update --check` 检查版本，`pia update` 安装最新稳定版。[更新与回退](docs/deployment.md#版本更新)。
 
+**从 0.1 升级到 0.2**：确认任务空闲，退出本地会话、关闭受管浏览器后重启服务。首次迁移会在 `~/.pia/backups/` 保存旧数据归档，请预留磁盘空间。原有会话、工作区和记忆路径保持不变。[目录、备份和恢复](docs/data.md) · [统一环境变量 `pia.env`](docs/deployment.md#环境变量可选)
+
 从 Git 仓库安装或本地试用时，先准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
 
 **Linux 常驻安装**：运行 `sh deploy/install.sh`，选择当前账户或创建专用 `pia` 用户。向导会引导你配置模型、聊天渠道、MCP 和自启动。之后用 `pia setup` 修改配置，[`pia uninstall` 卸载](docs/deployment.md#卸载)时默认保留数据。详见[安装指南](docs/deployment.md)。

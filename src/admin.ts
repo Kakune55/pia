@@ -1,9 +1,10 @@
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
 import type { ModelResult } from "./models";
+import { channelNames, modern, paths, pending } from "./paths";
 import { processStatus } from "./resources";
 import type { TaskManager } from "./tasks";
 import type { Terminal } from "./terminal";
@@ -19,19 +20,23 @@ export const queries = [
   "events",
   "event-history",
 ];
-const socket = (home: string) => join(home, "run", "admin.sock");
+type Target = string | { home: string; name: string };
+const socket = (target: Target) =>
+  typeof target === "string"
+    ? paths(target).socket("telegram")
+    : paths(target.home).socket(target.name);
 
 // Read through the owning process. Opening Inbox from another process would
 // contend with its exclusive lock and run crash recovery.
 export function startAdmin(
-  home: string,
+  home: Target,
   session: Pick<AgentSession, "model" | "sessionId"> & Partial<Pick<AgentSession, "getAllTools">>,
   inbox: Inbox,
   tasks: TaskManager,
   terminal: Terminal,
   events?: Events,
 ) {
-  const dir = join(home, "run");
+  const dir = dirname(socket(home));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = lstatSync(dir);
   if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid?.())
@@ -132,7 +137,7 @@ export async function emit(home: string, name: string, body: string, key?: strin
   return response.text();
 }
 
-export async function inspect(home: string, query: string) {
+export async function inspect(home: Target, query: string) {
   if (!queries.includes(query)) throw Error("未知查询。");
   const result = await fetch(`http://localhost/${query}`, {
     unix: socket(home),
@@ -148,7 +153,7 @@ export async function inspect(home: string, query: string) {
   return text;
 }
 
-export async function requestModel(home: string, command: string): Promise<ModelResult> {
+export async function requestModel(home: Target, command: string): Promise<ModelResult> {
   const response = await fetch("http://localhost/model", {
     unix: socket(home),
     method: "POST",
@@ -161,8 +166,8 @@ export async function requestModel(home: string, command: string): Promise<Model
 }
 
 export function channels(home: string) {
-  return ["telegram", "wechat", "qq"]
-    .map((name) => ({ name, root: name === "telegram" ? home : join(home, name) }))
+  return channelNames
+    .map((name) => ({ name, root: { home, name } }))
     .filter(({ root }) => lstatSync(socket(root), { throwIfNoEntry: false })?.isSocket());
 }
 
@@ -220,6 +225,7 @@ export async function doctor(
   const lines = [
     `Bun ${Bun.version} · 终端时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
     `数据目录 ${home}`,
+    `目录版本 ${modern(home) ? "0.2" : lstatSync(pending(home), { throwIfNoEntry: false }) ? "迁移未完成，运行 pia migrate" : "旧版或尚未初始化"}`,
     "",
     "系统工具",
   ];
@@ -242,10 +248,8 @@ export async function doctor(
     "auth.json",
     "models.json",
     "settings.json",
-    "telegram.env",
+    ...channelNames.map((name) => relative(home, paths(home).account(name))),
     "pia.env",
-    "wechat.json",
-    "qq.json",
     "mcp.json",
     "mcp-auth.json",
   ]) {
@@ -260,8 +264,8 @@ export async function doctor(
   lines.push("", "常驻服务");
   let connected = false;
   let found = false;
-  for (const channel of ["telegram", "wechat", "qq"]) {
-    const root = channel === "telegram" ? home : join(home, channel);
+  for (const channel of channelNames) {
+    const root = { home, name: channel };
     if (!lstatSync(socket(root), { throwIfNoEntry: false })) continue;
     found = true;
     try {

@@ -61,8 +61,9 @@ export class Inbox {
     private readonly owner: number,
     readonly channel: "Telegram" | "微信" | "QQ" = "Telegram",
     initialOffset = 0,
+    home?: string,
   ) {
-    this.home = file === ":memory:" ? undefined : dirname(file);
+    this.home = file === ":memory:" ? undefined : (home ?? dirname(file));
     const limits = this.home ? attachmentLimits(this.home) : defaults;
     this.limits =
       channel === "Telegram"

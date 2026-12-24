@@ -9,6 +9,7 @@ import { doctor } from "./admin";
 import { offerRipgrep } from "./dependencies";
 import { BrowserInstallError, initMcp, mcpChoices } from "./mcp";
 import { addModel } from "./model-wizard";
+import { channelNames, paths } from "./paths";
 import { loginQQ, qqAccount } from "./qq";
 import { applyProxy } from "./resources";
 import { prepareHome } from "./session";
@@ -56,7 +57,7 @@ async function proxy(home: string) {
   ui.log.success("代理设置已保存，运行中的服务需重启生效。");
 }
 async function pair(home: string) {
-  const file = join(home, "telegram.env");
+  const file = paths(home).account("telegram");
   if (existsSync(file)) throw new SetupError("已有 telegram.env，未覆盖。请先检查现有配置。");
   ui.log.warn("请使用新建的专用 Bot。配对会轮询并确认该 Bot 的更新，请先停用其他轮询程序。");
   const token = answer(
@@ -68,7 +69,7 @@ async function pair(home: string) {
   const api = new Telegram(token);
   const signal = AbortSignal.timeout(180000);
   const bot = await api.me(signal);
-  if (existsSync(join(home, `telegram-${bot.id}.sqlite`)))
+  if (existsSync(paths(home).database("telegram", bot.id)))
     throw new SetupError("发现已有 Bot 的聊天数据库，未改绑。请恢复原有 telegram.env。");
   const code = randomBytes(12).toString("hex");
   const name = bot.username && /^\w+$/.test(bot.username) ? `@${bot.username}` : `Bot ${bot.id}`;
@@ -195,14 +196,9 @@ export async function setup(home: string, install: boolean) {
   };
   process.stdin.on("keypress", keypress);
   try {
-    let menu = [
-      "auth.json",
-      "models.json",
-      "mcp.json",
-      "telegram.env",
-      "qq.json",
-      "wechat.json",
-    ].some((n) => existsSync(join(home, n)));
+    let menu =
+      ["auth.json", "models.json", "mcp.json"].some((n) => existsSync(join(home, n))) ||
+      channelNames.some((name) => existsSync(paths(home).account(name)));
     while (true) {
       const result = await setupRun(home, install, menu, () => pressedEscape);
       if (result !== undefined) return result;

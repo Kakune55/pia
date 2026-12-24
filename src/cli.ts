@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import "./startup";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { InteractiveMode, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -12,8 +13,10 @@ import {
   reloadChannels,
   requestModel,
 } from "./admin";
+import { backup, enterLayout, layoutLock, migrate } from "./layout";
 import { BrowserInstallError, initMcp, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
+import { pending } from "./paths";
 import { loginQQ } from "./qq";
 import { applyProxy, storage } from "./resources";
 import { serve } from "./serve";
@@ -25,6 +28,53 @@ import { loginWechat } from "./wechat";
 const args = Bun.argv.slice(2);
 const interactive = process.stdin.isTTY && process.stdout.isTTY;
 const home = process.env.PI_CODING_AGENT_DIR as string;
+const action = args[0] ?? "";
+const maintenance = ["backup", "clean", "migrate"].includes(action);
+const maintenanceHelp = "pia backup | clean [--dry-run] | migrate（请先停服并退出本地会话）";
+function acquire(init: boolean) {
+  const lock = init ? enterLayout(home) : layoutLock(home, false);
+  process.once("exit", () => lock.close());
+}
+try {
+  if (maintenance) {
+    if (
+      args.length !== 1 &&
+      !(action === "clean" && args.length === 2 && args[1] === "--dry-run")
+    ) {
+      console.log(maintenanceHelp);
+      process.exit(args.length === 2 && args[1] === "--help" ? 0 : 1);
+    }
+    if (!existsSync(home) && action !== "migrate") throw Error("找不到 pia 数据目录。");
+    const lock = enterLayout(home, true);
+    try {
+      if (action === "backup") console.log(`备份完成（包含凭据，请保密）：${backup(home)}`);
+      else if (action === "clean")
+        await (await import("./clean")).clean(home, args[1] === "--dry-run");
+      else {
+        migrate(home);
+        console.log("pia 数据目录已就绪 · 0.2");
+      }
+    } finally {
+      lock.close();
+    }
+    process.exit(0);
+  }
+  if (
+    (!action && interactive) ||
+    (action === "serve" && args.length === 1) ||
+    (action === "setup" && (args.length === 1 || args[1] === "--install") && interactive) ||
+    (action === "-p" && args.length === 2 && args[1]?.trim()) ||
+    (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
+  ) {
+    acquire(true);
+  } else if (["usage", "model", "mcp"].includes(action) && args[1] !== "--help") {
+    if (existsSync(pending(home))) throw Error("目录迁移未完成，请运行 pia migrate。");
+    acquire(false);
+  }
+} catch (error) {
+  console.error("pia:", error instanceof Error ? error.message : "目录维护失败。");
+  process.exit(1);
+}
 if (!args.length || ["serve", "-p", "model", "channel", "mcp"].includes(args[0] ?? ""))
   applyProxy(home);
 if (args[0] !== "serve") {
@@ -91,7 +141,7 @@ async function modelCLI(args: string[]) {
   else if (action === "thinking") command = id ? `/thinking ${id}` : "/thinking";
   else return usage;
   if (!name) return queryChannels(home, command);
-  return requestModel(name === "telegram" ? home : join(home, name), command);
+  return requestModel({ home, name }, command);
 }
 if (
   process.env.PIA_NO_MCP !== "1" &&
@@ -224,8 +274,9 @@ if (args[0] === "--version") {
   const valid = name === "qq" || name === "wechat" || name === "telegram";
   const label = name === "qq" ? "QQ" : name === "wechat" ? "微信" : "Telegram";
   if (args.length === 3 && (name === "qq" || name === "wechat") && action === "login") {
-    prepareHome(home);
     try {
+      acquire(true);
+      prepareHome(home);
       await (name === "qq" ? loginQQ : loginWechat)(home);
     } catch {
       console.error(`${label}登录未完成。请用交互终端重新扫码，并确认是同一账号。`);
@@ -238,7 +289,7 @@ if (args[0] === "--version") {
     (name === "telegram" ? queries : channelQueries).includes(action)
   ) {
     try {
-      console.log(await inspect(name === "telegram" ? home : join(home, name), action));
+      console.log(await inspect({ home, name }, action));
     } catch {
       console.error(`${label}渠道未连接。请检查 pia logs 和渠道配置。`);
       process.exitCode = 1;
@@ -351,7 +402,7 @@ if (args[0] === "--version") {
   }
 } else {
   console.log(
-    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | usage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}\n  ${usageHelp}`,
+    `Usage: pia [--version | setup | update [--check | vX.Y.Z] | uninstall | serve | reload | model ... | mcp ... | channel ... | completion bash|zsh|fish | -p "prompt" | ${queries.join(" | ")} | emit NAME JSON [KEY] | storage | usage | doctor | logs [-f]]  (data: $PIA_HOME or ~/.pia)\n${channelUsage}\n${modelUsage}\n${mcpUsage}\n  ${usageHelp}\n  ${maintenanceHelp}`,
   );
   process.exitCode = args[0] === "--help" ? 0 : 1;
 }

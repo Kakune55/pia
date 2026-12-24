@@ -17,6 +17,7 @@ import { imageType } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update } from "./channel";
 import type { Inbox } from "./inbox";
 import { downloadMedia, mediaUrl } from "./media";
+import { paths } from "./paths";
 import { requireSpace } from "./resources";
 
 // Wire format: Tencent's @tencent-weixin/openclaw-weixin 2.4.10.
@@ -134,7 +135,7 @@ function validate(a: Account) {
 }
 
 export function wechatAccount(home: string): Account | undefined {
-  const file = join(home, "wechat.json");
+  const file = paths(home).account("wechat");
   if (!existsSync(file)) return;
   const info = lstatSync(file);
   if (!info.isFile() || info.mode & 0o077 || info.uid !== process.getuid?.())
@@ -232,7 +233,7 @@ export async function loginWechat(home: string) {
       })) !== "YES"
     )
       return;
-    const file = join(home, "wechat.json");
+    const file = paths(home).account("wechat");
     const tmp = `${file}.${crypto.randomUUID()}.tmp`;
     writeFileSync(tmp, JSON.stringify(account), { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);

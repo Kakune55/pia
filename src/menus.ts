@@ -81,7 +81,7 @@ export async function modelMenu(
   }
   const worker = role === "worker";
   let title = "选择新会话默认模型";
-  let root = home;
+  let root: Parameters<typeof requestModel>[0] = home;
   let initialValue: string | undefined;
   if (action === "default") {
     const settings = SettingsManager.create(join(home, "workspace"), home, {
@@ -106,7 +106,7 @@ export async function modelMenu(
       if (ui.isCancel(name)) return cancel;
       channel = name;
     }
-    root = channel === "telegram" ? home : join(home, channel);
+    root = { home, name: channel };
     if (action === "thinking") {
       const result = await requestModel(root, "/thinking");
       if (!result.ok || !result.levels?.length) return result;

@@ -1,5 +1,4 @@
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { type QrConnectCredentials, qrConnect } from "@tencent-connect/qqbot-connector";
@@ -14,6 +13,7 @@ import { imageType } from "./attachments";
 import { type Channel, ChannelError, type IncomingBatch, localPeer } from "./channel";
 import type { Inbox } from "./inbox";
 import { downloadMedia, type MediaRequest, mediaUrl } from "./media";
+import { paths } from "./paths";
 
 type Account = Required<QrConnectCredentials>;
 function validate(a: Account) {
@@ -29,7 +29,7 @@ function validate(a: Account) {
   return { appId: a.appId, appSecret: a.appSecret, userOpenid: a.userOpenid };
 }
 export function qqAccount(home: string) {
-  const file = join(home, "qq.json");
+  const file = paths(home).account("qq");
   if (!existsSync(file)) return;
   const info = lstatSync(file);
   if (!info.isFile() || info.mode & 0o077 || info.uid !== process.getuid?.())
@@ -83,7 +83,7 @@ export async function loginQQ(home: string) {
       })) !== "YES"
     )
       return;
-    const file = join(home, "qq.json");
+    const file = paths(home).account("qq");
     const tmp = `${file}.${crypto.randomUUID()}.tmp`;
     writeFileSync(tmp, JSON.stringify(account), { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);

@@ -76,11 +76,41 @@ export function processStatus() {
   return `pia ${version} · 运行 ${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分 ${seconds % 60} 秒 · 进程 RSS ${(process.memoryUsage.rss() / MiB).toFixed(1)} MiB`;
 }
 
+function storageGroup(path: string) {
+  if (path.startsWith("backups/")) return "备份";
+  if (path.startsWith("state/")) return "持久状态";
+  if (path.startsWith("cache/")) return "缓存";
+  if (path.startsWith("tools/")) return "工具程序";
+  if (path.startsWith("browser/")) return "浏览器资料";
+  if (/^(skills|extensions)\//.test(path)) return "技能与扩展";
+  if (path.startsWith("workspace/exports/")) return "导出文件";
+  if (path.startsWith("sessions/")) return "会话";
+  if (path.startsWith("workspace/uploads/")) return "收到的附件";
+  if (/^(channels\/[^/]+\/)?outbox\//.test(path)) return "发件箱";
+  if (path === "workspace/MEMORY.md" || path.startsWith("workspace/memory/")) return "记忆";
+  if (path.startsWith("workspace/")) return "其他工作文件";
+  if (/\.sqlite(?:-journal|-wal|-shm)?$/.test(path)) return "数据库";
+  return path.startsWith("channels/") ? "渠道配置" : "其他";
+}
 export async function storage(home: string) {
   const groups = new Map<string, number>(
-    ["会话", "收到的附件", "发件箱", "记忆", "其他工作文件", "数据库", "其他"].map(
-      (k) => [k, 0] as const,
-    ),
+    [
+      "会话",
+      "收到的附件",
+      "导出文件",
+      "发件箱",
+      "记忆",
+      "其他工作文件",
+      "数据库",
+      "渠道配置",
+      "持久状态",
+      "缓存",
+      "浏览器资料",
+      "工具程序",
+      "备份",
+      "技能与扩展",
+      "其他",
+    ].map((k) => [k, 0] as const),
   );
   const seen = new Set<string>();
   async function walk(relative: string) {
@@ -96,19 +126,7 @@ export async function storage(home: string) {
       const key = `${info.dev}:${info.ino}`;
       if (seen.has(key)) return;
       seen.add(key);
-      const group = relative.startsWith("sessions/")
-        ? "会话"
-        : relative.startsWith("workspace/uploads/")
-          ? "收到的附件"
-          : relative.startsWith("outbox/")
-            ? "发件箱"
-            : relative === "workspace/MEMORY.md" || relative.startsWith("workspace/memory/")
-              ? "记忆"
-              : relative.startsWith("workspace/")
-                ? "其他工作文件"
-                : /\.sqlite(?:-journal|-wal|-shm)?$/.test(relative)
-                  ? "数据库"
-                  : "其他";
+      const group = storageGroup(relative);
       groups.set(group, (groups.get(group) ?? 0) + info.blocks * 512);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

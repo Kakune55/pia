@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
@@ -14,11 +14,7 @@ const sensitive = [
   "pia.env",
   "models.json",
   "qq.json",
-  "qq.sqlite",
-  "qq.sqlite-journal",
   "wechat.json",
-  "wechat.sqlite",
-  "wechat.sqlite-journal",
 ];
 
 function absolute(path: string, cwd: string) {
@@ -34,11 +30,19 @@ function canonical(path: string) {
 }
 
 export function credentialPath(home: string, path: string) {
-  const real = canonical(path);
-  return sensitive.some((name) => {
-    const file = join(home, name);
-    return path === file || real === canonical(file);
-  });
+  function protectedName(name: string) {
+    return (
+      sensitive.includes(name) ||
+      /^(channels|browser|backups|agent-browser|tools\/agent-browser|outbox|run)(\/|$)/.test(
+        name,
+      ) ||
+      /^(qq|wechat|telegram-\d+)\.sqlite(?:-journal|-wal|-shm)?$/.test(name) ||
+      /^(mcp\.json\.|\.pair-)/.test(name)
+    );
+  }
+  return (
+    protectedName(relative(home, path)) || protectedName(relative(canonical(home), canonical(path)))
+  );
 }
 
 // Catch common destructive commands before dispatch. This deliberately only
@@ -68,6 +72,8 @@ export function shellRisk(command: string, cwd: string, home: string) {
     join(home, "workspace"),
     join(home, "sessions"),
     join(home, "skills"),
+    join(home, "state"),
+    join(home, "extensions"),
   ]);
   for (const part of command.replaceAll("\\\n", "").split(/[;&|()\n`]/)) {
     const words = part.trim().replace(/['"]/g, "").split(/\s+/);
@@ -80,7 +86,7 @@ export function shellRisk(command: string, cwd: string, home: string) {
     if (!name) continue;
     for (const word of words) {
       const arg = word.replace(/^(?:\d*[<>]+|--?[\w-]+=)/, "");
-      if (sensitive.some((file) => arg.endsWith(file) && absolute(arg, cwd) === join(home, file)))
+      if (arg && !arg.startsWith("-") && credentialPath(home, absolute(arg, cwd)))
         return "直接访问 pia 凭据配置";
     }
     if (

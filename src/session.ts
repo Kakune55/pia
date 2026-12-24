@@ -195,6 +195,16 @@ export function openRuntime({
           console.warn(
             `pia: ${failures} extension(s) failed to load; check extensions/ or set PIA_NO_EXTENSIONS=1`,
           );
+        // Pi restores the branch from its auth snapshot. Await pending extension
+        // availability before it chooses a fallback for an existing conversation.
+        if (!model) {
+          const previous = sessionManager.buildSessionContext().model;
+          const provider = previous?.provider ?? services.settingsManager.getDefaultProvider();
+          if (provider && !services.modelRuntime.hasConfiguredAuth(provider))
+            await services.modelRuntime.getAvailable(undefined, {
+              signal: AbortSignal.timeout(5000),
+            });
+        }
         const result = await createAgentSessionFromServices({
           services,
           sessionManager,

@@ -24,6 +24,12 @@ echo "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die '版本格式应�
 if [ "$action" = update ]; then
   echo "当前：$installed_version · 目标：$version"
   [ "${2:-}" != --check ] || exit 0
+  case "$version" in
+    v0.0.*|v0.1.*)
+      if [ -e "$install_home/.pia/state/layout-v2" ] || [ -e "$install_home/.pia/state/migrating" ]; then
+        die '旧版无法读取 0.2 数据目录。请先停服，另存当前目录并恢复迁移前的备份。'
+      fi ;;
+  esac
   [ "$installed_version" != "$version" ] || { echo '已安装该版本。'; exit 0; }
   if [ "$#" = 1 ] && [ "$installed_version" != source ]; then
     newest=$(printf '%s\n' "$installed_version" "$version" | sort -V | tail -1)

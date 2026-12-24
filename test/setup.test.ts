@@ -139,10 +139,10 @@ test("terminal model menus search display names, route Worker and thinking chang
   await run(["model", "default"], [["输入关键词搜索", "\x1b"]]);
   expect(settings().defaultModel).toBe("org/b");
   const commands: string[] = [];
+  await run(["mcp"], [["启用 MCP", "\x1b[B \r"]]);
   const servers = ["wechat", "qq"].map((name) => {
-    mkdirSync(join(home, name, "run"), { recursive: true });
     return Bun.serve({
-      unix: join(home, name, "run", "admin.sock"),
+      unix: join(home, "run", `${name}.sock`),
       async fetch(req) {
         const command = await req.text();
         commands.push(`${name}:${command}`);
@@ -178,7 +178,6 @@ test("terminal model menus search display names, route Worker and thinking chang
       "wechat:/thinking high",
     ]);
     await run(["channel", "qq"], [["选择操作", "\x1b"]]);
-    await run(["mcp"], [["启用 MCP", "\x1b[B \r"]]);
     expect(
       JSON.parse(readFileSync(join(home, "mcp.json"), "utf8")).mcpServers.context7.enabled,
     ).toBe(true);
@@ -186,6 +185,40 @@ test("terminal model menus search display names, route Worker and thinking chang
     for (const server of servers) server.stop(true);
   }
 }, 30000);
+test("interactive cleanup confirms deletion and archives personal files before removal", async () => {
+  const init = Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "migrate"], {
+    env: env(),
+  });
+  expect(init.success).toBe(true);
+  const file = join(home, "workspace/exports/test.txt");
+  await Bun.write(file, "old");
+  const { utimesSync, readdirSync } = await import("node:fs");
+  utimesSync(file, 1, 1);
+  const run = (answer: string) =>
+    dialog(
+      [
+        ["选择清理范围", " \r"],
+        ["确认删除 1 个文件", answer],
+      ],
+      "src/cli.ts",
+      ["clean"],
+    );
+  await run("n");
+  expect(existsSync(file)).toBe(true);
+  await run("y");
+  expect(existsSync(file)).toBe(false);
+  const dir = join(home, "backups");
+  const [archive] = readdirSync(dir);
+  expect(archive).toEndWith(".tar.gz");
+  expect(
+    Bun.spawnSync([
+      "/usr/bin/tar",
+      "xOf",
+      join(dir, archive ?? ""),
+      "./workspace/exports/test.txt",
+    ]).stdout.toString(),
+  ).toBe("old");
+}, 18000);
 test("Escape walks back through first setup and nested menus without saving secrets", async () => {
   await dialog([
     ["网络代理（可选）", "\r"],
@@ -256,7 +289,7 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
     expect(await new Response(proc.stdout).text()).toContain("proxied");
     expect(await proc.exited).toBe(0);
     expect(requests).toContain("http://model.invalid/v1/chat/completions");
-    const log = readFileSync(join(home, "usage-cli.jsonl"), "utf8");
+    const log = readFileSync(join(home, "state/usage-cli.jsonl"), "utf8");
     expect(log).toContain("fixture");
     expect(log).not.toContain("proxied");
     await dialog([
@@ -290,7 +323,7 @@ test("setup can skip channels and models, disable Exa, and resume without replac
   const path = join(home, "mcp.json");
   const conf = JSON.parse(readFileSync(path, "utf8"));
   expect(conf.mcpServers.exa.enabled).toBe(false);
-  const file = join(home, "telegram.env");
+  const file = join(home, "channels/telegram/telegram.env");
   const data = "PIA_TELEGRAM_TOKEN=123:fake-secret\nPIA_TELEGRAM_OWNER=99\n";
   writeFileSync(file, data, { mode: 0o600 });
   await dialog([
@@ -368,7 +401,7 @@ test("setup verifies a private Telegram challenge before writing a masked, owner
   ]);
   expect(telegramFile(home)?.PIA_TELEGRAM_OWNER).toBe("72");
   expect(telegramFile(home)?.PIA_TELEGRAM_OFFSET).toBe("101");
-  expect(statSync(join(home, "telegram.env")).mode & 0o777).toBe(0o600);
+  expect(statSync(join(home, "channels/telegram/telegram.env")).mode & 0o777).toBe(0o600);
 }, 10000);
 test("installer cancels before provisioning and never requests sudo for cancellation", async () => {
   await dialog(
@@ -576,6 +609,11 @@ test("update checks, verifies and switches releases without setup or restart", (
   pack("v1.0.0");
   expect(run(launcher, "update").success).toBe(false);
   expect(run(launcher, "update", "v1.0.0").success).toBe(true);
+  expect(version()).toBe("pia v1.0.0");
+  mkdirSync(join(home, ".pia/state"), { recursive: true });
+  writeFileSync(join(home, ".pia/state/layout-v2"), "");
+  pack("v0.1.4");
+  expect(run(launcher, "update", "v0.1.4").success).toBe(false);
   expect(version()).toBe("pia v1.0.0");
   expect(readFileSync(settings, "utf8")).toBe("preserve");
   expect(readFileSync(join(home, "calls"), "utf8")).not.toContain("restart");
