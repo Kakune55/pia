@@ -1,14 +1,14 @@
 import type { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as ui from "@clack/prompts";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { doctor } from "./admin";
+import { doctor, reloadChannels, restartBlock } from "./admin";
 import { channelNames } from "./channel";
 import { channelMenu, channelStates, loginChannel } from "./channel-management";
 import { clean } from "./clean";
-import { offerRipgrep } from "./dependencies";
+import { offerHelpers } from "./dependencies";
 import { privateEnv } from "./env";
 import { backup, exclusively } from "./layout";
 import { initMcp, McpInstallError, mcpChoices, searchKey } from "./mcp";
@@ -145,7 +145,7 @@ export async function mcp(
   selected.push(...search);
   await save(selected, tokens, section);
   ui.log.success(
-    `已启用 ${selected.length} 项。${Object.keys(tokens).length ? "密钥已保存到 pia.env，请重启常驻服务和终端会话。" : "常驻服务用 pia reload 重载。"}`,
+    `已启用 ${selected.length} 项。${Object.keys(tokens).length ? "密钥已保存到 pia.env，重启常驻服务和终端会话后生效。" : "常驻服务重载后生效。可用 pia reload。"}`,
   );
 }
 async function hasModel(home: string) {
@@ -196,8 +196,10 @@ function dashboard(home: string, scope: string | undefined, install: boolean) {
     { value: "messages", label: `消息防抖 · ${currentDebounce(home)} 秒` },
     { value: "proxy", label: `网络代理 · ${settings.httpProxy ? "已配置" : "未设置"}` },
     { value: "data", label: "数据管理", hint: "用量、备份与清理" },
-    ...(!install && scope ? [{ value: "service", label: "后台服务", hint: "检查状态与启用" }] : []),
-    { value: "doctor", label: "环境检查" },
+    ...(!install && scope
+      ? [{ value: "service", label: "后台服务", hint: "状态、重启、重载与启用" }]
+      : []),
+    { value: "doctor", label: "环境检查", hint: "检查配置、补装辅助工具" },
     { value: "all", label: "继续初始化", hint: "保留已有配置" },
     { value: "quit", label: "退出" },
   ];
@@ -276,13 +278,106 @@ async function manage(home: string, action: string, lock: Database) {
   }
 }
 
-async function configureService(scope: string, ready: boolean) {
+// Credential and MCP writes replace files atomically. Compare metadata only;
+// group multiple edits in a submenu into a single offer on return.
+function serviceConfig(home: string) {
+  const stamp = (path: string) => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    return stat && [stat.ino, stat.ctimeMs];
+  };
+  const files = paths(home);
+  const restart = JSON.stringify([
+    readSettings(home).settings.httpProxy,
+    stamp(join(home, "pia.env")),
+    ...channelStates(home).map(({ name, paused }) => [paused, stamp(files.account(name))]),
+  ]);
+  return { restart, reload: JSON.stringify(stamp(join(home, "mcp.json"))) };
+}
+
+async function configureService(home: string, scope: string, change?: "restart" | "reload") {
   const ctl = scope === "user" ? ["systemctl", "--user"] : ["systemctl"];
-  const active = Bun.spawnSync([...ctl, "is-active", "--quiet", "pia.service"]).success;
-  ui.log.info(`后台服务：${active ? "运行中" : "未运行"}`);
+  const mainPid = () => {
+    const result = Bun.spawnSync([...ctl, "show", "-p", "MainPID", "--value", "pia.service"]);
+    const pid = result.stdout.toString().trim();
+    if (!result.success || !/^\d+$/.test(pid))
+      throw new SetupError("无法查询 pia.service，请检查 systemd。");
+    return Number(pid);
+  };
+  const pid = mainPid();
+  const names = activeChannels(home);
+  const stop = !names.length;
+  if (pid) {
+    const action =
+      change ??
+      answer(
+        await ui.select({
+          message: `后台服务运行中 · PID ${pid}`,
+          options: [
+            { value: "back", label: "返回" },
+            {
+              value: "restart",
+              label: stop ? "停止服务（无启用渠道）" : "重启服务",
+              hint: "应用渠道、代理和环境变量",
+            },
+            { value: "reload", label: "重载会话", hint: "刷新 MCP、技能和扩展" },
+            ...(scope === "dedicated" ? [] : [{ value: "enable", label: "启用自动启动" }]),
+          ],
+        }),
+      );
+    if (action === "back") return;
+    if (action === "reload") {
+      if (
+        change &&
+        !answer(
+          await ui.confirm({ message: "现在重载各渠道会话以应用 MCP 设置？", initialValue: false }),
+        )
+      )
+        return;
+      const result = await reloadChannels(home);
+      (result.ok ? ui.log.success : ui.log.warn)(result.text);
+      return;
+    }
+    if (action === "restart") {
+      if (!stop && !(await hasModel(home))) {
+        ui.log.warn("未发现可用模型，暂不重启。请先检查模型配置。");
+        return;
+      }
+      if (
+        !answer(
+          await ui.confirm({
+            message: stop
+              ? "没有启用的渠道。现在停止 pia 后台服务？"
+              : `现在重启 pia 服务？所有渠道将短暂断开，启动后启用：${names.join("、")}。忙时取消。`,
+            active: stop ? "停止" : "重启",
+            inactive: "稍后",
+            initialValue: false,
+          }),
+        )
+      )
+        return;
+      const reason = await restartBlock(home, pid);
+      if (reason) return ui.log.warn(reason);
+      if (mainPid() !== pid) return ui.log.warn("服务进程已变化，请重新确认。");
+      const op = stop ? "stop" : "try-restart";
+      if (!Bun.spawnSync([...ctl, op, "pia.service"], { stderr: "inherit" }).success)
+        throw new SetupError(
+          `操作失败，请检查 systemd 权限和服务日志。${scope === "dedicated" ? "专用账户可能需要管理员操作。" : ""}`,
+        );
+      const next = mainPid();
+      if (stop && !next) ui.log.success("后台服务已停止。");
+      else if (!stop && next && next !== pid)
+        ui.log.success(`后台服务已重启 · PID ${next}。渠道连接状态可用 pia status 查看。`);
+      else ui.log.warn("未确认服务状态，请运行 pia status 并检查日志。");
+      return;
+    }
+  } else {
+    ui.log.info("后台服务未运行。");
+    if (stop || !(await hasModel(home))) return;
+    if (scope === "dedicated")
+      return ui.log.info("请以管理员身份运行 systemctl enable --now pia。");
+  }
   if (
-    ready &&
-    scope !== "dedicated" &&
+    pid ||
     answer(
       await ui.confirm({
         message:
@@ -291,9 +386,13 @@ async function configureService(scope: string, ready: boolean) {
       }),
     )
   ) {
-    if (!Bun.spawnSync([...ctl, "enable", "--now", "pia.service"], { stderr: "inherit" }).success)
+    if (
+      !Bun.spawnSync([...ctl, "enable", ...(pid ? [] : ["--now"]), "pia.service"], {
+        stderr: "inherit",
+      }).success
+    )
       throw new SetupError("启用失败，请检查 systemd 权限。");
-    ui.log.success("已启用。已运行的服务不会自动重启。");
+    ui.log.success("已启用自动启动。");
   }
 }
 
@@ -347,12 +446,26 @@ async function setupRun(
       return install ? 2 : 0;
     }
     atMenu = false;
-    if (action !== "all" && action !== "doctor" && action !== "service") {
-      await manage(home, action, lock);
+    if (action === "service" && scope) {
+      await configureService(home, scope);
       return;
     }
-    if (action !== "service" && !(install && scope === "dedicated") && !(await offerRipgrep()))
-      throw cancelled;
+    const before =
+      scope && !install && ["channels", "proxy", "mcp", "search", "all"].includes(action)
+        ? serviceConfig(home)
+        : undefined;
+    const applyChanges = async () => {
+      if (!before || !scope) return;
+      const after = serviceConfig(home);
+      if (before.restart !== after.restart) await configureService(home, scope, "restart");
+      else if (before.reload !== after.reload) await configureService(home, scope, "reload");
+    };
+    if (action !== "all" && action !== "doctor") {
+      await manage(home, action, lock);
+      await applyChanges();
+      return;
+    }
+    if (!(await offerHelpers(install && scope === "dedicated" ? "uv" : "all"))) throw cancelled;
     if (action === "doctor") {
       ui.note((await doctor(home)).text, "环境检查");
       if (!install) return;
@@ -366,15 +479,10 @@ async function setupRun(
       `本地模型：${available ? "可用" : "未发现可用模型"} · 已配置渠道：${names.join("、") || "无"}`,
     );
     const ready = available && names.length > 0;
-    if (action === "service" && scope) await configureService(scope, ready);
+    if (scope && !install && !menu && ready) await configureService(home, scope, "restart");
+    else await applyChanges();
     if (menu && !install) return;
-    if (!install && ready) {
-      ui.log.info(
-        scope
-          ? `请${scope === "dedicated" ? "以管理员身份" : ""}启用服务：systemctl ${scope === "user" ? "--user " : ""}enable --now pia。新增渠道需在空闲时重启服务。`
-          : "前台启动：bun run pia serve",
-      );
-    }
+    if (!install && ready && !scope) ui.log.info("前台启动：bun run pia serve");
     ui.outro(ready ? "配置完成。" : "已保留当前进度，随时可再运行 pia setup。");
     return install && !ready ? 2 : 0;
   } catch (e) {

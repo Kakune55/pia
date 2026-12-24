@@ -1,7 +1,7 @@
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import * as ui from "@clack/prompts";
-import { offerRipgrep } from "../src/dependencies";
+import { offerHelpers } from "../src/dependencies";
 
 function run(cmd: string[]) {
   return Bun.spawnSync(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exitCode;
@@ -77,7 +77,7 @@ if ((prefix.length || linger) && (!Bun.which("sudo") || run(["sudo", "-v"]) !== 
 if (linger && run(["sudo", "--", "loginctl", "enable-linger", userInfo().username]) !== 0)
   fail("无法启用 linger，安装已终止。");
 // The dedicated service account cannot administer packages.
-if (dedicated && !skip && !(await offerRipgrep())) cancel();
+if (dedicated && !skip && !(await offerHelpers(root ? "all" : "system"))) cancel();
 if (run([...prefix, "/bin/sh", "deploy/provision.sh", target, process.execPath]) !== 0)
   fail("安装已终止，请检查上面的错误。");
 ui.log.success(`已安装 ${launcher}`);

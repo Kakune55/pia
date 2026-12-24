@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctor, inspect, queryChannels, startAdmin } from "../src/admin";
+import { doctor, inspect, queryChannels, restartBlock, startAdmin } from "../src/admin";
 import { Inbox } from "../src/inbox";
+import { Restarts } from "../src/restart";
 import { prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
 import { Terminal } from "../src/terminal";
@@ -49,6 +50,14 @@ test("owner-only local queries observe live state without claiming, stopping or 
     expect(statSync(unix).mode & 0o777).toBe(0o600);
     expect((await fetch("http://localhost/tasks", { unix, method: "POST" })).status).toBe(405);
     expect((await fetch("http://localhost/stop", { unix })).status).toBe(404);
+    expect(await restartBlock(home, process.pid)).toContain("无法核实");
+    const restarts = new Restarts(() => {
+      throw Error("read-only check cannot restart");
+    });
+    const remove = restarts.register(inbox, () => "有待投递消息");
+    expect(await restartBlock(home, process.pid)).toContain("有待投递消息");
+    expect(await restartBlock(home, process.pid + 1)).toContain("无法核实");
+    remove();
     const report = await doctor(home);
     expect(report.ok).toBe(true);
     expect(report.text).toContain("服务时区");

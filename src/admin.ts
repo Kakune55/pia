@@ -2,6 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { channelNames } from "./channel";
+import { helperStatus } from "./dependencies";
 import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
 import type { ModelResult } from "./models";
@@ -66,6 +67,10 @@ export function startAdmin(
         return events.handle(request, true);
       if (request.method !== "GET") return new Response(null, { status: 405 });
       switch (path) {
+        case "/restart-check":
+          return inbox.restart
+            ? Response.json({ pid: process.pid, blocked: inbox.restart.blocked() ?? null })
+            : new Response(null, { status: 409 });
         case "/mcp-tools": {
           const names =
             session
@@ -172,6 +177,28 @@ export function channels(home: string) {
     .filter(({ root }) => lstatSync(socket(root), { throwIfNoEntry: false })?.isSocket());
 }
 
+// Every registered channel in the same managed process checks all channels.
+// Never infer idleness from a missing socket or an older service's status text.
+export async function restartBlock(home: string, pid: number) {
+  for (const { root } of channels(home)) {
+    try {
+      const res = await fetch("http://localhost/restart-check", {
+        unix: socket(root),
+        redirect: "error",
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok) continue;
+      const state = await res.json();
+      if (state.pid !== pid) continue;
+      if (state.blocked === null) return;
+      if (typeof state.blocked === "string" && state.blocked) return state.blocked;
+    } catch {
+      // A paused channel can leave a stale socket.
+    }
+  }
+  return "无法核实后台服务是否空闲，未执行操作。若仍在运行旧版，可在聊天中请 pia 重启，或确认空闲后手动重启。";
+}
+
 export async function queryChannels(home: string, query: string): Promise<ModelResult> {
   const targets = channels(home);
   const [first] = targets;
@@ -235,14 +262,12 @@ export async function doctor(
     const mark = color ? `\x1b[${code}m${label}\x1b[0m` : label;
     lines.push(`${mark}  ${name.padEnd(14)}  ${detail}`);
   }
-  for (const [tool, usage] of [
-    ["bash", "执行命令"],
-    ["rg", "记忆搜索需要 ripgrep"],
-    ["fd", "文件查找"],
-    ["journalctl", "查看服务日志"],
-  ] as const) {
-    const path = Bun.which(tool) ?? (tool === "fd" ? Bun.which("fdfind") : null);
-    row(path ? "ok" : tool === "bash" ? "warn" : "optional", tool, path ?? `未安装 · ${usage}`);
+  for (const { name, path, usage } of [
+    { name: "bash", path: Bun.which("bash"), usage: "执行命令" },
+    ...helperStatus(),
+    { name: "journalctl", path: Bun.which("journalctl"), usage: "查看服务日志" },
+  ]) {
+    row(path ? "ok" : name === "bash" ? "warn" : "optional", name, path ?? `未安装 · ${usage}`);
   }
   const filesStart = lines.length;
   for (const name of [

@@ -118,7 +118,19 @@ pia completion fish | source   # Fish
 
 安装后自动进入 `pia setup`，也可以单独运行它补充设置。按提示[配置模型](models.md)、[绑定渠道](channels.md)和[选择 MCP](mcp.md)。多选使用空格切换、回车保存。Esc 返回上一级，在主菜单按 Esc 或在交互提示中按 Ctrl+C 退出。已保存的步骤会保留。已有配置时可只修改其中一项。检查只确认本地模型和绑定配置，不调用模型发送测试消息。
 
-如果缺少记忆搜索需要的 ripgrep，向导会展示安装命令，确认后才调用 `apt-get`、`dnf` 或 `apt`。普通用户安装软件包需要 sudo。选择专用账户时由安装者确认，后续以 pia 账户运行只提示管理员安装。跳过后仍可正常聊天。
+### 辅助工具
+
+初始化或 `pia setup` →「环境检查」会列出缺少的辅助工具。能安装的项目默认全选，空格切换，回车查看计划，确认后才安装。跳过不影响聊天。`pia doctor` 只检查命令路径。
+
+- `rg`（ripgrep）为 `memory_search` 搜索记忆内容；`fd`（fd-find）按文件名或路径查找，兼容 Debian 的 `fdfind`。
+- `jq` 筛选 JSON，`git` 管理代码版本，`unzip` 解压 ZIP 附件。
+- `uv` 隔离运行 Python 脚本和工具。已有 `uv` 优先；Linux x64 和 ARM64 可从 GitHub 下载 Astral 官方 uv 0.14.0，校验 SHA-256 后安装 `uv` 和 `uvx`，保留已有命令。root 安装到 `/usr/local/bin`，普通用户安装到 `~/.local/bin`，请确保对应目录在 PATH 中。卸载 pia 时保留这些工具。
+
+除 uv 外，向导通过 `apt-get`、`dnf` 或 `apt` 安装系统包。普通用户需要 sudo。专用账户模式下，安装者先确认系统包。普通用户通过 sudo 创建专用账户时，uv 由 pia 账户安装。后续缺少系统包时向导会给出管理员安装命令。
+
+uv 默认从 PyPI 获取 Python 包，不会测速自动选源。如需指定可信镜像，可在 `~/.pia/pia.env` 中设置 `UV_DEFAULT_INDEX=https://镜像域名/simple/`，替换为实际地址并在空闲时重启服务。此设置不改变 uv 本身的下载地址。
+
+### 启用服务
 
 安装向导检测到模型和渠道后会询问是否启用服务。只用微信或 QQ 时无需创建 `channels/telegram/telegram.env`。安装入口不加载当前目录的 `.env`。通用环境变量由运行账户从 `~/.pia/pia.env` 读取。
 

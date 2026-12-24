@@ -43,6 +43,10 @@ export class RestartApproval {
     private service: Restarts,
   ) {}
 
+  blocked() {
+    return this.service.blocked();
+  }
+
   ask() {
     this.expires = 0;
     this.ack = undefined;
@@ -90,7 +94,7 @@ export class RestartApproval {
   flush() {
     if (!this.confirmed) return;
     this.confirmed = false;
-    const reason = this.service.blocked();
+    const reason = this.blocked();
     if (reason) this.inbox.notify(reason);
     else this.ack = this.inbox.notify("已确认，准备重启 pia。启动后会在这里通知。")[0];
   }

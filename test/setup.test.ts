@@ -30,6 +30,7 @@ let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "pia-setup-"));
   writeFileSync(join(home, "rg"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  writeFileSync(join(home, "uv"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 function env() {
@@ -540,6 +541,97 @@ test("installer distinguishes cancellation from a ready setup and skips configur
   expect(text).toContain("配置完成。");
 }, 15000);
 
+test("managed setup offers restart after proxy edits and checks the live process after consent", async () => {
+  const data = join(home, ".pia");
+  enterLayout(data).close();
+  writeFileSync(join(data, "pia.env"), "OPENAI_API_KEY=fake-secret\n", { mode: 0o600 });
+  writeFileSync(join(data, "channels/qq/qq.json"), "{}", { mode: 0o600 });
+  writeFileSync(
+    join(home, "mock.ts"),
+    `
+    process.env.PIA_HOME = process.env.HOME + "/.pia";
+    process.env.PIA_SERVICE_SCOPE = "user";
+  `,
+  );
+  writeFileSync(
+    join(home, "systemctl"),
+    `#!/bin/sh
+test "$1" = --user || exit 1
+case "$2" in
+  show) if test -e "$HOME/restarted"; then echo 1235; else echo 1234; fi ;;
+  try-restart) echo "$*" > "$HOME/restarted" ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  mkdirSync(join(data, "run"), { recursive: true, mode: 0o700 });
+  const requests: string[] = [];
+  let busy = true;
+  const server = Bun.serve({
+    unix: paths(data).socket("qq"),
+    async fetch(req) {
+      requests.push(new URL(req.url).pathname);
+      if (req.method === "POST" && (await req.text()) === "/reload")
+        return Response.json({ ok: true, text: "已重载测试会话" });
+      return Response.json({ pid: 1234, blocked: busy ? "其他渠道有任务" : null });
+    },
+  });
+  const menu = "检测到已有配置";
+  const select = (n: number) => `${"\x1b[B".repeat(n)}\r`;
+  try {
+    const output = await dialog([
+      [menu, select(5)],
+      ["网络代理（可选）", "http://localhost:7890\r"],
+      ["现在重启 pia 服务", "n"],
+      [menu, select(5)],
+      ["网络代理（可选）", "\r"],
+      [menu, select(7)],
+      ["后台服务运行中", select(1)],
+      ["现在重启 pia 服务", "y"],
+      [menu, "\x1b"],
+    ]);
+    expect(output).toContain("其他渠道有任务");
+    expect(requests).toEqual(["/restart-check"]);
+    expect(existsSync(join(home, "restarted"))).toBe(false);
+    busy = false;
+    const reload = await dialog([
+      [menu, select(3)],
+      ["启用 MCP", " \r"],
+      ["现在重载各渠道会话", "y"],
+      [menu, select(2)],
+      ["联网搜索 ·", "\r"],
+      ["EXA_API_KEY", "sample-key\r"],
+      ["现在重启 pia 服务", "n"],
+      [menu, select(1)],
+      ["选择渠道", select(2)],
+      ["QQ · 选择操作", select(1)],
+      ["QQ · 选择操作", "\x1b"],
+      ["选择渠道", "\x1b"],
+      ["现在停止 pia 后台服务", "n"],
+      [menu, "\x1b"],
+    ]);
+    expect(reload).toContain("已重载测试会话");
+    expect(requests).toEqual(["/restart-check", "/model"]);
+    expect(existsSync(join(home, "restarted"))).toBe(false);
+    const result = await dialog([
+      [menu, select(1)],
+      ["选择渠道", select(2)],
+      ["QQ · 选择操作", select(1)],
+      ["QQ · 选择操作", "\x1b"],
+      ["选择渠道", "\x1b"],
+      ["现在重启 pia 服务", "y"],
+      [menu, "\x1b"],
+    ]);
+    expect(result).toContain("后台服务已重启");
+    expect(readFileSync(join(home, "restarted"), "utf8").trim()).toBe(
+      "--user try-restart pia.service",
+    );
+  } finally {
+    await server.stop(true);
+  }
+}, 18000);
+
 test("search selection masks, cancels, reuses and rotates keys", async () => {
   const run = (move: string, secret: string, last = "\r") =>
     dialog(
@@ -590,7 +682,7 @@ test("setup can skip channels and models, disable Exa, and resume without replac
   expect(JSON.parse(readFileSync(path, "utf8")).mcpServers.context7.enabled).toBe(true);
 }, 18000);
 for (const manager of ["apt-get", "dnf"]) {
-  test(`setup installs ripgrep with ${manager} only after consent and verifies rg`, async () => {
+  test(`setup installs selected helpers with ${manager} and verifies each command`, async () => {
     rmSync(join(home, "rg"));
     writeFileSync(
       join(home, "sudo"),
@@ -606,11 +698,13 @@ exec "$@"
       `#!/bin/sh
 echo "$*" > "$HOME/invocation"
 /bin/cp "$0" "$HOME/rg"
+/bin/cp "$0" "$HOME/fdfind"
 `,
       { mode: 0o700 },
     );
     const text = await dialog([
-      ["是否安装以启用记忆搜索", "y"],
+      ["安装缺少的辅助工具", manager === "dnf" ? "\x1b[B\x1b[B \r" : "\r"],
+      ["确认安装所选辅助工具", "y"],
       ["网络代理（可选）", "\r"],
       ["现在配置模型", "n"],
       ["添加聊天渠道", "\r"],
@@ -618,23 +712,64 @@ echo "$*" > "$HOME/invocation"
       ["EXA_API_KEY", "\r"],
       ["启用 MCP", "\r"],
     ]);
-    expect(readFileSync(join(home, "invocation"), "utf8").trim()).toBe("install -y ripgrep");
+    expect(readFileSync(join(home, "invocation"), "utf8").trim()).toBe(
+      `install -y ripgrep fd-find${manager === "dnf" ? "" : " jq"} git unzip`,
+    );
     expect(text).toContain("ripgrep 已安装");
+    expect(text).toContain("fd-find 已安装");
+    expect(text).toContain("仍未找到 git");
+    expect(text.includes("仍未找到 jq")).toBe(manager !== "dnf");
   }, 10000);
 }
 test("skipping the package prompt does not invoke apt and doctor uses color in a terminal", async () => {
   rmSync(join(home, "rg"));
+  rmSync(join(home, "uv"));
+  writeFileSync(join(home, "sudo"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  writeFileSync(join(home, "fdfind"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(join(home, "apt-get"), '#!/bin/sh\necho ran > "$HOME/invocation"\n', {
     mode: 0o700,
   });
   writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
   const text = await dialog([
     ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
-    ["是否安装以启用记忆搜索", "n"],
+    ["安装缺少的辅助工具", "\r"],
+    ["确认安装所选辅助工具", "n"],
     ["检测到已有配置", "\x1b"],
   ]);
   expect(existsSync(join(home, "invocation"))).toBe(false);
+  expect(text).toContain("astral-sh/uv");
+  expect(text).not.toContain("fd-find");
+  expect(text).toContain("fdfind");
   for (const marker of ["32m✓ 正常", "33m○ 可选", "31m! 警告"]) expect(text).toContain(marker);
+}, 10000);
+test.skipIf(process.getuid?.() === 0)(
+  "doctor finds user uv while preferring an existing command on PATH",
+  () => {
+    const managed = join(home, ".local/bin/uv");
+    mkdirSync(join(home, ".local/bin"), { recursive: true });
+    writeFileSync(managed, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    const report = () =>
+      Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "doctor"], {
+        env: env(),
+      }).stdout.toString();
+    expect(report()).toContain(join(home, "uv"));
+    rmSync(join(home, "uv"));
+    expect(report()).toContain(managed);
+  },
+);
+test("uv installation rejects a corrupted download and setup can continue without sudo", async () => {
+  rmSync(join(home, "uv"));
+  writeFileSync(join(home, "mock.ts"), `globalThis.fetch = async () => new Response("invalid");`);
+  writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
+  const text = await dialog([
+    ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
+    ["安装缺少的辅助工具", "\r"],
+    ["确认安装所选辅助工具", "y"],
+    ["检测到已有配置", "\x1b"],
+  ]);
+  expect(text).toContain("uv 安装失败");
+  expect(existsSync(join(home, ".local/bin/uv"))).toBe(false);
+  expect(existsSync(join(home, ".local/bin/uvx"))).toBe(false);
 }, 10000);
 test("setup verifies a private Telegram challenge before writing a masked, owner-only binding", async () => {
   writeFileSync(
