@@ -32,7 +32,7 @@ test("dynamic candidates are local, filtered, and don't initialize an empty home
       },
     }),
   );
-  expect(cli("__complete", "enable")).toBe("docs\nagent-browser");
+  expect(cli("__complete", "enable")).toBe("docs\nagent-browser\nexa\ntavily\nbrave");
   expect(cli("__complete", "disable")).toBe("search");
   expect(cli("__complete", "remove")).toBe("docs\nsearch");
   writeFileSync(

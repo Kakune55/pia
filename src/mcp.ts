@@ -8,8 +8,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { inspect } from "./admin";
+import { saveSearchKey } from "./env";
 import { paths } from "./paths";
 
 const browser = "agent-browser";
@@ -71,7 +73,7 @@ export function browserEnabled(home: string) {
     return false;
   }
 }
-export class BrowserInstallError extends Error {}
+export class McpInstallError extends Error {}
 async function installBrowser(home: string) {
   const { args, env } = browserPreset(home);
   const cwd = env.HOME;
@@ -100,7 +102,7 @@ async function installBrowser(home: string) {
       if ((await child.exited) !== 0) throw Error();
     }
   } catch {
-    throw new BrowserInstallError(
+    throw new McpInstallError(
       "agent-browser 或 Chrome 安装失败，未保存 MCP 更改。请检查网络、磁盘和目录权限后重试。",
     );
   }
@@ -122,6 +124,65 @@ const presets = {
     timeout: 20,
   },
 } satisfies Record<string, McpServerConfig>;
+const bravePackage = "@brave/brave-search-mcp-server";
+function searchPresets(home: string): Record<string, McpServerConfig> {
+  return {
+    exa: { ...presets.exa, enabled: false },
+    tavily: {
+      url: "https://mcp.tavily.com/mcp/",
+      headers: { Authorization: `Bearer \${TAVILY_API_KEY}` },
+      enabled: false,
+      exposure: "direct",
+      timeout: 20,
+    },
+    brave: {
+      command: process.execPath,
+      args: [
+        "--no-env-file",
+        join(home, "tools/brave/node_modules", bravePackage, "dist/index.js"),
+        "--enabled-tools",
+        "brave_web_search",
+      ],
+      env: { BRAVE_API_KEY: `\${BRAVE_API_KEY}` },
+      enabled: false,
+      exposure: "direct",
+      timeout: 20,
+    },
+  };
+}
+function searches(home: string, servers: Record<string, unknown>) {
+  return Object.entries(searchPresets(home)).filter(([name, preset]) => {
+    const current = servers[name];
+    return (
+      current === undefined ||
+      (object(current) &&
+        (name === "exa"
+          ? current.url === presets.exa.url
+          : isDeepStrictEqual({ ...current, enabled: false }, preset)))
+    );
+  });
+}
+async function installBrave(home: string) {
+  const cwd = join(home, "tools/brave");
+  const installed = () =>
+    Bun.file(join(cwd, "node_modules", bravePackage, "dist/index.js")).size > 0;
+  if (installed()) return;
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(cwd, "package.json"),
+    format({ private: true, dependencies: { [bravePackage]: "2.2.0" } }),
+  );
+  const child = Bun.spawn([process.execPath, "install", "--ignore-scripts"], {
+    cwd,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if ((await child.exited) !== 0 || !installed())
+    throw new McpInstallError("Brave Search 安装失败，请检查网络和目录权限。");
+}
+export function searchKey(name: string) {
+  return name === "tavily" ? "TAVILY_API_KEY" : name === "brave" ? "BRAVE_API_KEY" : undefined;
+}
 export const mcpUsage = `  pia mcp                       # 交互勾选服务
   pia mcp list | status
   pia mcp enable <名称> | disable <名称>
@@ -267,6 +328,20 @@ export async function mcpCLI(home: string, args: string[]) {
       servers[name] = { url: value.url, enabled: true, exposure: value.exposure };
     } else if (args.length === 2 && ["remove", "enable", "disable"].includes(action)) {
       if (action === "enable" && name === browser) offerBrowser(home, servers);
+      if (action === "enable") {
+        const choices = searches(home, servers);
+        const preset = choices.find(([id]) => id === name)?.[1];
+        if (preset) {
+          const key = searchKey(name);
+          if (key && !process.env[key]) return fail(`请先运行 pia mcp 配置 ${key}。`);
+          if (name === "brave") await installBrave(home);
+          for (const [id] of choices) {
+            const other = servers[id];
+            if (object(other)) other.enabled = false;
+          }
+          servers[name] ??= preset;
+        }
+      }
       if (!validName(name) || !Object.hasOwn(servers, name)) return fail("找不到服务。");
       const entry = servers[name];
       if (action === "remove") delete servers[name];
@@ -284,7 +359,7 @@ export async function mcpCLI(home: string, args: string[]) {
       text: `已更新 ${name}。常驻服务运行 pia reload 生效，终端会话输入 /reload。`,
     };
   } catch (error) {
-    if (error instanceof BrowserInstallError) return fail(error.message);
+    if (error instanceof McpInstallError) return fail(error.message);
     return fail("无法管理 MCP，请检查 mcp.json 的 JSON 格式、所有者和写入权限。");
   }
 }
@@ -304,21 +379,28 @@ function saveMcp(home: string, original: string, config: Record<string, unknown>
 }
 export function mcpChoices(home: string) {
   const { original, config, servers } = readMcp(home);
+  const search = searches(home, servers);
+  const missing = new Set(search.filter(([id]) => !Object.hasOwn(servers, id)).map(([id]) => id));
   const existing = Object.hasOwn(servers, browser);
   offerBrowser(home, servers);
+  for (const [id, preset] of search) servers[id] ??= preset;
   const options = Object.entries(servers).map(([value, c]) => {
     if (!validName(value) || !object(c)) throw Error();
     return {
       value,
       label: value,
       enabled: c.enabled !== false,
-      virtual: value === browser && !existing,
+      search: search.some(([id]) => id === value),
+      virtual: missing.has(value) || (value === browser && !existing),
       browser: value === browser && managed(home, c),
     };
   });
   return {
     options,
-    async save(selected: string[]) {
+    async save(selected: string[], token?: string) {
+      const provider = options.find((o) => o.search && selected.includes(o.value))?.value;
+      const key = searchKey(provider ?? "");
+      if (provider === "brave") await installBrave(home);
       let changed = false;
       for (const item of options) {
         const entry = servers[item.value];
@@ -332,6 +414,10 @@ export function mcpChoices(home: string) {
           entry.enabled = enabled;
           changed = true;
         }
+      }
+      if (key && token) {
+        if (read(home) !== original) throw Error();
+        saveSearchKey(home, key, token);
       }
       if (changed) saveMcp(home, original, config);
     },

@@ -22,6 +22,25 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 const read = () => JSON.parse(readFileSync(file, "utf8"));
+test("Brave switches only managed search services and preserves a custom Tavily", async () => {
+  initMcp(home);
+  const conf = read();
+  conf.mcpServers.tavily = { url: "https://example.invalid/custom" };
+  writeFileSync(file, JSON.stringify(conf));
+  await Bun.write(
+    join(home, "tools/brave/node_modules/@brave/brave-search-mcp-server/dist/index.js"),
+    "// fixture",
+  );
+  const choices = mcpChoices(home);
+  expect(choices.options.find((o) => o.value === "tavily")?.search).toBe(false);
+  await choices.save(["tavily", "brave"]);
+  const { brave, exa, tavily } = read().mcpServers;
+  expect(exa.enabled).toBe(false);
+  expect(brave.env.BRAVE_API_KEY).toBe(`\${BRAVE_API_KEY}`);
+  expect(tavily).toEqual(conf.mcpServers.tavily);
+  expect((await mcpCLI(home, ["enable", "exa"])).ok).toBe(true);
+  expect(read().mcpServers.brave.enabled).toBe(false);
+});
 test("MCP presets and CLI preserve custom entries and never print credentials", async () => {
   const cli = (...args: string[]) => mcpCLI(home, args);
   expect((await cli("list")).text).toBe(

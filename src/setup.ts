@@ -7,7 +7,8 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 import { doctor } from "./admin";
 import { offerRipgrep } from "./dependencies";
-import { BrowserInstallError, initMcp, mcpChoices } from "./mcp";
+import { privateEnv } from "./env";
+import { initMcp, McpInstallError, mcpChoices, searchKey } from "./mcp";
 import { addModel } from "./model-wizard";
 import { channelNames, paths } from "./paths";
 import { loginQQ, qqAccount } from "./qq";
@@ -138,33 +139,73 @@ export async function mcp(home: string, standalone = false) {
   ui.log.info("启用的 MCP 会在会话启动时连接。调用时会向第三方发送搜索词、网址等参数。");
   initMcp(home);
   const { options, save } = mcpChoices(home);
-  if (!options.length) {
-    ui.log.info("暂无服务，可用 pia mcp add 添加。");
-    return;
-  }
-  const selected = await ui.multiselect({
-    message: "启用 MCP · 空格切换，回车保存",
-    options: options.map(({ value, label, browser }) => ({
-      value,
-      label,
-      hint:
-        value === "exa"
-          ? "联网搜索与网页提取"
-          : value === "context7"
-            ? "技术文档查询"
-            : browser
-              ? "本地浏览器 · 首次启用下载 Chrome 和 agent-browser，含 Skill"
-              : undefined,
-    })),
-    initialValues: options.filter((o) => o.enabled).map((o) => o.value),
-    required: false,
+  const providers = options.filter((o) => o.search);
+  const others = options.filter((o) => !o.search);
+  const cancel = () => {
+    if (!standalone) throw cancelled;
+  };
+  const search = await ui.select({
+    message: "联网搜索 · 选择一个服务",
+    initialValue: providers.find((o) => o.enabled)?.value ?? "",
+    options: [
+      ...["exa", "tavily", "brave"]
+        .filter((id) => providers.some((o) => o.value === id))
+        .map((value) => ({
+          value,
+          label: value === "exa" ? "Exa" : value === "tavily" ? "Tavily" : "Brave Search",
+          hint:
+            value === "exa"
+              ? "免密钥，有免费限额"
+              : value === "brave"
+                ? "需要 API Key，首次启用下载官方 MCP"
+                : "需要 API Key",
+        })),
+      { value: "", label: "关闭内置搜索" },
+    ],
   });
+  if (ui.isCancel(search)) return cancel();
+  const key = searchKey(search);
+  let token: string | undefined;
+  if (key) {
+    const existing = process.env[key];
+    if (existing && privateEnv(home, "pia.env")?.[key] !== existing)
+      ui.log.info(`使用进程环境中的 ${key}，请确保常驻服务也已设置。`);
+    else {
+      const secret = await ui.password({
+        message: `${key}${existing ? "（回车保留，输入新密钥替换）" : ""}`,
+        validate: (v) =>
+          (!v && existing) || /^[\w.+=/-]+$/.test(v ?? "") ? undefined : "请输入有效的 API Key",
+      });
+      if (ui.isCancel(secret)) return cancel();
+      token = secret;
+    }
+  }
+  const selected = others.length
+    ? await ui.multiselect({
+        message: "启用 MCP · 空格切换，回车保存",
+        options: others.map(({ value, label, browser }) => ({
+          value,
+          label,
+          hint:
+            value === "context7"
+              ? "技术文档查询"
+              : browser
+                ? "本地浏览器 · 首次启用下载 Chrome 和 agent-browser，含 Skill"
+                : undefined,
+        })),
+        initialValues: others.filter((o) => o.enabled).map((o) => o.value),
+        required: false,
+      })
+    : [];
   if (ui.isCancel(selected)) {
     if (standalone) return;
     throw cancelled;
   }
-  await save(selected);
-  ui.log.success(`已启用 ${selected.length} 项。常驻服务用 pia reload 重载。`);
+  if (search) selected.push(search);
+  await save(selected, token);
+  ui.log.success(
+    `已启用 ${selected.length} 项。${token ? "密钥已保存到 pia.env，请重启常驻服务和终端会话。" : "常驻服务用 pia reload 重载。"}`,
+  );
 }
 async function hasModel(home: string) {
   const runtime = await ModelRuntime.create({
@@ -338,7 +379,7 @@ async function setupRun(home: string, install: boolean, menu: boolean, escaped: 
       return install ? 2 : 0;
     }
     ui.cancel(
-      e instanceof SetupError || e instanceof BrowserInstallError
+      e instanceof SetupError || e instanceof McpInstallError
         ? e.message
         : `${step}设置未完成，请检查文件权限、配置和网络后重试。`,
     );

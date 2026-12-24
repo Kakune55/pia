@@ -5,8 +5,16 @@
 | 服务 | 默认 | 用途 |
 | --- | --- | --- |
 | [Exa](https://docs.exa.ai/reference/exa-mcp) | 开启 | 搜索公开网页、提取网页正文。预设地址只请求 `web_search_exa` 和 `web_fetch_exa`。 |
+| [Tavily](https://docs.tavily.com/documentation/mcp) | 关闭 | 通过官方 HTTP MCP 搜索和提取网页。 |
+| [Brave Search](https://github.com/brave/brave-search-mcp-server) | 关闭 | 本地启动官方 MCP，仅启用 `brave_web_search`。 |
 | [Context7](https://context7.com/) | 关闭 | 查询软件库文档和代码示例。 |
 | [agent-browser](https://agent-browser.dev/) | 关闭 | 本地无头 Chrome，按需发现交互工具，附带浏览器 Skill。 |
+
+运行 `pia setup` 或 `pia mcp`，先单选内置搜索服务，也可以关闭，再勾选其他 MCP。遇到限流时可手动切换，不会自动把查询转给其他服务。同名自定义端点仍在多选列表中单独管理。
+
+选择 [Tavily](https://app.tavily.com/) 或 [Brave Search](https://api-dashboard.search.brave.com/) 后，按提示隐藏输入 API Key，最后回车保存。密钥以明文写入权限 600 的 `$PIA_HOME/pia.env`，变量分别为 `TAVILY_API_KEY` 和 `BRAVE_API_KEY`。切换或关闭后保留密钥；再次选择时回车复用，也可输入新密钥替换。进程环境优先。新增或更换密钥后请重启常驻服务和终端会话。请留意各服务的额度和计费。
+
+已有对应环境变量时，也可运行 `pia mcp enable tavily`、`pia mcp enable brave` 或 `pia mcp enable exa` 切换。首次启用 Brave 时用 Bun 在 `$PIA_HOME/tools/brave/` 安装官方服务 2.2.0，需要联网。备份不包含其依赖，恢复后重新运行 `pia mcp enable brave` 补装。
 
 在 `pia setup` 勾选 agent-browser，或运行 `pia mcp enable agent-browser`。旧配置没有该条目也可选择，未选时不会补写。启用时用 Bun 安装 agent-browser 0.45.1 并下载 Chrome（约 200 MB），需要联网。使用已有同名自定义服务时保留原配置，不自动安装。重载后主助理和 Worker 可使用配套 Skill，同名用户 Skill 优先。
 

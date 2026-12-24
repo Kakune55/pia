@@ -14,7 +14,7 @@ import {
   requestModel,
 } from "./admin";
 import { backup, enterLayout, layoutLock, migrate } from "./layout";
-import { BrowserInstallError, initMcp, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
+import { initMcp, McpInstallError, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
 import { pending } from "./paths";
 import { loginQQ } from "./qq";
@@ -230,7 +230,7 @@ if (args[0] === "--version") {
     await (await import("./setup")).mcp(home, true);
   } catch (error) {
     console.error(
-      error instanceof BrowserInstallError
+      error instanceof McpInstallError
         ? error.message
         : "无法管理 MCP，请检查 mcp.json 和目录权限。",
     );

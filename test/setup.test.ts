@@ -139,7 +139,13 @@ test("terminal model menus search display names, route Worker and thinking chang
   await run(["model", "default"], [["输入关键词搜索", "\x1b"]]);
   expect(settings().defaultModel).toBe("org/b");
   const commands: string[] = [];
-  await run(["mcp"], [["启用 MCP", "\x1b[B \r"]]);
+  await run(
+    ["mcp"],
+    [
+      ["联网搜索 ·", "\r"],
+      ["启用 MCP", " \r"],
+    ],
+  );
   const servers = ["wechat", "qq"].map((name) => {
     return Bun.serve({
       unix: join(home, "run", `${name}.sock`),
@@ -224,7 +230,7 @@ test("Escape walks back through first setup and nested menus without saving secr
     ["网络代理（可选）", "\r"],
     ["现在配置模型", "n"],
     ["添加聊天渠道", "\r"],
-    ["启用 MCP", "\x1b"],
+    ["联网搜索 ·", "\x1b"],
     ["添加聊天渠道", " \r"],
     ["BotFather", "\x1b"],
     ["添加聊天渠道", "\x1b"],
@@ -235,7 +241,7 @@ test("Escape walks back through first setup and nested menus without saving secr
     ["现在配置模型", "\x1b"],
     ["网络代理（可选）", "\x1b"],
     ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
-    ["启用 MCP", "\x1b"],
+    ["联网搜索 ·", "\x1b"],
     ["检测到已有配置", "\x1b"],
   ]);
   expect(existsSync(join(home, "telegram.env"))).toBe(false);
@@ -264,6 +270,7 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
       ["网络代理（可选）", `${proxy.url.origin}\r`],
       ["现在配置模型", "n"],
       ["添加聊天渠道", "\r"],
+      ["联网搜索 ·", "\r"],
       ["启用 MCP", "\r"],
     ]);
     expect(JSON.parse(readFileSync(file, "utf8")).httpProxy).toBe(proxy.url.origin);
@@ -313,12 +320,38 @@ test("Ctrl+C exits setup directly", async () => {
   expect(text).not.toContain("检测到已有配置");
 });
 
+test("search selection masks, cancels, reuses and rotates keys", async () => {
+  const run = (move: string, secret: string, last = "\r") =>
+    dialog(
+      [
+        ["联网搜索 ·", `${move}\r`],
+        ["TAVILY_API_KEY", `${secret}\r`],
+        ["启用 MCP", last],
+      ],
+      "src/cli.ts",
+      ["mcp"],
+    );
+  const file = join(home, "pia.env");
+  const config = () => readFileSync(join(home, "mcp.json"), "utf8");
+  await run("\x1b[B", "fake-cancel", "\x1b");
+  expect(existsSync(file)).toBe(false);
+  expect(await run("\x1b[B", "fake-token")).not.toContain("fake-token");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(config()).not.toContain("fake-token");
+  expect(JSON.parse(config()).mcpServers.exa.enabled).toBe(false);
+  expect(JSON.parse(config()).mcpServers.tavily.enabled).toBe(true);
+  await run("", "");
+  expect(readFileSync(file, "utf8")).toBe("TAVILY_API_KEY=fake-token\n");
+  await run("", "replacement");
+  expect(readFileSync(file, "utf8")).toBe("TAVILY_API_KEY=replacement\n");
+}, 20000);
 test("setup can skip channels and models, disable Exa, and resume without replacing secrets", async () => {
   await dialog([
     ["网络代理（可选）", "\r"],
     ["现在配置模型", "n"],
     ["添加聊天渠道", "\r"],
-    ["启用 MCP", " \r"],
+    ["联网搜索 ·", "\x1b[A\r"],
+    ["启用 MCP", "\r"],
   ]);
   const path = join(home, "mcp.json");
   const conf = JSON.parse(readFileSync(path, "utf8"));
@@ -328,7 +361,8 @@ test("setup can skip channels and models, disable Exa, and resume without replac
   writeFileSync(file, data, { mode: 0o600 });
   await dialog([
     ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
-    ["启用 MCP", "\x1b[B \r"],
+    ["联网搜索 ·", "\r"],
+    ["启用 MCP", " \r"],
   ]);
   expect(readFileSync(file, "utf8")).toBe(data);
   expect(JSON.parse(readFileSync(path, "utf8")).mcpServers.context7.enabled).toBe(true);
@@ -358,6 +392,7 @@ echo "$*" > "$HOME/invocation"
       ["网络代理（可选）", "\r"],
       ["现在配置模型", "n"],
       ["添加聊天渠道", "\r"],
+      ["联网搜索 ·", "\r"],
       ["启用 MCP", "\r"],
     ]);
     expect(readFileSync(join(home, "invocation"), "utf8").trim()).toBe("install -y ripgrep");
@@ -397,6 +432,7 @@ test("setup verifies a private Telegram challenge before writing a masked, owner
     ["添加聊天渠道", " \r"],
     ["BotFather 提供", "42:fake-secret\r"],
     ["确认 Telegram 账号 72", "y"],
+    ["联网搜索 ·", "\r"],
     ["启用 MCP", "\r"],
   ]);
   expect(telegramFile(home)?.PIA_TELEGRAM_OWNER).toBe("72");

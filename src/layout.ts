@@ -108,6 +108,7 @@ export function backup(home: string, upgrade = false) {
   if (!upgrade)
     excludes.push(
       "tools/agent-browser/node_modules",
+      "tools/brave/node_modules",
       "tools/agent-browser/.agent-browser/browsers",
       "tools/agent-browser/.bun",
     );
