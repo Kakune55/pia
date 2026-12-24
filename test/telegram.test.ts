@@ -400,7 +400,7 @@ test("only bound private messages enter Pi, including control commands", () => {
   expect(inbox.nextBatch()).toBeUndefined();
 });
 
-test("debounce settings apply per batch, including short waits, a cap and zero", () => {
+test("debounce settings apply per batch, including short waits, ignored legacy caps and zero", () => {
   const save = (seconds: number, maxSeconds: number) =>
     writeFileSync(
       join(dir, "settings.json"),
@@ -411,24 +411,24 @@ test("debounce settings apply per batch, including short waits, a cap and zero",
   expect(inbox.nextBatch(0)).toEqual({ delay: 1500 });
   save(0, 0);
   inbox.accept([message(2, "two")], 1000);
-  expect(inbox.nextBatch(1999)).toEqual({ delay: 1 });
-  expect(inbox.nextBatch(2000)).toMatchObject({ id: 1 });
+  expect(inbox.nextBatch(2499)).toEqual({ delay: 1 });
+  expect(inbox.nextBatch(2500)).toMatchObject({ id: 1 });
   inbox.finish(1, "ok");
-  inbox.accept([message(3, "now")], 2100);
-  expect(inbox.nextBatch(2100)).toMatchObject({ id: 3 });
+  inbox.accept([message(3, "now")], 2600);
+  expect(inbox.nextBatch(2600)).toMatchObject({ id: 3 });
   inbox.finish(3, "ok");
   save(12, 20);
-  inbox.accept([message(4, "long")], 2200);
-  expect(inbox.nextBatch(2200)).toEqual({ delay: 12000 });
+  inbox.accept([message(4, "long")], 2700);
+  expect(inbox.nextBatch(2700)).toEqual({ delay: 12000 });
 });
 
-test("aggregation waits for 5s silence capped at 8s, preserving order and reply ID", () => {
+test("aggregation waits for 5s silence beyond the former 8s cap, preserving order and reply ID", () => {
   inbox.accept([message(1, "a")], 0);
   expect(inbox.nextBatch(4999)).toEqual({ delay: 1 });
   inbox.accept([message(2, "b")], 4000);
   inbox.accept([message(3, "c", { reply_to_message: { message_id: 1 } })], 7000);
-  expect(inbox.nextBatch(7999)).toEqual({ delay: 1 });
-  expect(inbox.nextBatch(8000)).toEqual({ id: 1, text: "[#1] a\n\n[#2] b\n\n[#3，回复 #1] c" });
+  expect(inbox.nextBatch(8000)).toEqual({ delay: 4000 });
+  expect(inbox.nextBatch(12000)).toEqual({ id: 1, text: "[#1] a\n\n[#2] b\n\n[#3，回复 #1] c" });
 });
 
 test("status and stop mention running work without cancelling it", () => {

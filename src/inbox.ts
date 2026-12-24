@@ -28,16 +28,6 @@ interface TaskControls {
   cancel(id: number): string;
 }
 
-export function batchDelay(first: number, last: number, now: number, config = defaultDebounce) {
-  return Math.max(
-    0,
-    Math.min(
-      first + Math.round(config.maxSeconds * 1000),
-      last + Math.round(config.seconds * 1000),
-    ) - now,
-  );
-}
-
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
   readonly limits: Limits;
@@ -454,14 +444,9 @@ export class Inbox {
         console.warn("pia: 请检查 settings.json 的 messageDebounce，暂时沿用上次有效的等待时间。");
       }
     }
-    const delay = batchDelay(
-      first.received,
-      rows.at(-1)?.received ?? first.received,
-      now,
-      this.debounce,
-    );
-    if (delay > 0) return { delay };
     const last = rows.at(-1) ?? first;
+    const delay = last.received + Math.round(this.debounce * 1000) - now;
+    if (delay > 0) return { delay };
     console.info(
       `pia: updates ${rows.map((r) => r.id).join(",")} -> update ${first.id} count=${rows.length} waitMs=${Math.max(0, now - first.received)}`,
     );

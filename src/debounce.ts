@@ -2,8 +2,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 
-export const debounceHelp =
-  "pia debounce [秒数 [最长秒数] | reset]  # 所有聊天渠道，默认 5 秒，最长 8 秒";
+export const debounceHelp = "pia debounce [秒数 | reset]  # 所有聊天渠道，默认 5 秒";
 
 function rawSettings(file: string) {
   try {
@@ -21,15 +20,7 @@ function validate(value: unknown) {
   const seconds = "seconds" in value ? value.seconds : 5;
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0 || seconds > 60)
     throw Error("messageDebounce.seconds 须为 0 到 60 秒。");
-  const maxSeconds = "maxSeconds" in value ? value.maxSeconds : seconds + 3;
-  if (
-    typeof maxSeconds !== "number" ||
-    !Number.isFinite(maxSeconds) ||
-    maxSeconds < seconds ||
-    maxSeconds > 120
-  )
-    throw Error("messageDebounce.maxSeconds 须不小于等待时间，且不超过 120 秒。");
-  return { seconds, maxSeconds };
+  return seconds;
 }
 
 export const defaultDebounce = validate(undefined);
@@ -50,14 +41,10 @@ export function debounceCommand(home: string, args: string[]) {
   let next = value;
   if (reset) next = undefined;
   else if (args.length) {
-    if (args.length > 2 || args.some((arg) => !/^\d+(?:\.\d{1,3})?$/.test(arg)))
-      throw Error(debounceHelp);
-    next = {
-      seconds: Number(args[0]),
-      ...(args.length === 2 ? { maxSeconds: Number(args[1]) } : {}),
-    };
+    if (args.length !== 1 || !/^\d+(?:\.\d{1,3})?$/.test(args[0] ?? "")) throw Error(debounceHelp);
+    next = { seconds: Number(args[0]) };
   }
-  const { seconds, maxSeconds } = validate(next);
+  const seconds = validate(next);
   if (args.length && (!reset || value !== undefined)) {
     const text = applyEdits(
       raw,
@@ -74,7 +61,7 @@ export function debounceCommand(home: string, args: string[]) {
       rmSync(tmp, { force: true });
     }
   }
-  return `所有聊天渠道 · ${seconds === 0 ? "不等待后续消息" : `末条消息后等 ${seconds} 秒，首条起最多等 ${maxSeconds} 秒`}。`;
+  return `所有聊天渠道 · ${seconds === 0 ? "不等待后续消息" : `末条消息后等 ${seconds} 秒`}。`;
 }
 
 export function currentDebounce(home: string) {
