@@ -233,22 +233,31 @@ export class QQ implements Channel {
     }
     return [];
   }
-  readonly typingIntervalMs: number = 15000;
-  async typing(peer: number, signal: AbortSignal) {
+  readonly typingIntervalMs: number = 5000;
+  readonly typingUntilDelivered = true;
+  async typing(peer: number, signal: AbortSignal, replyingTo?: number) {
     if (peer !== localPeer || signal.aborted) return false;
     // The gateway callback ends before inference starts. Refresh against the
     // foreground message, including the brief aggregation window before claim.
-    const row = this.inbox.db
-      .query<{ remote: string }, [number]>(
-        `SELECT remote FROM inbox JOIN qq_input ON seq=inbox.id
+    const since = Date.now() - 59 * 60000;
+    const row =
+      replyingTo !== undefined
+        ? this.inbox.db
+            .query<{ remote: string }, [number, number]>(
+              "SELECT remote FROM qq_input WHERE seq=? AND received>?",
+            )
+            .get(replyingTo, since)
+        : this.inbox.db
+            .query<{ remote: string }, [number]>(
+              `SELECT remote FROM inbox JOIN qq_input ON seq=inbox.id
          WHERE state IN ('pending','running') AND command IS NULL AND qq_input.received>?
          ORDER BY inbox.id LIMIT 1`,
-      )
-      .get(Date.now() - 59 * 60000);
+            )
+            .get(since);
     if (!row) return false;
     await this.bot.sendTyping(
       { scope: "c2c", targetId: this.account.userOpenid, msgId: row.remote },
-      20,
+      30,
     );
     return true;
   }

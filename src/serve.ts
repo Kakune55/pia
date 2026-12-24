@@ -202,7 +202,10 @@ export async function runChannel(
     }
   }
   let typing: AbortController | undefined;
+  let typingReply: { input: number; last: number } | undefined;
   function startTyping() {
+    // A newer turn takes precedence over a reply still in transit.
+    typingReply = undefined;
     if (!api.typing || typing) return;
     typing = new AbortController();
     const signal = typing.signal;
@@ -211,9 +214,9 @@ export async function runChannel(
       if (sending || signal.aborted) return;
       sending = true;
       try {
-        await api.typing?.(owner, signal);
+        await api.typing?.(owner, signal, typingReply?.input);
       } catch {
-        // A best-effort indicator must never interrupt the reply.
+        if (!signal.aborted) console.warn(`pia: ${inbox.channel} typing notification failed`);
       } finally {
         sending = false;
       }
@@ -223,6 +226,7 @@ export async function runChannel(
     signal.addEventListener("abort", () => clearInterval(timer), { once: true });
   }
   function stopTyping() {
+    typingReply = undefined;
     typing?.abort();
     typing = undefined;
   }
@@ -457,7 +461,6 @@ export async function runChannel(
           if (!cancelled && unused.includes(batch.text)) inbox.restoreSteering(batch);
         }
       }
-      stopTyping();
       if (closed.aborted) return;
       if (cancelled) {
         console.info(`pia: ${source} cancelled`);
@@ -483,6 +486,11 @@ export async function runChannel(
                         ? "定时检查或后台汇报未正常完成，请核实执行情况。"
                         : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
           );
+      if (user) {
+        const last = ids?.at(-1);
+        if (api.typingUntilDelivered && last) typingReply = { input: user.id, last };
+        else stopTyping();
+      }
       console.info(
         `pia: ${source} -> ${ids?.length ? `outbox ${ids.join(",")}` : "no reply"} turnMs=${Math.round(performance.now() - started)}`,
       );
@@ -582,6 +590,7 @@ export async function runChannel(
             next.id,
           );
         inbox.delivery(next.id, "sent", sent.message_id);
+        if (typingReply?.last === next.id) stopTyping();
         if (!closed.aborted) inbox.restart?.delivered(next.id);
         console.info(
           `pia: outbox ${next.id} -> ${inbox.channel} message ${sent.message_id} delivered sendMs=${Math.round(performance.now() - started)}`,
@@ -601,6 +610,7 @@ export async function runChannel(
         }
         // Ordinary replies are only resent on explicit request.
         inbox.delivery(next.id, error.code && error.code < 500 ? "failed" : "unknown");
+        if (typingReply?.last === next.id) stopTyping();
         if (inbox.payload(next.id)?.name)
           inbox.notify(`文件 #${next.id} 未确认送达。请先核对，必要时用 /resend ${next.id} 补发。`);
         console.error(`pia: outbox ${next.id} delivery failed (${error.reason ?? error.code})`);

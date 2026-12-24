@@ -45,7 +45,11 @@ test("QQ credentials require private permissions and a stable bot and peer", () 
 // Exercise the pinned SDK over loopback, including its actual event normalization and RESUME.
 function gateway(
   onLogin: (send: (packet: object) => void, op: number) => void,
-  post: (body: { content: string; msg_id?: string; msg_type: number }) => Response,
+  post: (body: {
+    content: string;
+    msg_id?: string;
+    msg_type: number;
+  }) => Response | Promise<Response>,
   upload?: (body: unknown) => Response,
 ) {
   const server = Bun.serve({
@@ -252,6 +256,8 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
   const indicators: unknown[] = [];
   let streaming = false;
   let refreshedDuringStream = false;
+  let refreshedDuringDelivery = false;
+  let countAtReceipt = 0;
   const stop = new AbortController();
   const g = gateway(
     (send, op) => {
@@ -261,15 +267,20 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
       send(input("c", "hello"));
       if (ops.length === 1) send({ op: 7 });
     },
-    (body) => {
+    async (body) => {
       if (body.msg_type === 6) {
         indicators.push(body);
+        if (sent.length === 3) refreshedDuringDelivery = true;
         if (indicators.length === 1) return Response.json({}, { status: 403 });
         if (streaming) refreshedDuringStream = true;
         return Response.json({});
       }
       sent.push(body);
-      if (sent.length === 3) stop.abort();
+      if (sent.length === 3) {
+        await Bun.sleep(120);
+        countAtReceipt = indicators.length;
+        setTimeout(() => stop.abort(), 120);
+      }
       return Response.json({ id: String(sent.length) });
     },
   );
@@ -329,10 +340,12 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
     expect(inbox.offset).toBe(2);
     expect(indicators.length).toBeGreaterThanOrEqual(2);
     expect(refreshedDuringStream).toBe(true);
+    expect(refreshedDuringDelivery).toBe(true);
+    expect(indicators.length).toBe(countAtReceipt);
     for (const indicator of indicators)
       expect(indicator).toMatchObject({
         msg_id: "c",
-        input_notify: { input_type: 1, input_second: 20 },
+        input_notify: { input_type: 1, input_second: 30 },
       });
     expect(await resumed.typing(localPeer, new AbortController().signal)).toBe(false);
     expect(sent).toMatchObject([
