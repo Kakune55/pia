@@ -22,7 +22,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 const read = () => JSON.parse(readFileSync(file, "utf8"));
-test("Brave switches only managed search services and preserves a custom Tavily", async () => {
+test("Brave coexists with Exa and preserves a custom Tavily", async () => {
   initMcp(home);
   const conf = read();
   conf.mcpServers.tavily = { url: "https://example.invalid/custom" };
@@ -39,7 +39,7 @@ test("Brave switches only managed search services and preserves a custom Tavily"
   expect(brave.env.BRAVE_API_KEY).toBe(`\${BRAVE_API_KEY}`);
   expect(tavily).toEqual(conf.mcpServers.tavily);
   expect((await mcpCLI(home, ["enable", "exa"])).ok).toBe(true);
-  expect(read().mcpServers.brave.enabled).toBe(false);
+  expect(read().mcpServers.brave.enabled).toBe(true);
 });
 test("MCP presets and CLI preserve custom entries and never print credentials", async () => {
   const cli = (...args: string[]) => mcpCLI(home, args);

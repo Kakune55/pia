@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { inspect } from "./admin";
-import { saveSearchKey } from "./env";
+import { saveSearchKeys } from "./env";
 import { paths } from "./paths";
 
 const browser = "agent-browser";
@@ -150,6 +150,7 @@ function searchPresets(home: string): Record<string, McpServerConfig> {
     },
   };
 }
+const exaHeaders = { "x-api-key": `\${EXA_API_KEY}` };
 function searches(home: string, servers: Record<string, unknown>) {
   return Object.entries(searchPresets(home)).filter(([name, preset]) => {
     const current = servers[name];
@@ -157,7 +158,10 @@ function searches(home: string, servers: Record<string, unknown>) {
       current === undefined ||
       (object(current) &&
         (name === "exa"
-          ? current.url === presets.exa.url
+          ? current.url === presets.exa.url &&
+            !current.auth &&
+            !current.oauth &&
+            (!current.headers || isDeepStrictEqual(current.headers, exaHeaders))
           : isDeepStrictEqual({ ...current, enabled: false }, preset)))
     );
   });
@@ -181,7 +185,13 @@ async function installBrave(home: string) {
     throw new McpInstallError("Brave Search 安装失败，请检查网络和目录权限。");
 }
 export function searchKey(name: string) {
-  return name === "tavily" ? "TAVILY_API_KEY" : name === "brave" ? "BRAVE_API_KEY" : undefined;
+  return name === "exa"
+    ? "EXA_API_KEY"
+    : name === "tavily"
+      ? "TAVILY_API_KEY"
+      : name === "brave"
+        ? "BRAVE_API_KEY"
+        : undefined;
 }
 export const mcpUsage = `  pia mcp                       # 交互勾选服务
   pia mcp list | status
@@ -333,13 +343,13 @@ export async function mcpCLI(home: string, args: string[]) {
         const preset = choices.find(([id]) => id === name)?.[1];
         if (preset) {
           const key = searchKey(name);
-          if (key && !process.env[key]) return fail(`请先运行 pia mcp 配置 ${key}。`);
+          if (name !== "exa" && key && !process.env[key])
+            return fail(`请先运行 pia mcp 配置 ${key}。`);
           if (name === "brave") await installBrave(home);
-          for (const [id] of choices) {
-            const other = servers[id];
-            if (object(other)) other.enabled = false;
-          }
           servers[name] ??= preset;
+          const entry = servers[name];
+          if (name === "exa" && object(entry) && process.env.EXA_API_KEY)
+            entry.headers = exaHeaders;
         }
       }
       if (!validName(name) || !Object.hasOwn(servers, name)) return fail("找不到服务。");
@@ -397,14 +407,24 @@ export function mcpChoices(home: string) {
   });
   return {
     options,
-    async save(selected: string[], token?: string) {
-      const provider = options.find((o) => o.search && selected.includes(o.value))?.value;
-      const key = searchKey(provider ?? "");
-      if (provider === "brave") await installBrave(home);
+    async save(selected: string[], tokens: Record<string, string> = {}) {
+      if (options.some((o) => o.search && o.value === "brave" && selected.includes(o.value)))
+        await installBrave(home);
       let changed = false;
       for (const item of options) {
         const entry = servers[item.value];
         const enabled = selected.includes(item.value);
+        if (
+          enabled &&
+          item.search &&
+          item.value === "exa" &&
+          object(entry) &&
+          !entry.headers &&
+          (tokens.EXA_API_KEY || process.env.EXA_API_KEY)
+        ) {
+          entry.headers = exaHeaders;
+          changed = true;
+        }
         if (item.virtual && !enabled) delete servers[item.value];
         if (item.enabled !== enabled && object(entry)) {
           if (enabled && item.browser) {
@@ -415,9 +435,9 @@ export function mcpChoices(home: string) {
           changed = true;
         }
       }
-      if (key && token) {
+      if (Object.keys(tokens).length) {
         if (read(home) !== original) throw Error();
-        saveSearchKey(home, key, token);
+        saveSearchKeys(home, tokens);
       }
       if (changed) saveMcp(home, original, config);
     },

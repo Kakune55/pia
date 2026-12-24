@@ -144,40 +144,45 @@ export async function mcp(home: string, standalone = false) {
   const cancel = () => {
     if (!standalone) throw cancelled;
   };
-  const search = await ui.select({
-    message: "联网搜索 · 选择一个服务",
-    initialValue: providers.find((o) => o.enabled)?.value ?? "",
-    options: [
-      ...["exa", "tavily", "brave"]
-        .filter((id) => providers.some((o) => o.value === id))
-        .map((value) => ({
-          value,
-          label: value === "exa" ? "Exa" : value === "tavily" ? "Tavily" : "Brave Search",
-          hint:
-            value === "exa"
-              ? "免密钥，有免费限额"
-              : value === "brave"
-                ? "需要 API Key，首次启用下载官方 MCP"
-                : "需要 API Key",
-        })),
-      { value: "", label: "关闭内置搜索" },
-    ],
-  });
+  const search = providers.length
+    ? await ui.multiselect({
+        message: "联网搜索 · 空格多选，可全部关闭",
+        required: false,
+        initialValues: providers.filter((o) => o.enabled).map((o) => o.value),
+        options: [
+          ...["exa", "tavily", "brave"]
+            .filter((id) => providers.some((o) => o.value === id))
+            .map((value) => ({
+              value,
+              label: value === "exa" ? "Exa" : value === "tavily" ? "Tavily" : "Brave Search",
+              hint:
+                value === "exa"
+                  ? "可选 API Key，免密钥有免费限额"
+                  : value === "brave"
+                    ? "需要 API Key，首次启用下载官方 MCP"
+                    : "需要 API Key",
+            })),
+        ],
+      })
+    : [];
   if (ui.isCancel(search)) return cancel();
-  const key = searchKey(search);
-  let token: string | undefined;
-  if (key) {
+  const tokens: Record<string, string> = {};
+  for (const name of search) {
+    const key = searchKey(name);
+    if (!key) continue;
     const existing = process.env[key];
     if (existing && privateEnv(home, "pia.env")?.[key] !== existing)
       ui.log.info(`使用进程环境中的 ${key}，请确保常驻服务也已设置。`);
     else {
       const secret = await ui.password({
-        message: `${key}${existing ? "（回车保留，输入新密钥替换）" : ""}`,
+        message: `${key}${existing ? "（回车保留，输入新密钥替换）" : name === "exa" ? "（可选，回车免密钥使用）" : ""}`,
         validate: (v) =>
-          (!v && existing) || /^[\w.+=/-]+$/.test(v ?? "") ? undefined : "请输入有效的 API Key",
+          (!v && (existing || name === "exa")) || /^[\w.+=/-]+$/.test(v ?? "")
+            ? undefined
+            : "请输入有效的 API Key",
       });
       if (ui.isCancel(secret)) return cancel();
-      token = secret;
+      if (secret) tokens[key] = secret;
     }
   }
   const selected = others.length
@@ -201,10 +206,10 @@ export async function mcp(home: string, standalone = false) {
     if (standalone) return;
     throw cancelled;
   }
-  if (search) selected.push(search);
-  await save(selected, token);
+  selected.push(...search);
+  await save(selected, tokens);
   ui.log.success(
-    `已启用 ${selected.length} 项。${token ? "密钥已保存到 pia.env，请重启常驻服务和终端会话。" : "常驻服务用 pia reload 重载。"}`,
+    `已启用 ${selected.length} 项。${Object.keys(tokens).length ? "密钥已保存到 pia.env，请重启常驻服务和终端会话。" : "常驻服务用 pia reload 重载。"}`,
   );
 }
 async function hasModel(home: string) {

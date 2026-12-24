@@ -22,7 +22,7 @@
 
 > [!WARNING]
 > pia 可以用运行账户的权限读写文件、执行系统命令，访问范围不限于工作目录。请只绑定自己的账号，建议在专用容器或权限合适的账户下运行。对话和文件内容可能发送给你选择的模型服务。
-> [联网搜索](docs/mcp.md) 默认使用 Exa。运行 `pia setup` 或 `pia mcp` 可切换到 Tavily、Brave Search 或关闭。查询词或网址会发给选定的服务。
+> [联网搜索](docs/mcp.md) 默认使用 Exa，API Key 可选。运行 `pia setup` 或 `pia mcp` 可独立启停 Exa、Tavily 和 Brave Search。查询词或网址可能发给多个已启用的服务。
 
 **Linux 一键安装**：
 

@@ -40,18 +40,29 @@ export function privateEnv(home: string, name: "pia.env" | "telegram.env") {
   if (raw !== undefined) return parseEnv(raw);
 }
 
-export function saveSearchKey(home: string, key: string, token: string) {
-  if (!["TAVILY_API_KEY", "BRAVE_API_KEY"].includes(key) || !/^[\w.+=/-]+$/.test(token))
-    throw Error();
+export function saveSearchKeys(home: string, tokens: Record<string, string>) {
   const raw = rawEnv(home, "pia.env");
-  const before = parseEnv(raw ?? "");
-  const line = `${key}=${token}`;
-  const next =
-    before[key] === undefined
-      ? `${raw ? `${raw}\n` : ""}${line}\n`
-      : raw?.replace(new RegExp(`^${key}=[\\w.+=/-]*$`, "m"), line);
-  if (!next || !isDeepStrictEqual(parseEnv(next), { ...before, [key]: token }))
-    throw Error("请检查 pia.env");
+  let next = raw ?? "";
+  const before = parseEnv(next);
+  for (const [key, token] of Object.entries(tokens)) {
+    if (
+      !["EXA_API_KEY", "TAVILY_API_KEY", "BRAVE_API_KEY"].includes(key) ||
+      !/^[\w.+=/-]+$/.test(token)
+    )
+      throw Error();
+    const line = `${key}=${token}`;
+    next =
+      before[key] === undefined
+        ? `${next}${next && !next.endsWith("\n") ? "\n" : ""}${line}\n`
+        : next.replace(
+            new RegExp(
+              `^([ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*)["']?[\\w.+=/-]*["']?([ \\t]*(?:#.*)?)$`,
+              "m",
+            ),
+            `$1${token}$2`,
+          );
+  }
+  if (!isDeepStrictEqual(parseEnv(next), { ...before, ...tokens })) throw Error("请检查 pia.env");
   const file = join(home, "pia.env");
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, next, { flag: "wx", mode: 0o600 });
@@ -61,7 +72,7 @@ export function saveSearchKey(home: string, key: string, token: string) {
   } finally {
     rmSync(tmp, { force: true });
   }
-  process.env[key] = token;
+  Object.assign(process.env, tokens);
 }
 
 const reserved = new Set([
