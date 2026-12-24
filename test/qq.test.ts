@@ -257,7 +257,7 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
   let streaming = false;
   let refreshedDuringStream = false;
   let refreshedDuringDelivery = false;
-  let countAtReceipt = 0;
+  let stoppedAfterReceipt = false;
   const stop = new AbortController();
   const g = gateway(
     (send, op) => {
@@ -278,8 +278,6 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
       sent.push(body);
       if (sent.length === 3) {
         await Bun.sleep(120);
-        countAtReceipt = indicators.length;
-        setTimeout(() => stop.abort(), 120);
       }
       return Response.json({ id: String(sent.length) });
     },
@@ -314,6 +312,18 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
     inbox = open();
     class FastQQ extends QQ {
       override readonly typingIntervalMs = 30;
+      override typing(peer: number, signal: AbortSignal, replyingTo?: number) {
+        if (replyingTo !== undefined)
+          signal.addEventListener(
+            "abort",
+            () => {
+              stoppedAfterReceipt = inbox.receipts().includes("qq:3");
+              stop.abort();
+            },
+            { once: true },
+          );
+        return super.typing(peer, signal, replyingTo);
+      }
     }
     const resumed = new FastQQ(inbox, account, g.create());
     const saved = await resumed.poll(0, AbortSignal.timeout(500));
@@ -341,7 +351,7 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
     expect(indicators.length).toBeGreaterThanOrEqual(2);
     expect(refreshedDuringStream).toBe(true);
     expect(refreshedDuringDelivery).toBe(true);
-    expect(indicators.length).toBe(countAtReceipt);
+    expect(stoppedAfterReceipt).toBe(true);
     for (const indicator of indicators)
       expect(indicator).toMatchObject({
         msg_id: "c",
