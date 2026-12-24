@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } f
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Attachment, Update } from "./channel";
-import { currentDebounce, defaultDebounce } from "./debounce";
 import { type Entity, formatReply, sliceEntities } from "./format";
 import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
 import { attachmentLimits, defaults, type Limits, processStatus } from "./resources";
 import type { RestartApproval } from "./restart";
 import { Schedules } from "./schedules";
+import { currentDebounce, defaultDebounce } from "./settings";
 import type { Terminal } from "./terminal";
 
 type Input = {
@@ -441,7 +441,9 @@ export class Inbox {
       try {
         this.debounce = currentDebounce(this.home);
       } catch {
-        console.warn("pia: 请检查 settings.json 的 messageDebounce，暂时沿用上次有效的等待时间。");
+        console.warn(
+          "pia: 请检查 settings.json 的 pia.messageDebounce，暂时沿用上次有效的等待时间。",
+        );
       }
     }
     const last = rows.at(-1) ?? first;

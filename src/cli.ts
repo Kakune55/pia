@@ -13,7 +13,6 @@ import {
   reloadChannels,
   requestModel,
 } from "./admin";
-import { debounceCommand, debounceHelp } from "./debounce";
 import { backup, enterLayout, layoutLock, migrate } from "./layout";
 import { initMcp, McpInstallError, mcpChoices, mcpCLI, mcpUsage } from "./mcp";
 import { catalog, modelIds, modelUsage } from "./models";
@@ -22,6 +21,7 @@ import { loginQQ } from "./qq";
 import { applyProxy, storage } from "./resources";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
+import { debounceCommand, debounceHelp } from "./settings";
 import { usageCommand, usageHelp } from "./usage";
 import { savePrintUsage } from "./usage-index";
 import { loginWechat } from "./wechat";

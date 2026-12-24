@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "jsonc-parser";
 import { loadEnv } from "../src/env";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
@@ -38,11 +39,19 @@ test("debounce CLI reads, validates and resets without losing unrelated settings
       env: env(),
     });
   const file = join(home, "settings.json");
-  writeFileSync(file, '{\n// keep\n"defaultModel":"demo",\n}');
+  writeFileSync(
+    file,
+    '{\n// keep\n"defaultModel":"demo",\n"pia":{"attachments":{"maxSendMiB":25},"checkForUpdates":false},\n}',
+  );
   expect(run().stdout.toString()).toContain("末条消息后等 5 秒");
   expect(run("12").stdout.toString()).toContain("12 秒");
   expect(run("1.5").success).toBe(true);
   const text = readFileSync(file, "utf8");
+  expect(parse(text, [], { allowTrailingComma: true }).pia).toEqual({
+    attachments: { maxSendMiB: 25 },
+    checkForUpdates: false,
+    messageDebounce: 1.5,
+  });
   expect(text).toContain("// keep");
   expect(text).toContain("demo");
   expect(run("61").success).toBe(false);
@@ -51,6 +60,16 @@ test("debounce CLI reads, validates and resets without losing unrelated settings
   expect(run("reset").success).toBe(true);
   expect(readFileSync(file, "utf8")).not.toContain("messageDebounce");
   expect(run().stdout.toString()).toContain("末条消息后等 5 秒");
+  writeFileSync(file, '{"messageDebounce":{"seconds":12},"pia":{"messageDebounce":0}}');
+  expect(run().stdout.toString()).toContain("不等待");
+  expect(run("reset").success).toBe(true);
+  expect(run().stdout.toString()).toContain("末条消息后等 5 秒");
+  writeFileSync(file, '{"messageDebounce":{"seconds":12}}');
+  expect(run("3").success).toBe(true);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ pia: { messageDebounce: 3 } });
+  writeFileSync(file, '{"pia":false}');
+  expect(run("3").success).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe('{"pia":false}');
 }, 15000);
 test("pia.env is optional, private, literal and loaded before CLI model discovery", () => {
   const file = join(home, "pia.env");

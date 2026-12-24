@@ -16,15 +16,15 @@
 
 - 聊天：告诉 pia「把消息合并等待改成 2 秒」或「恢复默认防抖时间」。
 - 终端：`pia debounce` 查询，`pia debounce 2` 修改，`pia debounce 0` 取消等待，`pia debounce reset` 恢复默认。
-- 配置文件：在 `~/.pia/settings.json` 顶层增加以下字段，保留其他设置：
+- 配置文件：在 `~/.pia/settings.json` 的 `pia` 对象里设置 `messageDebounce`，单位为秒。已有 `pia` 时合并字段：
 
 ```json
 {
-  "messageDebounce": { "seconds": 2 }
+  "pia": { "messageDebounce": 2 }
 }
 ```
 
-`seconds` 可设为 0 到 60 秒，支持小数。设为 0 时不额外等待，同一批已收到的消息仍可能一起处理。
+`pia.messageDebounce` 可设为 0 到 60 秒，支持小数。设为 0 时不额外等待，同一批已收到的消息仍可能一起处理。
 
 ## Telegram
 
@@ -67,16 +67,18 @@ bun run pia serve
 
 ### 可选附件设置
 
-在 `~/.pia/settings.json`（或 `$PIA_HOME/settings.json`）的顶层合并以下字段，保留其他配置并重启服务。所有渠道共用，省略时使用这些默认值：
+在 `~/.pia/settings.json`（或 `$PIA_HOME/settings.json`）的 `pia` 对象里合并 `attachments`，保留其他配置并重启服务。所有渠道共用，省略时使用这些默认值：
 
 ```json
 {
-  "attachments": {
-    "maxReceiveMiB": 20,
-    "maxSendMiB": 20,
-    "previewMaxEdge": 1280,
-    "visionBudgetMiB": 8,
-    "minFreeMiB": 256
+  "pia": {
+    "attachments": {
+      "maxReceiveMiB": 20,
+      "maxSendMiB": 20,
+      "previewMaxEdge": 1280,
+      "visionBudgetMiB": 8,
+      "minFreeMiB": 256
+    }
   }
 }
 ```

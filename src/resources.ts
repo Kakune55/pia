@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { lstat, readdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
-import { type ParseError, parse } from "jsonc-parser";
+import { parse } from "jsonc-parser";
+import { piaSettings } from "./settings";
 
 export const MiB = 1024 * 1024;
 
@@ -28,25 +29,18 @@ export const defaults = {
 export type Limits = typeof defaults;
 
 export function attachmentLimits(home: string): Limits {
-  let raw: string;
-  try {
-    raw = readFileSync(join(home, "settings.json"), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults;
-    throw error;
-  }
-  const errors: ParseError[] = [];
-  const options = parse(raw, errors, { allowTrailingComma: true })?.attachments;
+  const { attachments } = piaSettings(home);
   if (
-    errors.length ||
-    (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options)))
+    attachments !== undefined &&
+    (!attachments || typeof attachments !== "object" || Array.isArray(attachments))
   )
-    throw Error("请检查 settings.json 中的 attachments 配置。");
+    throw Error("请检查 settings.json 中的 pia.attachments 配置。");
+  const options = attachments as Record<string, unknown> | undefined;
   function setting(key: keyof Limits, min: number, max: number) {
     const value = options?.[key] === undefined ? defaults[key] : options[key];
-    if (!Number.isSafeInteger(value) || value < min || value > max)
-      throw Error(`attachments.${key} 必须是 ${min} 到 ${max} 的整数。`);
-    return value as number;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max)
+      throw Error(`pia.attachments.${key} 必须是 ${min} 到 ${max} 的整数。`);
+    return value;
   }
   return {
     maxReceiveMiB: setting("maxReceiveMiB", 1, 100),

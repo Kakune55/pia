@@ -17,7 +17,7 @@ test("attachment settings keep defaults, respect channel ceilings and reject inv
   const settings = join(home, "settings.json");
   writeFileSync(
     settings,
-    '{"attachments":{"maxReceiveMiB":90,"maxSendMiB":92,"previewMaxEdge":900,},}',
+    '{"attachments":{"maxSendMiB":1},"pia":{"attachments":{"maxReceiveMiB":90,"maxSendMiB":92,"previewMaxEdge":900,},},}',
   );
   const telegram = new Inbox(join(home, "t.sqlite"), 1);
   const qq = new Inbox(join(home, "qq.sqlite"), 1, "QQ");

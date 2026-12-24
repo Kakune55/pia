@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { parse } from "jsonc-parser";
 import type { Inbox } from "./inbox";
 import { paths } from "./paths";
+import { piaSettings } from "./settings";
 
 export const updateReport = Number.MIN_SAFE_INTEGER + 1;
 const releases = "https://github.com/Kakune55/pia/releases";
@@ -120,12 +121,7 @@ export class UpdateChecks {
 
 export function startUpdates(home: string, signal: AbortSignal) {
   if (process.env.PI_OFFLINE !== undefined || !stable.test(process.env.PIA_VERSION ?? "")) return;
-  const file = join(home, "settings.json");
-  if (
-    existsSync(file) &&
-    parse(readFileSync(file, "utf8"), [], { allowTrailingComma: true })?.checkForUpdates === false
-  )
-    return;
+  if (piaSettings(home).checkForUpdates === false) return;
   const checks = new UpdateChecks(home);
   void checks.run(signal);
   return checks;

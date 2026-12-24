@@ -54,3 +54,20 @@ description: 用户要求汇总当天笔记时使用
 **扩展与 pia 同进程，在专用 LXC 上拥有 root 权限，可直接访问凭据和网络。** 仅安装可信代码。普通加载错误会记录失败数量。若扩展导致服务卡死或退出，可在服务环境中设置 `PIA_NO_EXTENSIONS=1` 并重启，移除故障文件后再取消设置。这个开关保留 pia 内置工具和 Skills。
 
 [文档目录](README.md) · [返回项目首页](../README.md)
+## 共享配置文件
+
+`~/.pia/settings.json` 同时供 Pi SDK 和 pia 使用。Pi 原生字段（默认模型、`httpProxy` 等）保留在顶层，pia 专用设置统一放在 `pia` 对象中。以下是示例，按需合并到现有配置：
+
+```json
+{
+  "defaultProvider": "openai",
+  "defaultModel": "gpt-5.4",
+  "pia": {
+    "messageDebounce": 5,
+    "attachments": { "maxReceiveMiB": 20, "maxSendMiB": 20 },
+    "checkForUpdates": true
+  }
+}
+```
+
+旧版顶层的 `messageDebounce.seconds`、`attachments` 和 `checkForUpdates` 仍可读取。每项优先使用 `pia` 下的配置；其中 `attachments` 整组取用。`pia debounce` 修改等待时间时会改写为新格式。附件和更新检查设置在重启服务后生效。
