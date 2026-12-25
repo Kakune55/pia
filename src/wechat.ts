@@ -7,7 +7,14 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import qr from "qrcode-terminal";
 import { uploadType } from "./attachments";
-import { type Channel, ChannelError, localPeer, type Update, voiceText } from "./channel";
+import {
+  type Channel,
+  ChannelError,
+  localPeer,
+  type ReplyProgress,
+  type Update,
+  voiceText,
+} from "./channel";
 import { privateAccount } from "./env";
 import type { Inbox } from "./inbox";
 import { downloadMedia, mediaUrl } from "./media";
@@ -557,15 +564,81 @@ export class Wechat implements Channel {
     );
   }
 
-  send(peer: number, text: string, _entities?: unknown, signal?: AbortSignal) {
-    return this.deliver(peer, { type: 1, text_item: { text } }, signal);
+  private readonly runs = new Map<number, { id: string; drained: Promise<void> }>();
+
+  beginReply(peer: number): ReplyProgress {
+    const id = crypto.randomUUID();
+    const stop = new AbortController();
+    const calls = new Map<string, string>();
+    let pending = Promise.resolve();
+    let started = false;
+    return {
+      tool: (key, tool_name, status) => {
+        if (stop.signal.aborted) return;
+        const start = status === "start";
+        const tool_call_id = start ? crypto.randomUUID() : calls.get(key);
+        if (!tool_call_id) return;
+        if (start) calls.set(key, tool_call_id);
+        else calls.delete(key);
+        started = true;
+        const item = {
+          create_time_ms: Date.now(),
+          is_completed: !start,
+          ...(start
+            ? { type: 11, tool_call_start_item: { tool_name, tool_call_id } }
+            : { type: 12, tool_call_result_item: { tool_name, tool_call_id, status } }),
+        };
+        pending = pending
+          .then(async () => {
+            if (stop.signal.aborted) return;
+            await this.post(
+              peer,
+              item,
+              AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
+              id,
+            );
+          })
+          .catch(() => stop.abort());
+      },
+      finish: (outputs) => {
+        if (!started || !outputs.length || stop.signal.aborted) {
+          stop.abort();
+          return;
+        }
+        // Let the last status arrive first, without holding up delivery on a slow gateway.
+        const deadline = new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            stop.abort();
+            resolve();
+          }, 600);
+          void pending.then(() => clearTimeout(timer));
+        });
+        const drained = Promise.race([pending, deadline]);
+        for (const output of outputs) this.runs.set(output, { id, drained });
+      },
+    };
   }
-  private async deliver(peer: number, item: object, signal?: AbortSignal) {
+
+  async send(
+    peer: number,
+    text: string,
+    _entities?: unknown,
+    signal?: AbortSignal,
+    outbox?: number,
+  ) {
+    const run = outbox === undefined ? undefined : this.runs.get(outbox);
+    if (run && outbox !== undefined) {
+      this.runs.delete(outbox);
+      await run.drained;
+    }
+    return this.deliver(peer, { type: 1, text_item: { text } }, signal, run?.id);
+  }
+  private async post(peer: number, item: object, signal?: AbortSignal, run_id?: string) {
     if (peer !== localPeer) throw new ChannelError(400);
     const { base, token, owner } = this.account;
     const context_token = this.state().context;
     if (!context_token) throw new ChannelError(400);
-    const result = await call(
+    return call(
       this.request,
       base,
       "sendmessage",
@@ -577,6 +650,7 @@ export class Wechat implements Channel {
           client_id: `pia-${crypto.randomUUID()}`,
           message_type: 2,
           message_state: 2,
+          run_id,
           item_list: [item],
           context_token,
         },
@@ -584,6 +658,9 @@ export class Wechat implements Channel {
       token,
       signal,
     );
+  }
+  private async deliver(peer: number, item: object, signal?: AbortSignal, runId?: string) {
+    const result = await this.post(peer, item, signal, runId);
     if (typeof result.message_id !== "string" || !/^[1-9]\d*$/.test(result.message_id))
       throw new ChannelError(0, undefined, "missing receipt");
     return { message_id: `wx:${result.message_id}` };

@@ -55,7 +55,16 @@ export function voiceText(text: unknown) {
   return typeof text === "string" && text.trim() ? `语音转写：${text.trim()}` : "";
 }
 
+// Best-effort foreground display. Only the outbox delivers the actual reply.
+export interface ReplyProgress {
+  delta?(text: string): void;
+  reset?(): void;
+  tool?(id: string, label: string, status: "start" | "completed" | "failed"): void;
+  finish(outputs: number[]): void;
+}
+
 export interface Channel {
+  beginReply?(owner: number): ReplyProgress;
   connect?(signal: AbortSignal): Promise<void>;
   poll(offset: number, signal: AbortSignal): Promise<Update[] | IncomingBatch>;
   send(

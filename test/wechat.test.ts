@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { prepareAttachments } from "../src/attachments";
 import { localPeer } from "../src/channel";
 import { credentialPath } from "../src/guard";
@@ -280,7 +280,56 @@ test("iLink refreshes typing with one ticket per turn and cancels without sendin
   ]);
 });
 
-test("the shared Pi loop sends only to the bound WeChat peer with its saved context", async () => {
+test("WeChat stops failed or cancelled tool updates without losing final delivery", async () => {
+  const items: number[] = [];
+  const api = new Wechat(inbox, account, async (url, init) => {
+    if (url.endsWith("/getupdates"))
+      return Response.json({ ret: 0, msgs: [message], get_updates_buf: "ok" });
+    const item = JSON.parse(String(init.body)).msg.item_list[0];
+    items.push(item.type);
+    return item.type === 1 ? Response.json({ message_id: "4" }) : Response.json({ ret: 1 });
+  });
+  (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  const cancelled = api.beginReply(localPeer);
+  cancelled.tool?.("a", "读取文件", "start");
+  cancelled.finish([]);
+  const turn = api.beginReply(localPeer);
+  turn.tool?.("b", "读取文件", "start");
+  turn.tool?.("b", "读取文件", "failed");
+  turn.finish([12]);
+  expect(await api.send(localPeer, "ok", undefined, signal, 12)).toEqual({ message_id: "wx:4" });
+  expect(items).toEqual([11, 1]);
+});
+
+test("a stalled WeChat progress request is aborted before the final reply", async () => {
+  const events: string[] = [];
+  const api = new Wechat(inbox, account, async (url, init) => {
+    if (url.endsWith("/getupdates"))
+      return Response.json({ ret: 0, msgs: [message], get_updates_buf: "ok" });
+    const msg = JSON.parse(String(init.body)).msg;
+    const item = msg.item_list[0];
+    if (item.type === 1) {
+      events.push(item.text_item.text);
+      return Response.json({ message_id: "5" });
+    }
+    events.push("started");
+    return new Promise<never>((_, reject) =>
+      init.signal?.addEventListener("abort", () => {
+        events.push("aborted");
+        reject(Error("stalled"));
+      }),
+    );
+  });
+  (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  const turn = api.beginReply(localPeer);
+  turn.tool?.("a", "执行命令", "start");
+  turn.tool?.("a", "执行命令", "completed");
+  turn.finish([3]);
+  await api.send(localPeer, "answer", undefined, signal, 3);
+  expect(events).toEqual(["started", "aborted", "answer"]);
+}, 2000);
+
+test("the shared Pi loop links WeChat tool status and the final answer without leaking parameters", async () => {
   const faux = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({
     home,
@@ -300,13 +349,24 @@ test("the shared Pi loop sends only to the bound WeChat peer with its saved cont
         init.signal?.addEventListener("abort", () => reject(Error("closed"))),
       );
     }
-    sent.push(JSON.parse(String(init.body)).msg);
+    const msg = JSON.parse(String(init.body)).msg;
+    sent.push(msg);
+    if (msg.item_list[0].type !== 1) return Response.json({ ret: 0 });
     stop.abort();
     return new Response('{"ret":0,"message_id":18446744073709551614}');
   });
   try {
     await runtime.session.bindExtensions({});
-    faux.setResponses([fauxAssistantMessage("你好")]);
+    writeFileSync(join(home, "workspace", "private.txt"), "private-result");
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("read", { path: "private.txt" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(fauxToolCall("read", { path: "missing.txt" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("你好"),
+    ]);
     (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
     await runChannel(
       api,
@@ -315,8 +375,24 @@ test("the shared Pi loop sends only to the bound WeChat peer with its saved cont
       inbox,
       AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
     );
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({
+    expect(sent).toHaveLength(5);
+    const ids = sent.map((m) => (m as { run_id: string }).run_id);
+    expect(ids[0]).toBeTruthy();
+    expect(new Set(ids).size).toBe(1);
+    const items = sent.map((m) => (m as { item_list: object[] }).item_list[0]);
+    expect(items.slice(0, 4)).toMatchObject([
+      { type: 11, is_completed: false, tool_call_start_item: { tool_name: "读取文件" } },
+      { type: 12, is_completed: true, tool_call_result_item: { status: "completed" } },
+      { type: 11, is_completed: false },
+      { type: 12, is_completed: true, tool_call_result_item: { status: "failed" } },
+    ]);
+    const keys = JSON.stringify(items).match(/"tool_call_id":"[^"]+"/g);
+    expect(keys).toHaveLength(4);
+    expect(keys?.[0]).toBe(keys?.[1]);
+    expect(keys?.[2]).toBe(keys?.[3]);
+    expect(keys?.[0]).not.toBe(keys?.[2]);
+    expect(JSON.stringify(sent)).not.toMatch(/private|missing/);
+    expect(sent[4]).toMatchObject({
       to_user_id: account.owner,
       context_token: message.context_token,
       item_list: [{ type: 1, text_item: { text: "你好" } }],

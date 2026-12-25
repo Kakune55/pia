@@ -311,6 +311,70 @@ test("download failure does not run a partial instruction, /stop interrupts a do
   }
 });
 
+test("Telegram drafts stream only foreground text, and rejection leaves one final outbox reply", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  const faux = fauxProvider({ tokensPerSecond: 25, tokenSize: { min: 1, max: 1 } });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider)],
+  });
+  active.add(runtime);
+  const stop = new AbortController();
+  const drafts: { chat_id: number; draft_id: number; text: string }[] = [];
+  const sent: string[] = [];
+  const text = "0123456789".repeat(23);
+  const api = new Telegram("42:offline", async (url, options) => {
+    const body = JSON.parse(String(options.body));
+    if (url.endsWith("/getUpdates"))
+      return new Promise<never>((_, reject) =>
+        options.signal?.addEventListener("abort", () => reject(Error("closed"))),
+      );
+    if (url.endsWith("/sendMessageDraft")) {
+      drafts.push(body);
+      if (drafts.length === 2)
+        return Response.json({ ok: false, error_code: 400 }, { status: 400 });
+    }
+    if (url.endsWith("/sendMessage")) {
+      sent.push(body.text);
+      if (sent.length === 2) stop.abort();
+      return Response.json({ ok: true, result: { message_id: sent.length } });
+    }
+    return Response.json({ ok: true, result: true });
+  });
+  try {
+    await runtime.session.bindExtensions({});
+    inbox.accept([tg(1, "test")], 0);
+    inbox.report(1, "{}");
+    faux.setResponses([
+      reply([
+        { type: "thinking", thinking: "private" },
+        { type: "text", text },
+      ]),
+      reply("background".repeat(10)),
+    ]);
+    await runChannel(
+      api,
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(6500)]),
+    );
+    expect(sent).toEqual([text, "background".repeat(10)]);
+    expect(drafts).toHaveLength(2);
+    expect(drafts[0]?.chat_id).toBe(42);
+    expect(drafts[0]?.draft_id).toBeGreaterThan(0);
+    expect(drafts[1]?.draft_id).toBe(drafts[0]?.draft_id);
+    expect(drafts[1]?.text.length).toBeGreaterThan(drafts[0]?.text.length ?? 0);
+    for (const draft of drafts) expect(text.startsWith(draft.text)).toBe(true);
+    expect(inbox.nextOutput()).toBeNull();
+  } finally {
+    inbox.close();
+  }
+}, 8000);
+
 test("Telegram long polling -> aggregate -> real Pi session -> reply to owner", async () => {
   const inbox = new Inbox(":memory:", 42);
   const { session, faux } = await open("assistant", localSession(home));

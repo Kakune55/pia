@@ -12,6 +12,7 @@ import {
   channelLabels,
   channelNames,
   localPeer,
+  type ReplyProgress,
   type Update,
 } from "./channel";
 import { compactIdle, takeCompaction } from "./compaction";
@@ -225,6 +226,7 @@ export async function runChannel(
   }
   let cancelled = false;
   let userTurn = false;
+  let progress: ReplyProgress | undefined;
   // A successful foreground answer can consume final results it already saw.
   const startedJobs = new Set<number>();
   let startedTask = false;
@@ -236,26 +238,40 @@ export async function runChannel(
     send_file: "outbox",
     schedule_create: "schedule",
   };
+  const toolLabels = new Map([
+    ["bash", "执行命令"],
+    ["read", "读取文件"],
+    ["write", "写入文件"],
+    ["edit", "编辑文件"],
+    ["memory_search", "检索记忆"],
+    ["send_file", "将文件加入发件箱"],
+    ["task_create", "安排后台任务"],
+  ]);
   const toolsInFlight = new Map<string, string>();
   const unsubscribe = session.subscribe((event) => {
     const activity = inbox.activity;
     if (activity) {
+      if (event.type === "message_end" && event.message.role === "assistant") progress?.reset?.();
       if (event.type === "message_update") {
-        const type = event.assistantMessageEvent.type;
-        if (type === "text_delta") activity.stage = "正在生成回复";
-        if (type === "thinking_delta") activity.stage = "正在思考";
+        const update = event.assistantMessageEvent;
+        if (update.type === "text_delta") {
+          activity.stage = "正在生成回复";
+          progress?.delta?.(update.delta);
+        }
+        if (update.type === "thinking_delta") activity.stage = "正在思考";
       }
       if (event.type === "tool_execution_start") {
-        const tool = event.toolName;
-        if (tool === "bash") activity.stage = "正在执行命令";
-        else if (tool === "read") activity.stage = "正在读取文件";
-        else if (tool === "task_create") activity.stage = "正在安排后台任务";
-        else activity.stage = "正在使用工具";
-        toolsInFlight.set(event.toolCallId, activity.stage);
+        const label = toolLabels.get(event.toolName) ?? "使用工具";
+        activity.stage = `正在${label}`;
+        toolsInFlight.set(event.toolCallId, label);
+        progress?.tool?.(event.toolCallId, label, "start");
       }
       if (event.type === "tool_execution_end") {
+        const label = toolsInFlight.get(event.toolCallId);
+        if (label)
+          progress?.tool?.(event.toolCallId, label, event.isError ? "failed" : "completed");
         toolsInFlight.delete(event.toolCallId);
-        activity.stage = toolsInFlight.values().next().value ?? "正在处理结果";
+        activity.stage = `正在${toolsInFlight.values().next().value ?? "处理结果"}`;
       }
     }
     if (event.type === "tool_execution_start")
@@ -292,6 +308,8 @@ export async function runChannel(
   let download: AbortController | undefined;
   let compacting: AbortController | undefined;
   function cancelTurn() {
+    progress?.finish([]);
+    progress = undefined;
     compacting?.abort();
     download?.abort();
     stopTyping();
@@ -413,6 +431,7 @@ export async function runChannel(
       toolsInFlight.clear();
       readJobs.clear();
       userTurn = !!user;
+      progress = user ? api.beginReply?.(owner) : undefined;
       let reply: string | undefined;
       if (user?.attachments) {
         download = new AbortController();
@@ -496,6 +515,8 @@ export async function runChannel(
                     : "有后台任务更新，汇报失败。请用 /tasks 查看。"),
             reply === undefined,
           );
+      progress?.finish(ids ?? []);
+      progress = undefined;
       if (user) {
         const last = ids?.at(-1);
         if (api.typingUntilDelivered && last) typingReply = { input: user.id, last };

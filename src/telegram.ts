@@ -1,7 +1,7 @@
 import { uploadType } from "./attachments";
-import { type Channel, ChannelError, type Update } from "./channel";
+import { type Channel, ChannelError, type ReplyProgress, type Update } from "./channel";
 import { privateEnv } from "./env";
-import type { Entity } from "./format";
+import { type Entity, formatReply } from "./format";
 import { paths } from "./paths";
 import { MiB } from "./resources";
 
@@ -174,6 +174,65 @@ export class Telegram implements Channel {
 
   typing(chatId: number, signal: AbortSignal) {
     return this.call<boolean>("sendChatAction", { chat_id: chatId, action: "typing" }, signal);
+  }
+
+  beginReply(chatId: number): ReplyProgress {
+    const draft_id = Math.floor(Math.random() * 0x7fffffff) + 1;
+    let text = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let request: AbortController | undefined;
+    let disabled = false;
+    const reset = () => {
+      text = "";
+      clearTimeout(timer);
+      timer = undefined;
+      request?.abort();
+      request = undefined;
+    };
+    const schedule = () => {
+      if (!disabled && !timer && !request) timer = setTimeout(flush, 650);
+    };
+    const flush = async () => {
+      timer = undefined;
+      const current = text;
+      const start = current.trimStart().toLowerCase();
+      if (!start || "[silent]".startsWith(start.trimEnd()) || start.startsWith("<")) return;
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const preview = formatReply(current);
+        await this.call(
+          "sendMessageDraft",
+          {
+            chat_id: chatId,
+            draft_id,
+            text: preview.text,
+            entities: preview.entities.slice(0, 100),
+          },
+          AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
+        );
+      } catch {
+        if (!controller.signal.aborted) disabled = true;
+      } finally {
+        if (request === controller) {
+          request = undefined;
+          if (current !== text) schedule();
+        }
+      }
+    };
+    return {
+      delta(delta) {
+        if (disabled || text.length >= 4000) return;
+        text = (text + delta).slice(0, 4000);
+        if (text.length === 4000 && /[\uD800-\uDBFF]$/.test(text)) text = `${text.slice(0, -1)}…`;
+        schedule();
+      },
+      reset,
+      finish() {
+        disabled = true;
+        reset();
+      },
+    };
   }
 
   async poll(offset: number, signal: AbortSignal) {

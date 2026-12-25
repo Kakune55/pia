@@ -53,6 +53,26 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("Telegram drafts drop partial control markers, previous messages and stopped turns", async () => {
+  const drafts: string[] = [];
+  const api = new Telegram("offline", async (_, opts) => {
+    drafts.push(JSON.parse(String(opts.body)).text);
+    return Response.json({ ok: true, result: true });
+  });
+  for (const text of [" [Sil", "[silent]", "<function=read>", "cancelled"]) {
+    const turn = api.beginReply(owner);
+    turn.delta?.(text);
+    if (text === "cancelled") turn.finish([]);
+  }
+  const turn = api.beginReply(owner);
+  turn.delta?.("outdated");
+  turn.reset?.();
+  turn.delta?.("new text");
+  await Bun.sleep(800);
+  turn.finish([1]);
+  expect(drafts).toEqual(["new text"]);
+});
+
 test("Telegram voice messages still request a resend", () => {
   const update = message(1, "");
   if (!update.message) throw Error("missing message");
