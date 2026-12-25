@@ -1,42 +1,55 @@
-import { chmodSync, linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as ui from "@clack/prompts";
 
 const root = process.getuid?.() === 0;
 const uvBin = root ? "/usr/local/bin" : join(homedir(), ".local/bin");
-const uvVersion = "0.14.0";
-const uvTargets = {
-  x64: ["x86_64", "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08"],
-  arm64: ["aarch64", "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c"],
-} as const;
+const uvInstaller = "https://astral.sh/uv/install.sh";
 
-async function installUv([arch, hash]: readonly [string, string]) {
-  const target = `uv-${arch}-unknown-linux-musl`;
-  const res = await fetch(
-    `https://github.com/astral-sh/uv/releases/download/${uvVersion}/${target}.tar.gz`,
-    { signal: AbortSignal.timeout(120000) },
-  );
-  if (!res.ok) throw Error();
-  const bytes = await res.arrayBuffer();
-  if (Bun.SHA256.hash(bytes, "hex") !== hash) throw Error();
-  const files = await new Bun.Archive(bytes).files();
+function installUv() {
+  // Astral selects the platform and verifies the archive with sha256sum.
+  if (!Bun.which("sha256sum")) throw Error();
+  const script = Bun.spawnSync([
+    "curl",
+    "-qfsSL",
+    "--proto",
+    "=https",
+    "--max-time",
+    "60",
+    uvInstaller,
+  ]);
+  if (!script.success || !script.stdout.length) throw Error();
   if (mkdirSync(uvBin, { recursive: true }) && root) chmodSync(uvBin, 0o755);
-  for (const name of ["uv", "uvx"]) {
-    if (Bun.which(name)) continue;
-    const binary = files.get(`${target}/${name}`);
-    if (!binary) throw Error();
-    const tmp = join(uvBin, crypto.randomUUID());
-    try {
-      writeFileSync(tmp, new Uint8Array(await binary.arrayBuffer()), { flag: "wx" });
-      chmodSync(tmp, 0o755);
-      linkSync(tmp, join(uvBin, name));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      ui.log.warn(`保留已有文件：${join(uvBin, name)}`);
-    } finally {
-      rmSync(tmp, { force: true });
+  // Stage on the destination filesystem: the installer replaces existing binaries.
+  const stage = mkdtempSync(join(uvBin, ".pia-uv-"));
+  try {
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) =>
+        /^(PATH|HOME|https?_proxy|all_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE)$/i.test(
+          k,
+        ),
+      ),
+    );
+    const result = Bun.spawnSync(["sh"], {
+      stdin: script.stdout,
+      env: { ...env, UV_UNMANAGED_INSTALL: stage, TMPDIR: stage },
+      timeout: 180000,
+    });
+    if (!result.success) throw Error();
+    for (const name of ["uv", "uvx"]) {
+      if (Bun.which(name)) continue;
+      const binary = join(stage, name);
+      chmodSync(binary, 0o755);
+      try {
+        linkSync(binary, join(uvBin, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        ui.log.warn(`保留已有文件：${join(uvBin, name)}`);
+      }
     }
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
   if (!Bun.which("uv")) ui.log.warn(`请确认 ${uvBin} 已加入 PATH。`);
 }
@@ -78,14 +91,11 @@ export async function offerHelpers(scope: "all" | "system" | "uv" = "all") {
   const manager = ["apt-get", "dnf", "apt"].find((name) => Bun.which(name));
   const canInstall =
     manager && process.env.PIA_SERVICE_SCOPE !== "dedicated" && (root || Bun.which("sudo"));
-  const target =
-    process.platform === "linux" && (process.arch === "x64" || process.arch === "arm64")
-      ? uvTargets[process.arch]
-      : undefined;
   const options: { value: string; label: string }[] = [];
   for (const { name, pkg, usage } of missing) {
     const label = `${name === pkg ? name : `${name}（${pkg}）`} · ${usage}`;
-    if (name === "uv" ? target : canInstall) options.push({ value: pkg, label });
+    if (name === "uv" ? process.platform === "linux" : canInstall)
+      options.push({ value: pkg, label });
     else if (name !== "uv" && manager)
       ui.log.info(`${label}。可请管理员运行：${manager} install ${pkg}`);
     else ui.log.info(`${label}。可手动安装，跳过不影响聊天。`);
@@ -107,9 +117,7 @@ export async function offerHelpers(scope: "all" | "system" | "uv" = "all") {
   const uv = selected.includes("uv");
   const plan = [
     command.join(" "),
-    uv
-      ? `从 GitHub astral-sh/uv 下载 uv ${uvVersion}，校验 SHA-256 后安装 uv 和 uvx 到 ${uvBin}，保留已有命令`
-      : "",
+    uv ? `运行官方脚本 ${uvInstaller}，安装最新版 uv 和 uvx 到 ${uvBin}，保留已有命令` : "",
   ].filter(Boolean);
   const confirmed = await ui.confirm({
     message: `确认安装所选辅助工具？\n${plan.join("\n")}`,
@@ -119,11 +127,11 @@ export async function offerHelpers(scope: "all" | "system" | "uv" = "all") {
   });
   if (ui.isCancel(confirmed)) return false;
   if (!confirmed) return true;
-  if (uv && target) {
+  if (uv) {
     try {
-      await installUv(target);
+      installUv();
     } catch {
-      ui.log.warn("uv 安装失败，请检查 GitHub 连接、下载校验和目标目录。");
+      ui.log.warn("uv 安装失败，请检查 curl、sha256sum、Astral 网络连接、下载校验和目录权限。");
     }
   }
   const run = (args: string[]) =>

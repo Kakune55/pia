@@ -802,7 +802,7 @@ test("skipping the package prompt does not invoke apt and doctor uses color in a
     ["检测到已有配置", "\x1b"],
   ]);
   expect(existsSync(join(home, "invocation"))).toBe(false);
-  expect(text).toContain("astral-sh/uv");
+  expect(text).toContain("astral.sh/uv/");
   expect(text).not.toContain("fd-find");
   expect(text).toContain("fdfind");
   for (const marker of ["32m✓ 正常", "33m○ 可选", "31m! 警告"]) expect(text).toContain(marker);
@@ -822,9 +822,17 @@ test.skipIf(process.getuid?.() === 0)(
     expect(report()).toContain(managed);
   },
 );
-test("uv installation rejects a corrupted download and setup can continue without sudo", async () => {
+test("uv installation never executes a partial script after curl fails", async () => {
   rmSync(join(home, "uv"));
-  writeFileSync(join(home, "mock.ts"), `globalThis.fetch = async () => new Response("invalid");`);
+  writeFileSync(
+    join(home, "curl"),
+    '#!/bin/sh\necho "$*" > "$HOME/request"\necho invalid\nexit 18\n',
+    {
+      mode: 0o700,
+    },
+  );
+  writeFileSync(join(home, "sh"), '#!/bin/sh\necho ran > "$HOME/ran"\n', { mode: 0o700 });
+  symlinkSync("/usr/bin/sha256sum", join(home, "sha256sum"));
   writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
   const text = await dialog([
     ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
@@ -833,9 +841,46 @@ test("uv installation rejects a corrupted download and setup can continue withou
     ["检测到已有配置", "\x1b"],
   ]);
   expect(text).toContain("uv 安装失败");
+  expect(readFileSync(join(home, "request"), "utf8")).toContain("https://astral.sh/uv/install.sh");
+  expect(existsSync(join(home, "ran"))).toBe(false);
   expect(existsSync(join(home, ".local/bin/uv"))).toBe(false);
   expect(existsSync(join(home, ".local/bin/uvx"))).toBe(false);
 }, 10000);
+test.skipIf(process.getuid?.() === 0)(
+  "uv uses the official installer without replacing existing uvx",
+  async () => {
+    rmSync(join(home, "uv"));
+    symlinkSync("/bin/sh", join(home, "sh"));
+    symlinkSync("/usr/bin/sha256sum", join(home, "sha256sum"));
+    const bin = join(home, ".local/bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "uvx"), "keep", { mode: 0o755 });
+    writeFileSync(
+      join(home, "curl"),
+      `#!/bin/sh
+/bin/cat <<'SCRIPT'
+set -eu
+test -n "$UV_UNMANAGED_INSTALL"
+echo installed > "$UV_UNMANAGED_INSTALL/uv"
+echo replacement > "$UV_UNMANAGED_INSTALL/uvx"
+SCRIPT
+`,
+      { mode: 0o700 },
+    );
+    writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
+    const text = await dialog([
+      ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
+      ["安装缺少的辅助工具", "\r"],
+      ["确认安装所选辅助工具", "y"],
+      ["检测到已有配置", "\x1b"],
+    ]);
+    expect(text).toContain("uv 已安装");
+    expect(readFileSync(join(bin, "uv"), "utf8").trim()).toBe("installed");
+    expect(readFileSync(join(bin, "uvx"), "utf8")).toBe("keep");
+    expect(readdirSync(bin).sort()).toEqual(["uv", "uvx"]);
+  },
+  10000,
+);
 test("setup verifies a private Telegram challenge before writing a masked, owner-only binding", async () => {
   writeFileSync(
     join(home, "mock.ts"),

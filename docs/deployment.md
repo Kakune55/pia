@@ -124,7 +124,7 @@ pia completion fish | source   # Fish
 
 - `rg`（ripgrep）为 `memory_search` 搜索记忆内容；`fd`（fd-find）按文件名或路径查找，兼容 Debian 的 `fdfind`。
 - `jq` 筛选 JSON，`git` 管理代码版本，`unzip` 解压 ZIP 附件。
-- `uv` 隔离运行 Python 脚本和工具。已有 `uv` 优先；Linux x64 和 ARM64 可从 GitHub 下载 Astral 官方 uv 0.14.0，校验 SHA-256 后安装 `uv` 和 `uvx`，保留已有命令。root 安装到 `/usr/local/bin`，普通用户安装到 `~/.local/bin`，请确保对应目录在 PATH 中。卸载 pia 时保留这些工具。
+- `uv` 隔离运行 Python 脚本和工具。Linux 下缺少 `uv` 时，确认后用 curl 下载并运行 [Astral 官方安装脚本](https://astral.sh/uv/install.sh)，跟随官方最新版。平台选择、下载源回退和安装包校验由官方脚本负责，需要 `sha256sum`。保留已有命令，不自动升级，不修改 Shell 配置。`uv` 和 `uvx` 对 root 安装到 `/usr/local/bin`，普通用户安装到 `~/.local/bin`，请确保对应目录在 PATH 中。卸载 pia 时保留这些工具。
 
 除 uv 外，向导通过 `apt-get`、`dnf` 或 `apt` 安装系统包。普通用户需要 sudo。专用账户模式下，安装者先确认系统包。普通用户通过 sudo 创建专用账户时，uv 由 pia 账户安装。后续缺少系统包时向导会给出管理员安装命令。
 
