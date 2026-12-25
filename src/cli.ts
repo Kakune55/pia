@@ -150,6 +150,81 @@ async function modelCLI(args: string[]) {
   return channel ? requestModel({ home, name: channel }, command) : queryChannels(home, command);
 }
 
+const logsUsage = "pia logs [-n 条数|all] [--since 时间] [--until 时间] [--utc] [-f]";
+async function logsCLI(args: string[]) {
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(`${logsUsage}
+  -n, --lines    最近匹配的条数，默认 80，all 不限条数
+  --since        起始时间，如 today、-10min 或 "2026-12-25 09:30:00"
+  --until        截止时间，不能与 -f 同用
+  --utc          按 UTC 解析无时区的时间并显示日志
+  -f, --follow   持续跟踪，Ctrl+C 退出
+示例：pia logs --since -10min -n 200
+      pia logs --utc --since "2026-12-25 01:39:48" --until "2026-12-25 01:40:01"`);
+    return 0;
+  }
+  const options: string[] = [];
+  try {
+    // parseArgs treats a separate negative relative time as another option.
+    const normalized: string[] = [];
+    for (const arg of args) {
+      const prev = normalized.at(-1);
+      if ((prev === "--since" || prev === "--until") && /^-\d/.test(arg))
+        normalized[normalized.length - 1] = `${prev}=${arg}`;
+      else normalized.push(arg);
+    }
+    const {
+      values: { lines = "80", since, until, utc, follow },
+    } = parseArgs({
+      args: normalized,
+      options: {
+        lines: { type: "string", short: "n" },
+        since: { type: "string" },
+        until: { type: "string" },
+        utc: { type: "boolean" },
+        follow: { type: "boolean", short: "f" },
+      },
+    });
+    if (lines !== "all" && (!/^\d+$/.test(lines) || !Number.isSafeInteger(Number(lines))))
+      throw Error();
+    if (follow && until !== undefined) throw Error();
+    options.push("-n", lines);
+    for (const [name, value] of Object.entries({ since, until })) {
+      if (value === undefined) continue;
+      if (!value.trim() || /[\p{Cc}]|^-(?!\d)/u.test(value)) throw Error();
+      options.push(`--${name}=${value}`);
+    }
+    if (utc) options.push("--utc");
+    if (follow) options.push("-f");
+  } catch {
+    console.error(`用法：${logsUsage}。示例见 pia logs --help。`);
+    return 1;
+  }
+  const journal = Bun.which("journalctl");
+  if (!journal) {
+    console.error("pia logs 需要 systemd journalctl。");
+    return 1;
+  }
+  return Bun.spawn(
+    [
+      journal,
+      ...(process.env.PIA_SERVICE_SCOPE === "user" ? ["--user"] : []),
+      "-u",
+      "pia",
+      "--no-pager",
+      "--output=short-iso",
+      "-g",
+      "^pia: ",
+      ...options,
+    ],
+    {
+      stdout: "inherit",
+      stderr: "inherit",
+      env: options.includes("--utc") ? { ...process.env, TZ: "UTC" } : process.env,
+    },
+  ).exited;
+}
+
 async function channelCLI() {
   const name = args[1] && isChannelName(args[1]) ? args[1] : undefined;
   const action = args[2] ?? "";
@@ -329,29 +404,8 @@ if (action === "--version") {
   const result = await doctor(home);
   console.log(result.text);
   if (!result.ok) process.exitCode = 1;
-} else if (action === "logs" && (args.length === 1 || (args.length === 2 && args[1] === "-f"))) {
-  const journal = Bun.which("journalctl");
-  if (!journal) {
-    console.error("pia logs 需要 systemd journalctl。");
-    process.exitCode = 1;
-  } else {
-    const child = Bun.spawn(
-      [
-        journal,
-        ...(process.env.PIA_SERVICE_SCOPE === "user" ? ["--user"] : []),
-        "-u",
-        "pia",
-        "--no-pager",
-        "-n",
-        "80",
-        "-g",
-        "^pia: ",
-        ...args.slice(1),
-      ],
-      { stdout: "inherit", stderr: "inherit" },
-    );
-    process.exitCode = await child.exited;
-  }
+} else if (action === "logs") {
+  process.exitCode = await logsCLI(args.slice(1));
 } else if (serving) {
   const controller = new AbortController();
   process.once("SIGINT", () => controller.abort());
@@ -420,7 +474,8 @@ ${modelUsage}
 ${mcpUsage}
 
 运行与查询
-  pia serve | reload | doctor | logs [-f]
+  pia serve | reload | doctor
+  ${logsUsage}
   pia ${queries.join(" | ")}
   pia emit NAME JSON [KEY]
   ${usageHelp}

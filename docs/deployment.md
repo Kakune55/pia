@@ -178,14 +178,19 @@ pia runs         # 定时 Worker 触发记录
 pia outbox       # 提醒、投递异常和最近 10 条成功回执的编号
 pia events       # 入口规则和 Webhook 地址，不含令牌
 pia event-history # 最近事件、分发批次和任务编号
-pia logs -f      # 跟踪 systemd 的 pia 服务日志；省略 -f 看最近 80 条
+pia logs         # 最近 80 条 pia 服务日志
+pia logs --since -10min -n 200  # 最近 10 分钟内最多 200 条
+pia logs --utc --since "2026-12-25 01:39:48" --until "2026-12-25 01:40:01" -n all
+pia logs -f      # 持续跟踪，Ctrl+C 退出
 ```
 
 状态查询通过 `$PIA_HOME/run/` 下的 `telegram.sock`、`wechat.sock` 和 `qq.sock` 联系正在运行的实例。目录权限 `700`，套接字权限 `600`，仅本机可用。套接字还支持[切换模型](models.md)，Telegram 的套接字可通过 `pia emit` 提交事件。状态查询不调用模型，也不会打开第二份任务数据库。`pia doctor` 分组显示系统工具、配置权限和各渠道的管理接口状态。绿色 `✓` 表示正常，黄色 `○` 表示可选，红色 `!` 表示需要检查。设置 `NO_COLOR=1` 或重定向输出时保留文字标识。诊断不打印密钥，也不联网验证模型或渠道；所有渠道均无法连接时返回非零退出码。任务、命令标题和定时安排可能含私人信息。
 
 ## 跟踪消息与投递
 
-查一次对话时，在 `pia logs` 中从 `Telegram input` 找到 `update`，跟随会话、工具和 `task`、`job`、`schedule` 编号，再用 `reports` 和 `outbox` 编号关联回复与 Telegram 回执。宿主追踪日志省略消息正文、命令参数和工具输出。日志留存由 systemd 管理，扩展自行打印的内容不受此约束。
+`pia logs` 通过 systemd journal 查询 pia 服务中以 `pia: ` 开头的记录，用户服务自动使用 `--user`。`--since`、`--until` 接受 journalctl 支持的时间，默认按本机时区解析和显示，`--utc` 用 UTC。指定时间后仍默认最多 80 条；`-n` 或 `--lines` 可调整，查询完整时间段用 `-n all`。`-f` 或 `--follow` 不能与 `--until` 同用。更多示例见 `pia logs --help`。
+
+查一次对话时，在 `pia logs` 中从渠道的 `input` 找到 `update`，跟随会话、工具和 `task`、`job`、`schedule` 编号，再用 `reports` 和 `outbox` 编号关联回复与平台回执。宿主追踪日志省略消息正文、命令参数和工具输出。日志留存由 systemd 管理，扩展自行打印的内容不受此约束。
 
 `waitMs` 是从第一条输入入库到领取的时间（包括聚合及排队），`turnMs` 是处理到回复入队的时间，`sendMs` 是单次成功发送的耗时。发件箱排队或重试等待时间另计。数据库保留最近 1,000 条成功投递的编号、时间和是否为文件的标记，不保留已发送的文件副本。
 

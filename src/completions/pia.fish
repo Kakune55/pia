@@ -21,7 +21,14 @@ function __pia_candidates
         case completion
             test (count $args) -eq 1; and printf '%s\n' bash zsh fish
         case logs
-            test (count $args) -eq 1; and echo -f
+            switch "$args[-1]"
+                case -n --lines
+                    printf '%s\n' 80 200 all
+                case --since --until
+                    printf '%s\n' today yesterday now
+                case '*'
+                    printf '%s\n' -n --lines --since --until --utc -f --follow --help
+            end
         case channel
             switch (count $args)
                 case 1

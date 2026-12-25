@@ -115,6 +115,71 @@ test("pia.env is optional, private, literal and loaded before CLI model discover
   symlinkSync(join(home, "rg"), file);
   expect(() => loadEnv(home, vars)).toThrow("pia.env");
 });
+test("logs scopes journal queries to pia and preserves time bounds as individual arguments", () => {
+  const run = (args: string[], scope = "system") =>
+    Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "logs", ...args], {
+      env: { ...env(), PIA_SERVICE_SCOPE: scope, TZ: "Asia/Shanghai" },
+    });
+  expect(run(["--help"]).stdout.toString()).toContain("--since");
+  expect(run([]).stderr.toString()).toContain("journalctl");
+  writeFileSync(
+    join(home, "journalctl"),
+    `#!/bin/sh
+printf '%s\\n' "$TZ" "$@"
+`,
+    { mode: 0o700 },
+  );
+  const fixed = ["-u", "pia", "--no-pager", "--output=short-iso", "-g", "^pia: ", "-n"];
+  const lines = (args: string[], scope?: string) => {
+    const result = run(args, scope);
+    expect(result.success).toBe(true);
+    return result.stdout.toString().trimEnd().split("\n");
+  };
+  expect(lines([])).toEqual(["Asia/Shanghai", ...fixed, "80"]);
+  expect(lines(["-f"], "user")).toEqual(["Asia/Shanghai", "--user", ...fixed, "80", "-f"]);
+  expect(lines(["--since", "-10min", "-n", "200"])).toEqual([
+    "Asia/Shanghai",
+    ...fixed,
+    "200",
+    "--since=-10min",
+  ]);
+  expect(
+    lines([
+      "--utc",
+      "--since",
+      "2026-12-25 01:39:48",
+      "--until=2026-12-25 01:40:01",
+      "--lines=all",
+    ]),
+  ).toEqual([
+    "UTC",
+    ...fixed,
+    "all",
+    "--since=2026-12-25 01:39:48",
+    "--until=2026-12-25 01:40:01",
+    "--utc",
+  ]);
+  for (const args of [
+    ["-n", "-1"],
+    ["--since"],
+    ["--until", ""],
+    ["--since=--unit=other"],
+    ["-u", "other"],
+    ["--follow", "--until", "today"],
+    ["other"],
+  ]) {
+    const result = run(args);
+    expect(result.success).toBe(false);
+    expect(result.stdout.toString()).toBe("");
+  }
+  writeFileSync(join(home, "pia.env"), "PRIVATE=fake-secret");
+  chmodSync(join(home, "pia.env"), 0o644);
+  const result = run(["--lines", "0", "--follow"]);
+  expect(result.success).toBe(true);
+  expect(result.stderr.toString()).toContain("600");
+  expect(result.stderr.toString()).not.toContain("fake-secret");
+}, 15000);
+
 test("proxy edits preserve JSONC and refuse to overwrite a concurrent settings change", () => {
   const file = join(home, "settings.json");
   writeFileSync(file, '{\n// keep\n"pia":{"messageDebounce":2},\n}');

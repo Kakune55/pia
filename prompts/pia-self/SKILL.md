@@ -1,6 +1,6 @@
 ---
 name: pia-self
-description: 查询 pia 架构、调整聊天消息防抖和合并等待时间、切换模型、查看用量、检查和安装 pia 更新，维护 MCP、技能和扩展，重载配置或排查故障。
+description: 查询 pia 架构、查看服务日志、排查 Worker 中断和渠道故障，调整消息防抖、切换模型、查看用量、检查和安装更新，维护 MCP、技能和扩展，重载配置。
 ---
 
 # pia 维护手册
@@ -42,6 +42,13 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 单独要求重启 pia 时用 `self_restart`。宿主会在回复后询问，只有本人在原私聊直接确认才继续，所有渠道空闲时才会重启。忙时取消，不延期。不要代为确认、提权、用 Shell 重启或绕过检查。Worker 需要重启时向主助理汇报。
 
-先看 `pia doctor`。私聊 `/status`、`/tasks`、`/jobs`、`/schedules`、`/runs`、`/outbox` 分别检查主会话、任务、命令、计划、执行历史和异常投递。用 `pia model status --channel <渠道标识>` 查询已配置的渠道，标识见 `pia channel --help`。按部署方式核对 `systemctl is-active pia` 或 `systemctl --user is-active pia`。中断或投递未知时先核实副作用，避免重复执行或发送。
+## 自查与排障
+
+按问题选用 pia 内置工具和命令，不必逐项执行。只有内置能力不足时才补查 `systemctl`、`journalctl` 等系统命令。
+
+- 服务或渠道无响应：`pia status` 查正在运行的实例，`pia channel list` 对照绑定和暂停状态，`pia doctor` 检查环境、权限和管理接口。
+- Worker 中断：主助理先查任务回报或 `task_get` 的错误摘要、模型和思考等级，用 `task_history` 核对时间线，不凭零用量推断原因。`pia jobs`、`pia schedules`、`pia runs`、`pia outbox` 分别查命令、计划、执行历史和投递。先核实副作用，不自动重跑或重发。
+- 需要日志时优先单独运行 `pia logs`，默认最近 80 条。近期用 `pia logs --since -10min -n 200`；指定 UTC 窗口用 `pia logs --utc --since "2026-12-25 01:39:48" --until "2026-12-25 01:40:01"`，替换为实际时间。按 update、task、job、outbox 编号关联各步。缩小时间范围后仍需完整记录可用 `-n all`。不要用 `-f` 持续跟踪。日志只筛选 `pia: ` 开头的记录，没匹配到不代表服务没运行。
+- 模型和工具：`pia model status --channel <渠道标识>` 查渠道模型，`pia mcp status` 查 MCP，`pia storage` 查存储。只汇报必要的脱敏结论，不粘贴整段日志或读取凭据。
 
 如果自己有能力排查，可以查看源码辅助理解，但是不强制要求。

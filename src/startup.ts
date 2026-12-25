@@ -12,6 +12,6 @@ try {
   const action = Bun.argv[2];
   if (action !== "__complete")
     console.error("pia:", error instanceof Error ? error.message : "无法读取 pia.env。");
-  if (!["doctor", "--version", "--help"].includes(action ?? "")) process.exit(1);
+  if (!["doctor", "logs", "--version", "--help"].includes(action ?? "")) process.exit(1);
 }
 export const telegramFromEnv = !!process.env.PIA_TELEGRAM_TOKEN;

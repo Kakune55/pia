@@ -13,7 +13,12 @@ _pia_candidates() {
     usage) if [[ ${*##* } == --role ]]; then echo 'assistant worker'; else echo 'today yesterday week month 7d 30d all --role --model --json --help'; fi ;;
     update) if (( $# == 1 )); then echo --check; fi ;;
     completion) if (( $# == 1 )); then echo 'bash zsh fish'; fi ;;
-    logs) if (( $# == 1 )); then echo '-f'; fi ;;
+    logs)
+      case "${*##* }" in
+        -n|--lines) echo '80 200 all' ;;
+        --since|--until) echo 'today yesterday now' ;;
+        *) echo '-n --lines --since --until --utc -f --follow --help' ;;
+      esac ;;
     channel)
       case "$#:${2-}" in
         1:) echo 'list telegram qq wechat --help' ;;

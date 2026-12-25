@@ -82,6 +82,7 @@ check() {
 }
 check m
 check channel qq l
+check logs --utc --si
 check model use --channel q
 check model use e
 `,
@@ -102,6 +103,7 @@ check() {
 }
 check m
 check channel qq l
+check logs --utc --si
 check model use --channel q
 check model use e
 `,
@@ -114,11 +116,20 @@ check model use e
 source "$HOME/completion"
 complete -C 'pia m'
 complete -C 'pia channel qq l'
+complete -C 'pia logs --utc --si'
 complete -C 'pia model use --channel q'
 complete -C 'pia model use e'
 `,
               ]);
-      for (const word of ["model", "mcp", "mcp-tools", "login", "qq", "example/org/large"])
+      for (const word of [
+        "model",
+        "mcp",
+        "mcp-tools",
+        "login",
+        "qq",
+        "--since",
+        "example/org/large",
+      ])
         expect(output.split("\n")).toContain(word);
       expect(readFileSync(trace, "utf8")).toBe("__complete models\n");
     },
