@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import qr from "qrcode-terminal";
 import { imageType } from "./attachments";
-import { type Channel, ChannelError, localPeer, type Update } from "./channel";
+import { type Channel, ChannelError, localPeer, type Update, voiceText } from "./channel";
 import { privateAccount } from "./env";
 import type { Inbox } from "./inbox";
 import { downloadMedia, mediaUrl } from "./media";
@@ -26,6 +26,7 @@ type Item = {
   file_item?: { media?: Media; file_name?: string; len?: string };
   type: number;
   text_item?: { text?: string };
+  voice_item?: { text?: string };
   ref_msg?: { title?: string; message_item?: { text_item?: { text?: string } } };
 };
 type Message = {
@@ -307,7 +308,9 @@ export class Wechat implements Channel {
             const id = Number(result.lastInsertRowid);
             db.run("UPDATE wechat SET context=? WHERE id=1", [m.context_token]);
             const parts = Array.isArray(m.item_list) ? m.item_list : [];
-            const text = parts.filter((p) => p?.type === 1).map((p) => p.text_item?.text);
+            const text = parts
+              .filter((p) => p?.type === 1 || p?.type === 3)
+              .map((p) => (p.type === 3 ? voiceText(p.voice_item?.text) : p.text_item?.text));
             const files = parts.flatMap((p) => {
               const image = p?.type === 2 ? p.image_item : undefined;
               const file = p?.type === 4 ? p.file_item : undefined;
@@ -329,7 +332,7 @@ export class Wechat implements Channel {
               text.length + files.length !== parts.length ||
               text.some((t) => typeof t !== "string" || !t.trim())
             ) {
-              this.inbox.notify("微信目前支持文字、图片和文件，请用支持的格式重发。");
+              this.inbox.notify("未收到语音转写或消息格式不支持，请用文字、图片或文件重发。");
               continue;
             }
             const ref = parts[0]?.ref_msg;

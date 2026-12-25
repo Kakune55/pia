@@ -53,6 +53,15 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("Telegram voice messages still request a resend", () => {
+  const update = message(1, "");
+  if (!update.message) throw Error("missing message");
+  Object.assign(update.message, { voice: { file_id: "voice" } });
+  inbox.accept([update], 0);
+  expect(inbox.nextOutput()?.body).toContain("重发");
+  expect(inbox.busy()).toBeUndefined();
+});
+
 test("delivery accepts regular paths and rejects links and pia credentials", async () => {
   const cwd = join(dir, "workspace");
   mkdirSync(cwd);

@@ -46,6 +46,11 @@ export interface IncomingBatch {
   accept(consume: (updates: Update[]) => boolean): boolean;
 }
 export const localPeer = 1;
+// Keep speech recognition out of the command and restart confirmation paths.
+export function voiceText(text: unknown) {
+  return typeof text === "string" && text.trim() ? `语音转写：${text.trim()}` : "";
+}
+
 export interface Channel {
   connect?(signal: AbortSignal): Promise<void>;
   poll(offset: number, signal: AbortSignal): Promise<Update[] | IncomingBatch>;

@@ -120,6 +120,42 @@ function input(id: string, content: string, owner = "owner", group = false) {
   };
 }
 
+test("QQ uses voice transcripts without downloading audio and rejects blank transcripts", async () => {
+  const g = gateway(
+    (send) => {
+      for (const [id, asr_refer_text] of [" /stop ", " "].entries()) {
+        const packet = input(`voice${id}`, "");
+        const voice = {
+          content_type: "voice",
+          url: "https://file.qq.com/test.amr",
+          voice_wav_url: "https://file.qq.com/test.wav",
+          asr_refer_text,
+        };
+        send({ ...packet, d: { ...packet.d, attachments: [voice] } });
+      }
+    },
+    () => Response.error(),
+  );
+  const stop = new AbortController();
+  const api = new QQ(inbox, account, g.bot);
+  g.bot.on("message", (_, m) => {
+    if (m.messageId === "voice1") stop.abort();
+  });
+  try {
+    await api.connect(AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]));
+    const batch = await api.poll(0, AbortSignal.timeout(1000));
+    if (Array.isArray(batch)) throw Error("missing input");
+    batch.accept((rows) => inbox.accept(rows, 0));
+    const input = inbox.nextBatch();
+    expect(input).toMatchObject({ text: expect.stringContaining("语音转写：/stop") });
+    expect(input).not.toHaveProperty("attachments", expect.any(Array));
+    expect(inbox.nextOutput()?.body).toContain("重发");
+  } finally {
+    stop.abort();
+    await g.close();
+  }
+});
+
 test("QQ restores signed attachments and sends image and file replies through the SDK", async () => {
   const packet = input("media", "/stop");
   const uploads: unknown[] = [];

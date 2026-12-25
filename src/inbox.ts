@@ -223,7 +223,7 @@ export class Inbox {
         )
           continue;
         if (!text && !file && !m.files?.length) {
-          replyText("目前支持文字、图片和文件。语音、视频请先转成文字或作为文件发送。");
+          replyText("无法读取这条消息，请用文字、图片或文件重发。");
           continue;
         }
         if (

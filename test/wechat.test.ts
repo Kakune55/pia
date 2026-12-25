@@ -101,6 +101,24 @@ test("QR pairing uses the verified scanner and rejects untrusted credential dest
   expect(() => wechatAccount(home)).toThrow();
 });
 
+test("iLink uses voice transcripts and requests a resend when missing", async () => {
+  const msgs = [" 确认重启 ", undefined].map((text, i) => ({
+    ...message,
+    message_id: String(i + 1),
+    item_list: [
+      { type: 3, voice_item: { text, media: { full_url: "https://example.invalid/audio" } } },
+    ],
+  }));
+  const api = new Wechat(inbox, account, async () =>
+    Response.json({ ret: 0, msgs, get_updates_buf: "next" }),
+  );
+  (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  const input = inbox.nextBatch();
+  expect(input).toMatchObject({ text: expect.stringContaining("语音转写：确认重启") });
+  expect(input).not.toHaveProperty("attachments", expect.any(Array));
+  expect(inbox.nextOutput()?.body).toContain("重发");
+});
+
 test("iLink cursor, deduplication and context commit together across restart and reject other peers", async () => {
   const cursors: string[] = [];
   const received = [

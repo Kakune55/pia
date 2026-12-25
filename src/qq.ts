@@ -9,7 +9,7 @@ import {
   type QQBotInboundMessage,
 } from "@tencent-connect/qqbot-nodejs";
 import { imageType } from "./attachments";
-import { type Channel, ChannelError, type IncomingBatch, localPeer } from "./channel";
+import { type Channel, ChannelError, type IncomingBatch, localPeer, voiceText } from "./channel";
 import { privateAccount } from "./env";
 import type { Inbox } from "./inbox";
 import { downloadMedia, type MediaRequest, mediaUrl } from "./media";
@@ -121,9 +121,24 @@ export class QQ implements Channel {
       try {
         // Persist before returning to the SDK, even while the consumer is steering a turn.
         const time = Date.parse(m.timestamp);
-        const unsupported = m.attachments?.some(
-          (a) => /^(audio|video)\//i.test(a.content_type) || !!a.voice_wav_url,
-        );
+        const text = [m.content?.trim() || ""];
+        const files = [];
+        let unsupported = false;
+        for (const a of m.attachments ?? []) {
+          if (/^(voice$|audio\/)/i.test(a.content_type) || a.voice_wav_url) {
+            const transcript = voiceText(a.asr_refer_text);
+            if (!transcript) unsupported = true;
+            text.push(transcript);
+          } else if (/^video\//i.test(a.content_type)) unsupported = true;
+          else
+            files.push({
+              fileId: a.url,
+              name: typeof a.filename === "string" ? a.filename.slice(0, 200) : undefined,
+              size: a.size,
+              photo: a.content_type?.startsWith("image/") ?? false,
+            });
+        }
+        const body = unsupported ? "" : text.filter(Boolean).join("\n");
         const pushed = m.msgElements?.[0]?.content;
         const quote = m.refMsgIdx
           ? typeof pushed === "string" && pushed.trim()
@@ -135,27 +150,18 @@ export class QQ implements Channel {
           [
             m.messageId,
             Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now(),
-            unsupported ? "" : m.content?.trim() || "",
+            body,
             quote?.slice(0, 1501) ?? null,
-            !unsupported && m.attachments?.length
-              ? JSON.stringify(
-                  m.attachments.map((a) => ({
-                    fileId: a.url,
-                    name: typeof a.filename === "string" ? a.filename.slice(0, 200) : undefined,
-                    size: a.size,
-                    photo: a.content_type?.startsWith("image/") ?? false,
-                  })),
-                )
-              : null,
+            !unsupported && files.length ? JSON.stringify(files) : null,
           ],
         );
         if (changes) {
-          if (m.content)
+          if (body)
             this.refs.set(m.msgIdx ?? m.messageId, {
               messageId: m.messageId,
               senderId: m.author.id,
               timestamp: m.timestamp,
-              content: m.content.slice(0, 1501),
+              content: body.slice(0, 1501),
             });
           this.wake?.();
         }
