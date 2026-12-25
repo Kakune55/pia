@@ -834,6 +834,7 @@ test("literal destructive commands are recognized without blocking ordinary clea
     "pia logs; cat ../auth.json",
     "head <../telegram.env",
     `cp '${home}/models.json' ./copy`,
+    `cat '${home}/models.json.test.tmp'`,
   ])
     expect(shellRisk(cmd, cwd, home)).toBeTruthy();
   for (const cmd of [

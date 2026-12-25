@@ -25,6 +25,9 @@ const channelOption = `[--channel ${channelNames.join("|")}]`;
 export const modelUsage = `  pia model                     # 交互管理；use、default、refresh 可省略目标搜索选择
   pia model add
   pia model list [关键词]
+  pia model inspect <供应商/模型>                 # 自定义聊天模型的显式参数
+  pia model set <供应商/模型> <字段> <JSON值>    # contextWindow、maxTokens、reasoning、input、thinkingLevelMap
+  例：pia model set demo/org/large thinkingLevelMap '{"medium":"high"}'（按等级合并）
   pia model refresh <供应商>
   pia model default <供应商/模型>
   pia model status ${channelOption}

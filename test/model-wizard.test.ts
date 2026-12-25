@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configText, discover, endpoint, saveCustom } from "../src/model-wizard";
+import { configText, discover, endpoint, modelFields, saveCustom } from "../src/model-wizard";
 import { catalog } from "../src/models";
 
 let home: string;
@@ -147,6 +147,85 @@ test("appending models preserves comments and metadata, rejects duplicates and s
     saveCustom(home, original, "demo", undefined, [{ ...entry, id: "c" }]),
   ).rejects.toThrow("修改");
   expect(configText(home)).toBe(saved);
+});
+
+test("model CLI only exposes explicit safe fields and merges thinking levels", () => {
+  const file = join(home, "models.json");
+  const cli = (...args: string[]) => {
+    const p = Bun.spawnSync([process.execPath, "--no-env-file", "src/cli.ts", "model", ...args], {
+      env: { HOME: home, PIA_HOME: home, PI_OFFLINE: "1", PATH: process.env.PATH },
+    });
+    const output = p.stdout.toString() + p.stderr.toString();
+    expect(output).not.toMatch(/dummy-wizard-secret|example\.invalid|Authorization/);
+    expect(p.success).toBe(true);
+    return output;
+  };
+  writeFileSync(
+    file,
+    `{
+    // keep provider
+    "providers":{"demo":{"baseUrl":"https://example.invalid/v1","api":"openai-completions",
+    "apiKey":"${token}","models":[{"id":"org/a","reasoning":true,
+    "headers":{"Authorization":"${token}"},
+    "thinkingLevelMap":{"minimal":"low","max":null}},{"id":"b","reasoning":false}]}}}`,
+  );
+  cli("set", "demo/org/a", "thinkingLevelMap", '{"medium":"high","minimal":"minimal"}');
+  expect(JSON.parse(cli("inspect", "demo/org/a"))).toEqual({
+    model: "demo/org/a",
+    reasoning: true,
+    thinkingLevelMap: { minimal: "minimal", medium: "high", max: null },
+  });
+  const saved = configText(home);
+  expect(saved).toContain("// keep provider");
+  expect(saved.split(token)).toHaveLength(3);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(existsSync(join(home, "auth.json"))).toBe(false);
+  expect(JSON.parse(cli("inspect", "demo/b"))).toEqual({ model: "demo/b", reasoning: false });
+});
+
+test("model updates validate each field and leave protected settings untouched", async () => {
+  const file = join(home, "models.json");
+  const id = "demo/a";
+  writeFileSync(
+    file,
+    `{"providers":{"demo":{"api":"openai-completions","baseUrl":"https://example.invalid/v1","apiKey":"${token}","models":[{"id":"a"}]}}}`,
+  );
+  const values = {
+    contextWindow: 128000,
+    maxTokens: 8192,
+    reasoning: true,
+    input: ["text", "image"],
+    thinkingLevelMap: { medium: "high" },
+  };
+  for (const [field, value] of Object.entries(values))
+    expect((await modelFields(home, id, [field, JSON.stringify(value)])).ok).toBe(true);
+  expect(JSON.parse((await modelFields(home, id)).text)).toEqual({ model: id, ...values });
+  const saved = configText(home);
+  for (const change of [
+    ["apiKey", `"${token}"`],
+    ["baseUrl", '"https://example.invalid"'],
+    ["headers", "{}"],
+    ["thinkingLevelMap.medium", '"high"'],
+    ["__proto__", "{}"],
+    ["input", '["text","audio"]'],
+    ["reasoning", "1"],
+    ["maxTokens", "0"],
+    ["contextWindow", "1.5"],
+    ["thinkingLevelMap", '{"unknown":"low"}'],
+    ["thinkingLevelMap", '{"high":{"apiKey":"secret"}}'],
+    ["thinkingLevelMap", "{}"],
+    ["thinkingLevelMap", token],
+  ] satisfies [string, string][]) {
+    const result = await modelFields(home, id, change);
+    expect(result.ok).toBe(false);
+    expect(result.text).not.toContain(token);
+  }
+  expect((await modelFields(home, "demo/missing", ["reasoning", "true"])).ok).toBe(false);
+  expect(configText(home)).toBe(saved);
+  const broken = saved.replace('"a"', `"a","maxTokens":-1,"headers":{"bad":42}`);
+  writeFileSync(file, broken);
+  expect((await modelFields(home, id, ["reasoning", "false"])).ok).toBe(false);
+  expect(configText(home)).toBe(broken);
 });
 
 test("discovery refuses unsafe URLs and redirects without forwarding credentials", async () => {

@@ -49,6 +49,7 @@ test("dynamic candidates are local, filtered, and don't initialize an empty home
     }),
   );
   expect(cli("__complete", "models")).toBe("demo/org/v2");
+  expect(cli("__complete", "custom-models")).toBe("demo/org/v2");
 });
 
 for (const shell of ["bash", "zsh", "fish"]) {
@@ -84,6 +85,7 @@ check m
 check channel qq l
 check logs --utc --si
 check model use --channel q
+check model set example/org/large thi
 check model use e
 `,
             ])
@@ -105,6 +107,7 @@ check m
 check channel qq l
 check logs --utc --si
 check model use --channel q
+check model set example/org/large thi
 check model use e
 `,
               ])
@@ -118,6 +121,7 @@ complete -C 'pia m'
 complete -C 'pia channel qq l'
 complete -C 'pia logs --utc --si'
 complete -C 'pia model use --channel q'
+complete -C 'pia model set example/org/large thi'
 complete -C 'pia model use e'
 `,
               ]);
@@ -128,6 +132,7 @@ complete -C 'pia model use e'
         "login",
         "qq",
         "--since",
+        "thinkingLevelMap",
         "example/org/large",
       ])
         expect(output.split("\n")).toContain(word);

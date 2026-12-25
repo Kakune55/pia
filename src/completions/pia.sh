@@ -31,7 +31,8 @@ _pia_candidates() {
         2:enable|2:disable|2:remove) command pia __complete "$2" 2>/dev/null ;;
       esac ;;
     model)
-      if (( $# == 1 )); then echo 'add list refresh default status use thinking --help'; return; fi
+      if (( $# == 1 )); then echo 'add list inspect set refresh default status use thinking --help'; return; fi
+      if [[ $2 == set && $# == 3 ]]; then echo 'contextWindow maxTokens reasoning input thinkingLevelMap'; return; fi
       local action=$2 role='' channel='' value=''
       shift 2
       while (( $# )); do
@@ -45,6 +46,7 @@ _pia_candidates() {
       if [[ -z $value && $cur != -* ]]; then
         case "$action" in
           use|default) if [[ $role == worker ]]; then echo auto; fi; command pia __complete models 2>/dev/null ;;
+          inspect|set) command pia __complete custom-models 2>/dev/null ;;
           thinking) echo 'off minimal low medium high xhigh' ;;
         esac
       fi

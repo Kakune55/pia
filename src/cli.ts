@@ -101,6 +101,12 @@ async function modelCLI(args: string[]) {
     return (await import("./menus")).modelMenu(home);
   }
   if (!args.length || args[0] === "--help") return { ok: true, text: modelUsage };
+  if (args[0] === "inspect" || args[0] === "set") {
+    const [action, id, field = "", raw = ""] = args;
+    if (args.length !== (action === "inspect" ? 2 : 4) || !id || /\s/.test(id)) return usage;
+    const { modelFields } = await import("./model-wizard");
+    return modelFields(home, id, action === "set" ? [field, raw] : undefined);
+  }
   if (args.length === 1 && args[0] === "add") {
     prepareHome(home);
     const { addModel } = await import("./model-wizard");
@@ -327,13 +333,15 @@ if (action === "--version") {
     const names =
       kind === "models"
         ? await modelIds(home)
-        : kind === "enable" || kind === "disable" || kind === "remove"
-          ? mcpChoices(home)
-              .options.filter((item) =>
-                kind === "remove" ? !item.virtual : item.enabled === (kind === "disable"),
-              )
-              .map((item) => item.value)
-          : [];
+        : kind === "custom-models"
+          ? (await import("./model-wizard")).customModelIds(home)
+          : kind === "enable" || kind === "disable" || kind === "remove"
+            ? mcpChoices(home)
+                .options.filter((item) =>
+                  kind === "remove" ? !item.virtual : item.enabled === (kind === "disable"),
+                )
+                .map((item) => item.value)
+            : [];
     for (const name of names) if (/^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]*$/.test(name)) console.log(name);
   } catch {
     process.exitCode = 1;

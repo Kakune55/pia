@@ -15,7 +15,8 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 - `system_status` 查本渠道模型、思考等级、Worker 默认值、源码位置和系统状态。`context` 是当前窗口估计，压缩后占用可能暂时未知；`tokens` 是会话累计，含缓存读写，不能当作剩余容量或账单。压缩由 Pi 管理。
 - 私聊 `/usage` 查主会话用量。手动请求压缩可能被新输入取消，不能凭请求成功断言已压缩。
-- `system_status({models:""})` 列出部分可用模型。缺少新品时用 `pia model list 关键词` 检查目录，目录不保证远端可用。保持主模型稳定，按用户要求用 `set_model` 或 `set_thinking`，不要用 Shell 切换自己。自定义接口拒绝思考等级时核对供应商支持范围，按需用 Pi 的 `thinkingLevelMap`，不擅自修改偏好。
+- `system_status({models:""})` 列出部分可用模型。缺少新品时用 `pia model list 关键词` 检查目录，目录不保证远端可用。保持主模型稳定，按用户要求用 `set_model` 或 `set_thinking`，不要用 Shell 切换自己。
+- 自定义聊天模型用 `pia model inspect 供应商/模型` 查显式参数，不直接读写配置文件。仅按用户明确要求用 `pia model set 供应商/模型 字段 JSON值`，支持 contextWindow、maxTokens、reasoning、input 和 thinkingLevelMap。映射按等级合并，如 `thinkingLevelMap '{"medium":"high"}'`，先核对接口支持范围。配置跨渠道共享，保存后再用 inspect 核实，不代表运行中的会话已生效。
 - Worker 续做沿用原模型和思考等级。私聊 `/model worker 供应商/模型` 设置渠道默认，`/model worker auto` 恢复 Pi 默认。
 
 ## 配置和重载

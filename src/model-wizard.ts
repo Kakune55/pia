@@ -1,6 +1,12 @@
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import * as ui from "@clack/prompts";
+import { InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
+import {
+  MODEL_INPUT_MODALITIES,
+  MODEL_THINKING_LEVELS,
+} from "@earendil-works/pi-ai/providers/model-schema";
 import {
   CredentialSynchronizationError,
   ModelRuntime,
@@ -13,7 +19,7 @@ type Interaction = Parameters<ModelRuntime["login"]>[2];
 type Custom = {
   baseUrl: string;
   api: "openai-completions" | "openai-responses";
-  models?: { id: string }[];
+  models?: ({ id: string; type?: string } & Record<string, unknown>)[];
 };
 type Entry = { id: string; contextWindow: number; input: string[]; reasoning: boolean };
 class WizardError extends Error {}
@@ -143,8 +149,114 @@ function providers(text: string): Record<string, Custom> {
     typeof data.providers !== "object" ||
     Array.isArray(data.providers)
   )
-    throw new WizardError("请先修复 models.json，再运行向导。");
+    throw new WizardError("请先修复 models.json。");
   return data.providers;
+}
+
+function edit(text: string, path: (string | number)[], value: unknown) {
+  return applyEdits(
+    text,
+    modify(text, path, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
+  );
+}
+
+const fields = ["contextWindow", "maxTokens", "reasoning", "input", "thinkingLevelMap"];
+function chatModels(config: Record<string, Custom>) {
+  return Object.entries(config).flatMap(([name, provider]) =>
+    (provider.models ?? []).flatMap((model, index) =>
+      (model.type === undefined || model.type === "chat") &&
+      typeof model.id === "string" &&
+      model.id &&
+      !name.includes("/")
+        ? [{ name, model, index, fullId: `${name}/${model.id}` }]
+        : [],
+    ),
+  );
+}
+
+export function customModelIds(home: string) {
+  return chatModels(providers(configText(home)))
+    .map((m) => m.fullId)
+    .sort();
+}
+
+function validField(field: string, value: unknown) {
+  switch (field) {
+    case "contextWindow":
+    case "maxTokens":
+      return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+    case "reasoning":
+      return typeof value === "boolean";
+    case "input":
+      return (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        new Set(value).size === value.length &&
+        value.every((item) => MODEL_INPUT_MODALITIES.includes(item))
+      );
+    case "thinkingLevelMap":
+      return (
+        !!value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        Object.entries(value).every(
+          ([level, target]) =>
+            MODEL_THINKING_LEVELS.some((l) => l === level) &&
+            (target === null || (typeof target === "string" && /^[\w.-]{1,64}$/.test(target))),
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+export async function modelFields(
+  home: string,
+  fullId: string,
+  update?: [string, string],
+): Promise<ModelResult> {
+  try {
+    const original = configText(home);
+    const config = providers(original);
+    const matches = chatModels(config).filter((m) => m.fullId === fullId);
+    if (matches.length !== 1 || !matches[0])
+      throw new WizardError("请指定 models.json 中唯一的自定义聊天模型：供应商/模型。");
+    const { name, model, index } = matches[0];
+    if (!update) {
+      const visible: Record<string, unknown> = { model: fullId };
+      for (const f of fields) {
+        if (!Object.hasOwn(model, f)) continue;
+        if (!validField(f, model[f]))
+          throw new WizardError("模型参数格式不受支持，请在私人终端核对。");
+        visible[f] = model[f];
+      }
+      return { ok: true, text: JSON.stringify(visible, null, 2) };
+    }
+    const [field, raw] = update;
+    if (!fields.includes(field)) throw new WizardError(`可修改字段：${fields.join("、")}。`);
+    const value: unknown = JSON.parse(raw);
+    if (!validField(field, value)) throw new WizardError("字段值无效，请检查 JSON 类型和取值。");
+    const path = ["providers", name, "models", index, field];
+    let text = original;
+    if (field === "thinkingLevelMap" && value && typeof value === "object") {
+      if (!Object.keys(value).length) throw new WizardError("请指定要修改的思考等级。");
+      for (const [level, target] of Object.entries(value))
+        text = edit(text, [...path, level], target);
+      model[field] = Object.assign({}, model[field], value);
+    } else {
+      text = edit(text, path, value);
+      model[field] = value;
+    }
+    if (!isDeepStrictEqual(providers(text), config))
+      throw new WizardError("无法核实修改范围，未保存。");
+    await saveModels(home, original, text, name, [model.id]);
+    return { ok: true, text: "已保存模型配置，所有渠道共享。未切换模型或重载会话。" };
+  } catch (error) {
+    return {
+      ok: false,
+      text: error instanceof WizardError ? error.message : "请检查模型配置和 JSON 参数，未保存。",
+    };
+  }
 }
 
 // Preserve comments, other providers and existing model metadata. Let Pi validate
@@ -167,36 +279,52 @@ export async function saveCustom(
     throw new WizardError("供应商配置冲突。");
   const ids = new Set(old?.models?.map((m) => m.id));
   let text = original;
-  function edit(path: (string | number)[], value: unknown) {
-    text = applyEdits(
-      text,
-      modify(text, path, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
-    );
-  }
   for (const entry of entries) {
     if (!validId(entry.id) || ids.has(entry.id)) throw new WizardError("包含重复或无效的模型 ID。");
     ids.add(entry.id);
   }
   if (connection)
-    edit(["providers", name], {
+    text = edit(text, ["providers", name], {
       ...connection,
       baseUrl: endpoint(connection.baseUrl),
       models: entries,
     });
-  else if (old?.models) for (const entry of entries) edit(["providers", name, "models", -1], entry);
-  else edit(["providers", name, "models"], entries);
+  else if (old?.models)
+    for (const entry of entries) text = edit(text, ["providers", name, "models", -1], entry);
+  else text = edit(text, ["providers", name, "models"], entries);
+  await saveModels(
+    home,
+    original,
+    text,
+    name,
+    entries.map((entry) => entry.id),
+    key,
+  );
+}
+
+async function saveModels(
+  home: string,
+  original: string,
+  text: string,
+  name: string,
+  ids: string[],
+  key?: string,
+) {
   const file = join(home, "models.json");
   const tmp = `${file}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, `${text.trimEnd()}\n`, { mode: 0o600, flag: "wx" });
   try {
     const candidate = await ModelRuntime.create({
       authPath: join(home, "auth.json"),
+      credentials: key === undefined ? new InMemoryCredentialStore() : undefined,
+      modelsStore: new InMemoryModelsStore(),
+      allowModelNetwork: false,
       modelsPath: tmp,
       refreshOnCreate: false,
     });
     try {
-      if (candidate.getError() || entries.some((m) => !candidate.getModel(name, m.id)))
-        throw new WizardError("Pi 无法加载新模型，请检查接口和模型配置。");
+      if (candidate.getError() || ids.some((id) => !candidate.getModel(name, id)))
+        throw new WizardError("Pi 无法加载模型，请检查接口和模型配置。");
       if (configText(home) !== original) throw new WizardError("配置已被其他进程修改，请重试。");
       if (key !== undefined) {
         if (

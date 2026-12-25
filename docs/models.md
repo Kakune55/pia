@@ -40,6 +40,9 @@ Telegram、微信和 QQ 分别保存选择。切换主助理不会改变 Worker�
 pia model add                   # 交互式添加供应商或追加模型
 pia model list                  # 查看本地已配置认证的模型
 pia model list large            # 按关键词筛选
+pia model inspect demo/org/large  # 查看自定义聊天模型的显式参数
+pia model set demo/org/large thinkingLevelMap '{"medium":"high"}'
+pia model set demo/org/large contextWindow 128000
 pia model default demo/org/large  # 设置新会话默认模型，已有对话不变
 
 pia model status                # 查看在线渠道的设置
@@ -71,6 +74,18 @@ pia model status --channel wechat
 自定义接口可以授权向导请求一次 `GET <基础地址>/models`。先核对目标地址，确认后才会将密钥发给该接口。列表里输入关键词搜索，按 **Tab** 多选，再按回车确认。跳过请求、没有匹配项或接口不支持列表查询时，可以手填模型 ID，多个用逗号分隔。请只选聊天模型；向导不会向模型发送测试对话。
 
 同一批添加的模型使用相同的上下文长度、图片输入和推理设置。能力不同时，请分批添加。向导通过 Pi 保存凭据到 `auth.json`，自定义模型信息写入 `models.json`。两份文件和授权链接、设备码都请妥善保管。登录完成或确认保存自定义配置后，再选择是否更改新会话默认值。跳过这一步会保留刚添加的配置。
+
+## 查看和修改自定义模型参数
+
+`inspect` 和 `set` 只处理 `models.json` 中 `providers` 下 `models` 数组里唯一匹配的聊天模型。使用完整 ID，模型名中可以有 `/`。`inspect` 输出 JSON，仅列出下列字段中显式配置的值，不包含密钥、请求头、接口地址或 Pi 默认值。
+
+`set` 每次接收一个字段和一个 JSON 值：
+
+- `contextWindow`、`maxTokens`：正整数，分别表示上下文窗口和最大输出 Token 数。
+- `reasoning`：`true` 或 `false`。`input`：例如 `'["text","image"]'` 或 `'["text"]'`，整体替换。
+- `thinkingLevelMap`：按等级合并，未指定的等级保持原样。映射目标为供应商的等级名（1–64 个英文字母、数字、下划线、点或短横线），`null` 表示隐藏该等级。
+
+保存前通过 Pi 离线校验，不请求供应商。设置由所有渠道共享，不切换模型、不自动重载。修改后可用 `inspect` 复核；已启动的会话需要重新加载模型配置，运行中的 Worker 不会被中断。
 
 ## 其他配置方式
 

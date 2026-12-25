@@ -49,7 +49,10 @@ function __pia_candidates
             end
         case model
             if test (count $args) -eq 1
-                printf '%s\n' add list refresh default status use thinking --help
+                printf '%s\n' add list inspect set refresh default status use thinking --help
+                return
+            else if test "$args[2]" = set; and test (count $args) -eq 3
+                printf '%s\n' contextWindow maxTokens reasoning input thinkingLevelMap
                 return
             end
             switch "$args[-1]"
@@ -72,6 +75,8 @@ function __pia_candidates
             end
             if test $has_value -eq 0; and not string match -q -- '-*' (commandline -ct)
                 switch "$args[2]"
+                    case inspect set
+                        command pia __complete custom-models 2>/dev/null
                     case use default
                         contains -- worker $args; and echo auto
                         command pia __complete models 2>/dev/null
