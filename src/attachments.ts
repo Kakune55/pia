@@ -21,6 +21,7 @@ export async function snapshotExport(
   cwd: string,
   path: string,
   signal?: AbortSignal,
+  asDocument = false,
 ) {
   const name = basename(path);
   if (!name.trim() || /[\\\p{Cc}\p{Cf}]/u.test(path) || Buffer.byteLength(name) > 200)
@@ -48,7 +49,7 @@ export async function snapshotExport(
     await rename(temp, dest);
     temp = dest;
     signal?.throwIfAborted();
-    return inbox.document(name, key);
+    return inbox.document(name, key, asDocument);
   } catch (error) {
     await unlink(temp).catch(() => {});
     throw error;
@@ -73,9 +74,18 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
       name: "send_file",
       label: "发送文件",
       description: `仅按用户要求发送图片或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 ${inbox.limits.maxSendMiB} MiB。只发给绑定用户，禁止发送凭据或无关私人信息。`,
-      parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 4096 }) }),
+      parameters: Type.Object({
+        name: Type.String({ minLength: 1, maxLength: 4096 }),
+        ...(inbox.channel === "Telegram"
+          ? {
+              as_document: Type.Optional(
+                Type.Boolean({ description: "用户要求保留原图或文件名时设为 true。" }),
+              ),
+            }
+          : {}),
+      }),
       async execute(_, args, signal) {
-        const id = await snapshotExport(inbox, cwd, args.name, signal);
+        const id = await snapshotExport(inbox, cwd, args.name, signal, args.as_document === true);
         return {
           content: [
             {

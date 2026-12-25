@@ -1,7 +1,9 @@
+import { imageType } from "./attachments";
 import { type Channel, ChannelError, type Update } from "./channel";
 import { privateEnv } from "./env";
 import type { Entity } from "./format";
 import { paths } from "./paths";
+import { MiB } from "./resources";
 
 export function telegramFile(home: string) {
   return privateEnv(paths(home).channel("telegram"), "telegram.env");
@@ -65,14 +67,13 @@ export class TelegramError extends ChannelError {
 class DocumentUpload {
   readonly headers;
   readonly body;
-  constructor(chatId: number, name: string, data: Uint8Array | string) {
+  constructor(chatId: number, name: string, file: Blob, photo?: "jpeg" | "png") {
     const boundary = `pia-${crypto.randomUUID()}`;
     const filename = name.replace(/["\r\n]/g, (c) => encodeURIComponent(c));
     const head = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="${photo ? "photo" : "document"}"; filename="${filename}"\r\nContent-Type: ${photo ? `image/${photo}` : "application/octet-stream"}\r\n\r\n`,
     );
     const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
-    const file = typeof data === "string" ? Bun.file(data) : new Blob([new Uint8Array(data)]);
     this.headers = {
       "content-type": `multipart/form-data; boundary=${boundary}`,
       "content-length": String(head.length + file.size + tail.length),
@@ -111,7 +112,7 @@ export class Telegram implements Channel {
   private async call<T>(method: string, body: object, signal?: AbortSignal): Promise<T> {
     // Fetch errors can contain the token-bearing URL. Never propagate them to logs.
     const timeout = AbortSignal.timeout(
-      method === "sendDocument"
+      body instanceof DocumentUpload
         ? 90000
         : method === "getUpdates"
           ? 40000
@@ -221,7 +222,7 @@ export class Telegram implements Channel {
   }
 
   private async sendWithReceipt(
-    method: "sendMessage" | "sendDocument",
+    method: "sendMessage" | "sendDocument" | "sendPhoto",
     body: object,
     signal?: AbortSignal,
   ) {
@@ -245,7 +246,30 @@ export class Telegram implements Channel {
     }
   }
 
-  sendDocument(chatId: number, name: string, data: Uint8Array | string, signal?: AbortSignal) {
-    return this.sendWithReceipt("sendDocument", new DocumentUpload(chatId, name, data), signal);
+  async sendDocument(
+    chatId: number,
+    name: string,
+    data: Uint8Array | string,
+    signal?: AbortSignal,
+    _outbox?: number,
+    asDocument = false,
+  ) {
+    const file = typeof data === "string" ? Bun.file(data) : new Blob([new Uint8Array(data)]);
+    if (!asDocument && file.size <= 10 * MiB) {
+      const type = imageType(Buffer.from(await file.slice(0, 12).bytes()));
+      if (type === "jpeg" || type === "png") {
+        try {
+          return await this.sendWithReceipt(
+            "sendPhoto",
+            new DocumentUpload(chatId, name, file, type),
+            signal,
+          );
+        } catch (error) {
+          // Retry as a file only after a definite rejection, e.g. invalid dimensions.
+          if (!(error instanceof TelegramError) || ![400, 413].includes(error.code)) throw error;
+        }
+      }
+    }
+    return this.sendWithReceipt("sendDocument", new DocumentUpload(chatId, name, file), signal);
   }
 }

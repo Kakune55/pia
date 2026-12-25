@@ -578,7 +578,14 @@ export async function runChannel(
           }
           if (!source) throw new ChannelError(400);
           try {
-            sent = await api.sendDocument(owner, payload.name, source, closed, next.id);
+            sent = await api.sendDocument(
+              owner,
+              payload.name,
+              source,
+              closed,
+              next.id,
+              !!payload.as_document,
+            );
           } catch (error) {
             if (error instanceof LowSpace) {
               inbox.delivery(next.id, "failed");

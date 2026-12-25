@@ -86,7 +86,7 @@ test("exports reject links; a retry uses the original bytes after restart", asyn
   for (const name of ["../private", "link", "hard", ".hidden", "sub/file"])
     await expect(snapshotExport(inbox, dir, name)).rejects.toThrow();
   writeFileSync(join(out, "test.txt"), "original");
-  const id = await snapshotExport(inbox, dir, "test.txt");
+  const id = await snapshotExport(inbox, dir, "test.txt", undefined, true);
   writeFileSync(join(out, "test.txt"), "updated");
   inbox.nextOutput();
   inbox.delivery(id, "unknown");
@@ -95,6 +95,7 @@ test("exports reject links; a retry uses the original bytes after restart", asyn
   inbox.accept([message(1, `/resend ${id}`)]);
   expect(inbox.nextOutput()?.id).toBe(id);
   expect(inbox.payload(id)?.data).toBeNull();
+  expect(inbox.payload(id)?.as_document).toBe(1);
   const path = await inbox.verifySnapshot(
     inbox.payload(id)?.snapshot ?? "",
     new AbortController().signal,
@@ -216,6 +217,46 @@ test("plain chat keeps link destinations, code and readable table rows", () => {
       chat.close();
     }
   }
+});
+
+test("Telegram sends photos by content and preserves original files on request or rejection", async () => {
+  const calls: string[] = [];
+  const api = new Telegram("fake", async (url, opts) => {
+    const form = await new Response(opts.body, { headers: opts.headers }).formData();
+    const photo = url.endsWith("/sendPhoto");
+    const file = form.get(photo ? "photo" : "document") as File;
+    const header = Buffer.from(await file.slice(0, 3).bytes()).toString("hex");
+    calls.push(`${url.split("/").pop()}:${header}:${file.size}`);
+    if (photo && file.type === "image/jpeg") return Response.json({ ok: false, error_code: 400 });
+    return Response.json({ ok: true, result: { message_id: 5 } });
+  });
+  const path = join(dir, "snapshot");
+  writeFileSync(path, Buffer.from("89504e470d0a1a0a", "hex"));
+  await api.sendDocument(owner, "a.png", path);
+  await api.sendDocument(owner, "a.png", path, undefined, 1, true);
+  await api.sendDocument(owner, "a.jpg", Buffer.from("ffd8ff", "hex"));
+  const large = Buffer.alloc(10 * 1024 * 1024 + 1);
+  large.write("ffd8ff", 0, "hex");
+  await api.sendDocument(owner, "big.jpg", large);
+  expect(calls).toEqual([
+    "sendPhoto:89504e:8",
+    "sendDocument:89504e:8",
+    "sendPhoto:ffd8ff:3",
+    "sendDocument:ffd8ff:3",
+    `sendDocument:ffd8ff:${large.length}`,
+  ]);
+});
+
+test("Telegram never resends a photo on an uncertain delivery", async () => {
+  const calls: string[] = [];
+  const api = new Telegram("fake", async (url) => {
+    calls.push(url);
+    throw Error("timeout");
+  });
+  await expect(
+    api.sendDocument(owner, "a.jpg", Buffer.from("ffd8ff", "hex")),
+  ).rejects.toMatchObject({ code: 0 });
+  expect(calls).toEqual(["https://api.telegram.org/botfake/sendPhoto"]);
 });
 
 test("Bot API sends multipart documents and falls back to plain text only for rejected formatting", async () => {

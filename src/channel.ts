@@ -71,6 +71,7 @@ export interface Channel {
     data: Uint8Array | string,
     signal?: AbortSignal,
     outbox?: number,
+    asDocument?: boolean,
   ): Promise<{ message_id: number | string }>;
 }
 export class ChannelError extends Error {

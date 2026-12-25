@@ -97,6 +97,8 @@ export class Inbox {
         throw Error(`${channel} owner differs from stored binding.`);
       if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='snapshot'").get())
         db.exec("ALTER TABLE payloads ADD COLUMN snapshot TEXT");
+      if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='as_document'").get())
+        db.exec("ALTER TABLE payloads ADD COLUMN as_document INTEGER NOT NULL DEFAULT 1");
       // Only sweep this database's private files while holding its exclusive lock.
       if (this.disk && existsSync(this.disk)) {
         const live = new Set(
@@ -545,18 +547,22 @@ export class Inbox {
   }
 
   // Small generated webhook credentials stay transactional with their rule.
-  document(name: string, data: Uint8Array | string) {
+  document(name: string, data: Uint8Array | string, asDocument = false) {
     const id = this.db.transaction(() => {
       const { lastInsertRowid } = this.db.run(
         "INSERT INTO outbox(body,state) VALUES (?,'pending')",
         [`文件：${name}`],
       );
-      this.db.run("INSERT INTO payloads(message,name,data,snapshot) VALUES (?,?,?,?)", [
-        lastInsertRowid,
-        name,
-        typeof data === "string" ? null : data,
-        typeof data === "string" ? data : null,
-      ]);
+      this.db.run(
+        "INSERT INTO payloads(message,name,data,snapshot,as_document) VALUES (?,?,?,?,?)",
+        [
+          lastInsertRowid,
+          name,
+          typeof data === "string" ? null : data,
+          typeof data === "string" ? data : null,
+          Number(asDocument),
+        ],
+      );
       const current = this.db
         .query<{ id: number }, []>(
           "SELECT id FROM inbox WHERE state='running' ORDER BY id DESC LIMIT 1",
@@ -577,9 +583,10 @@ export class Inbox {
           data: Uint8Array | null;
           entities: string | null;
           snapshot: string | null;
+          as_document: number;
         },
         [number]
-      >("SELECT name,data,entities,snapshot FROM payloads WHERE message=?")
+      >("SELECT name,data,entities,snapshot,as_document FROM payloads WHERE message=?")
       .get(id);
   }
 
