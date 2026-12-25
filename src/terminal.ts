@@ -265,7 +265,7 @@ export function terminalTools(terminal: Terminal): ExtensionFactory {
     pi.on("before_agent_start", async (event) => {
       if (event.messageType === "custom" && event.message.customType === "pia:terminal")
         event.systemPromptOptions.appendSystemPrompt +=
-          "\n本轮是命令结束回调，不是用户追问。先对照最近已发的答案。若只是辅助等待结束、结果重复、没有新增信息，只输出 [silent]，不要解释没有新内容或重述结论。若之前只说已启动、用户要等完成通知、仍需后续操作、有新发现或发生失败，按原请求继续处理并汇报。";
+          "\n命令已结束，先对照最近答复。辅助等待结束或结果重复时无需通知。之前只说已启动、用户在等结果或仍需后续操作时，按原请求继续处理并汇报。";
     });
     pi.registerTool({
       name: "bash",

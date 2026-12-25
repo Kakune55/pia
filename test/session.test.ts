@@ -591,6 +591,7 @@ for (const [error, expected] of [
   ["unknown private failure", "模型请求失败"],
   ["fetch failed", "暂时无法连接模型服务"],
   ["markup", "工具调用格式异常"],
+  ["silent", "没有生成有效回复"],
 ] as const) {
   test(`Telegram reports ${expected} without disclosing model errors or replaying actions`, async () => {
     const inbox = new Inbox(":memory:", 42);
@@ -604,7 +605,9 @@ for (const [error, expected] of [
       }),
       error === "markup"
         ? reply("\n<function=schedule_list>\n</function>\n</function>\n</tool_call>")
-        : reply("", { stopReason: "error", errorMessage: `${error} private-provider-detail` }),
+        : error === "silent"
+          ? reply(" [Silent] ")
+          : reply("", { stopReason: "error", errorMessage: `${error} private-provider-detail` }),
     ]);
     inbox.accept([tg(1, "work")], 0);
     try {

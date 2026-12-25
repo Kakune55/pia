@@ -227,6 +227,7 @@ export async function runChannel(
   let userTurn = false;
   // A successful foreground answer can consume final results it already saw.
   const startedJobs = new Set<number>();
+  let startedTask = false;
   const readJobs = new Set<number>();
   let source = "assistant";
   const identifiers: Record<string, string> = {
@@ -265,6 +266,7 @@ export async function runChannel(
       if (userTurn && !event.isError && Number.isSafeInteger(id)) {
         const state = event.result.details.state;
         if (event.toolName === "bash" && state === "running") startedJobs.add(id);
+        if (event.toolName === "task_create") startedTask = true;
         if (event.toolName === "terminal_read" && state === "completed" && startedJobs.has(id))
           readJobs.add(id);
       }
@@ -407,6 +409,7 @@ export async function runChannel(
       models.restartRequested = false;
       models.requestedModel = undefined;
       startedJobs.clear();
+      startedTask = false;
       toolsInFlight.clear();
       readJobs.clear();
       userTurn = !!user;
@@ -441,6 +444,14 @@ export async function runChannel(
         }
       } else reply = await answer(session, user?.text ?? reports);
       userTurn = false;
+      // A control marker is never a delivered answer. Keep any pending job report
+      // and don't authorize deferred actions or replay a possibly mutating turn.
+      if (reply && /^\[silent\]$/i.test(reply)) {
+        reply =
+          user && !startedJobs.size && !startedTask
+            ? "这次没有生成有效回复。部分操作可能已执行，继续前请先核对进度。"
+            : "";
+      }
       const focus = takeCompaction(session);
       inbox.activity = undefined;
       const last = session.messages.at(-1);
@@ -467,7 +478,7 @@ export async function runChannel(
         console.info(`pia: ${source} cancelled`);
         continue;
       }
-      if (!reply) console.error(`pia: ${source} assistant turn failed`);
+      if (reply === undefined) console.error(`pia: ${source} assistant turn failed`);
       const ids = user
         ? inbox.finish(
             user.id,
@@ -475,16 +486,14 @@ export async function runChannel(
             consumed,
           )
         : inbox.finishReports(
-            reply === "[silent]"
-              ? ""
-              : (reply ??
-                  (reports[0]?.taskId === 0
-                    ? "后台命令汇报失败，请用 /jobs 查看状态。"
-                    : reports[0]?.taskId === eventReport
-                      ? "外部事件处理失败，请核对执行情况。"
-                      : reports.some((r) => r.taskId < 0)
-                        ? "定时检查或后台汇报未正常完成，请核实执行情况。"
-                        : "有后台任务更新，汇报失败。请用 /tasks 查看。")),
+            reply ??
+              (reports[0]?.taskId === 0
+                ? "后台命令汇报失败，请用 /jobs 查看状态。"
+                : reports[0]?.taskId === eventReport
+                  ? "外部事件处理失败，请核对执行情况。"
+                  : reports.some((r) => r.taskId < 0)
+                    ? "定时检查或后台汇报未正常完成，请核实执行情况。"
+                    : "有后台任务更新，汇报失败。请用 /tasks 查看。"),
           );
       if (user) {
         const last = ids?.at(-1);

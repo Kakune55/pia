@@ -210,6 +210,67 @@ test("a foreground answer consumes only its own already-read successful completi
   }
 });
 
+test("a silent foreground turn keeps its completed job report and never sends the marker", async () => {
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home: dir,
+    role: "assistant",
+    manager: localSession(dir),
+    model: main.getModel(),
+    extensions: [
+      (pi) => pi.registerProvider(main.provider),
+      terminalTools(terminal),
+      scheduleTools(inbox.schedules),
+    ],
+  });
+  const stop = new AbortController();
+  const sent: string[] = [];
+  const prompts: string[] = [];
+  try {
+    await runtime.session.bindExtensions({});
+    main.setResponses([
+      (ctx) => {
+        prompts.push(JSON.stringify(ctx.messages.findLast((m) => m.role === "system")));
+        return reply(fauxToolCall("bash", { command: "sleep .45; printf found" }), {
+          stopReason: "toolUse",
+        });
+      },
+      () => reply(" [silent] "),
+      (ctx) => {
+        prompts.push(JSON.stringify(ctx.messages.findLast((m) => m.role === "system")));
+        inbox.report(0, JSON.stringify({ id: 2, state: "completed", output: "found" }));
+        return reply("[silent]");
+      },
+      reply("found"),
+    ]);
+    inbox.accept([message(1, "search")], 0);
+    await runChannel(
+      {
+        poll: (_, signal) =>
+          new Promise((resolve) => signal.addEventListener("abort", () => resolve([]))),
+        async send(_, text) {
+          sent.push(text);
+          if (text === "found") stop.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(3000)]),
+      undefined,
+      terminal,
+    );
+    expect(sent).toEqual(["found"]);
+    expect(prompts[0]).not.toContain("[silent]");
+    expect(prompts[1]).toContain("[silent]");
+    expect(main.state.callCount).toBe(4);
+    expect(inbox.busy()).toBeUndefined();
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 const longRun = process.env.PIA_LONG_TEST === "1";
 test(
   "Telegram Bash returns before exit, answers another message, then reports completion",

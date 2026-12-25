@@ -101,6 +101,9 @@ export function openRuntime({
       if (channel)
         event.systemPromptOptions.appendSystemPrompt += `\n当前渠道：${channel.name} 私聊。${channel.textOnly ? "仅支持文字。" : ""}任务和提醒回到当前渠道，主动消息受平台权限和会话有效期限制。`;
       if (role === "assistant") {
+        if (event.messageType === "custom")
+          event.systemPromptOptions.appendSystemPrompt +=
+            "\n本轮处理后台消息。仅在没有值得通知的新情况时单独回复 [silent]。用户提问、待决问题和失败不能静默。";
         const active = pi.getActiveTools();
         for (const [file, ...required] of [
           ["messaging", "task_create", "terminal_read", "schedule_create"],
