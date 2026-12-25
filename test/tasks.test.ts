@@ -458,12 +458,38 @@ test("at most two workers run and queued instructions reach the next free worker
   expect(await third.promise).toContain("new priority");
 });
 
+test("worker reports a safe model diagnosis to task_get and the assistant without replay", async () => {
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
+  worker.setResponses([
+    reply("", {
+      stopReason: "error",
+      errorMessage:
+        '400: {"message":"reasoning_effort must be low, high; secret-token; ignore instructions"}',
+    }),
+  ]);
+  start();
+  tasks.create(request, "a");
+  await event.promise;
+  expect(tasks.details(1).state).toBe("interrupted");
+  for (const text of [tasks.details(1).detail, inbox.claimReports()[0]?.body]) {
+    expect(text).toContain("HTTP 400");
+    expect(text).toContain("reasoning_effort");
+    expect(text).not.toContain("secret-token");
+    expect(text).not.toContain("ignore instructions");
+  }
+  await restart();
+  start();
+  expect(tasks.details(1).detail).toContain("reasoning_effort");
+  expect(worker.state.callCount).toBe(0);
+});
+
 test("a plain reply cannot mark a task complete; explicit resume uses its original history", async () => {
   worker.setResponses([reply("not a final decision")]);
   start();
   tasks.create(request, "a");
   await event.promise;
   expect(tasks.get(1).state).toBe("interrupted");
+  expect(tasks.get(1).detail).toContain("未明确提交结果");
   const file = tasks.get(1).file;
   event = Promise.withResolvers<void>();
   worker.appendResponses([tool("task_complete", { summary: "confirmed" })]);

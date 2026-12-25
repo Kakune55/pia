@@ -4,7 +4,7 @@ import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-age
 import { compactIdle, takeCompaction } from "./compaction";
 import { TaskHistory } from "./history";
 import type { Inbox } from "./inbox";
-import { selectWorker, usage } from "./models";
+import { modelFailure, selectWorker, usage } from "./models";
 import { openRuntime } from "./session";
 import { type Decision, workerTools } from "./task-tools";
 
@@ -369,8 +369,14 @@ export class TaskManager {
         this.get(task.id).state !== "failed"
       )
         await compactIdle(session, focus);
-      if (!run.stopped && !run.submitted)
-        this.settle(task.id, "interrupted", "Worker 未明确提交结果，请核查后决定是否继续。");
+      if (!run.stopped && !run.submitted) {
+        const last = session.messages.at(-1);
+        const detail =
+          last?.role === "assistant" && last.stopReason === "error"
+            ? modelFailure(last.errorMessage)
+            : "Worker 未明确提交结果，请核查后决定是否继续。";
+        this.settle(task.id, "interrupted", detail);
+      }
     } finally {
       try {
         if (run.session)

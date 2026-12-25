@@ -26,6 +26,8 @@
 
 Telegram、微信和 QQ 分别保存选择。切换主助理不会改变 Worker；运行中的 Worker 不受影响，续做已有任务时由 Pi 恢复原会话。尚未启动的新任务按启动时的设置选择模型。指定的 Worker 模型不可用时，该次任务会中断并汇报。
 
+模型请求失败时，Worker 的中断回报和 `task_get` 会提供本地归类的错误摘要，例如 `HTTP 400` 和 `reasoning_effort`。不会把供应商原始错误转发到聊天。用量为零不能证明任务没有执行过操作，续做前应先核对进度。
+
 ## 在终端里管理
 
 从源码运行时，将 `pia` 换成 `bun run pia`。使用与服务相同的系统账户和 `PIA_HOME`。
@@ -92,6 +94,8 @@ pia model status --channel wechat
 ```
 
 把地址、模型 ID 和上下文长度改成供应商实际提供的值。建议选支持工具调用的模型；需要读图时，确认模型支持后设 `"input": ["text", "image"]`。密钥只在可信环境中配置，勿发到聊天里。配置文件请设为 `600`。
+
+部分兼容接口对 `reasoning_effort` 有限制。可在对应模型条目中使用 Pi 的 `thinkingLevelMap`，例如 `"thinkingLevelMap": {"minimal": "low", "medium": "high"}`。显式映射优先。对于 `openai-completions` 下的 `deepseek-v4.1-flash` 及带版本后缀的同系列模型，未指定映射时 pia 将请求中的 `minimal`、`medium` 转为 `low`，保留会话所选等级。需要更高推理强度时可直接选 `high`。
 
 私聊 `/model` 会重新读取模型配置。列表表示 Pi 发现了可用的配置，不保证接口可达或余额足够。命令行和服务使用不同环境变量、加载不同扩展时，列表可能不同，以目标私聊为准。使用 [systemd](deployment.md) 时，新增环境变量需要写入服务环境并重启，单在 SSH 中 `export` 不会改变运行中的服务。
 

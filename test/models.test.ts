@@ -734,6 +734,64 @@ test("worker overrides persist independently and apply to actual new tasks", asy
   }
 });
 
+test("Pi sends compatible DeepSeek effort without changing preferences or overriding explicit maps", async () => {
+  const efforts: unknown[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      efforts.push((await req.json()).reasoning_effort);
+      return Response.json({ error: { message: "fixture" } }, { status: 400 });
+    },
+  });
+  const id = "deepseek-v4.1-flash-1214";
+  writeFileSync(
+    join(home, "models.json"),
+    JSON.stringify({
+      providers: {
+        fixture: {
+          api: "openai-completions",
+          baseUrl: `${server.url.origin}/v1`,
+          apiKey: "fictional",
+          models: [
+            { id, reasoning: true },
+            { id: `org/${id}`, reasoning: true, thinkingLevelMap: { medium: "medium" } },
+            { id: "unrelated", reasoning: true },
+          ],
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(home, "settings.json"),
+    JSON.stringify({
+      defaultProvider: "fixture",
+      defaultModel: id,
+      retry: { enabled: false },
+    }),
+  );
+  const runtime = await openRuntime({ home, role: "worker", manager: localSession(home) });
+  try {
+    const { session } = runtime;
+    await session.bindExtensions({});
+    for (const [model, level] of [
+      [id, "medium"],
+      [id, "minimal"],
+      [id, "high"],
+      [`org/${id}`, "medium"],
+      ["unrelated", "medium"],
+    ] as const) {
+      await selectWorker(session, `fixture/${model}`, level);
+      await session.prompt("local fixture");
+      expect(session.thinkingLevel).toBe(level);
+    }
+    expect(efforts).toEqual(["low", "low", "high", "medium", "medium"]);
+  } finally {
+    await runtime.dispose();
+    server.stop(true);
+  }
+});
+
 test("public catalog checks reuse Pi's cache and respect offline mode", async () => {
   const offline = process.env.PI_OFFLINE;
   const authPath = join(home, "auth.json");

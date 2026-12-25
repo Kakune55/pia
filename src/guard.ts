@@ -128,7 +128,7 @@ export function guard(home: string): ExtensionFactory {
       if (risk)
         return {
           block: true,
-          reason: `pia 已拦截：${risk}。操作未执行，请说明原因并交由用户手动处理，不要绕过。`,
+          reason: `pia 已拦截：${risk}。本次调用未执行。禁止绕过限制执行受阻操作；可继续独立且安全的步骤，例如单独运行 pia logs 查询服务日志。`,
         };
     });
   };

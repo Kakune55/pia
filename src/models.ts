@@ -185,6 +185,30 @@ export function usage(s: AgentSession) {
   return { context: contextUsage ?? null, tokens, toolCalls, totalMessages };
 }
 
+// A provider can echo credentials, prompt text or arbitrary instructions. Only
+// report locally defined diagnoses and a leading HTTP status, never its message.
+export function modelFailure(reason = "") {
+  const code = /^\s*([45]\d\d)\b/.exec(reason)?.[1];
+  const prefix = code ? `HTTP ${code} · ` : "";
+  let detail = "模型请求失败，请检查模型和接口配置。";
+  if (code === "401") detail = "模型认证失败，请检查登录配置。";
+  else if (code === "403") detail = "模型服务拒绝访问，请检查权限。";
+  else if (code === "402" || /insufficient_quota|insufficient balance/i.test(reason))
+    detail = "模型服务额度不足，请检查余额或配额。";
+  else if (code === "429" || /rate_limit_exceeded/i.test(reason))
+    detail = "模型服务限流，请稍后再试。";
+  else if (code?.startsWith("5") || /ETIMEDOUT|ECONNRESET|fetch failed|timed out/i.test(reason))
+    detail = "暂时无法连接模型服务。";
+  else if (/reasoning_effort|reasoning\.effort/i.test(reason))
+    detail = "模型接口拒绝了思考等级（reasoning_effort），请核对支持的等级或 thinkingLevelMap。";
+  else if (/context_length_exceeded|context window|maximum context length/i.test(reason))
+    detail = "请求超出模型上下文限制，请缩短输入或压缩上下文。";
+  else if (code === "404" || /model_not_found/i.test(reason))
+    detail = "找不到模型或接口，请核对模型 ID 和地址。";
+  else if (code === "400" || code === "422") detail = "模型接口拒绝了请求参数，请检查模型兼容性。";
+  return `${prefix}${detail}部分操作可能已执行，继续前请先核对进度。`;
+}
+
 function setThinking(s: AgentSession, value: string) {
   const levels = s.getAvailableThinkingLevels();
   const level = levels.find((l) => l === value);

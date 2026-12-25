@@ -94,6 +94,21 @@ export function openRuntime({
       });
   const refresh: ExtensionFactory = (pi) => {
     const guides = new Map<string, string>();
+    // Some OpenAI-compatible gateways reject medium/minimal for DeepSeek V4.1
+    // Flash. Respect explicit SDK mappings and leave session preferences intact.
+    pi.on("before_provider_request", ({ payload }, { model }) => {
+      if (
+        model?.api !== "openai-completions" ||
+        !/(?:^|\/)deepseek-v4\.1-flash(?:-|$)/i.test(model.id) ||
+        model.thinkingLevelMap?.[pi.getThinkingLevel()] !== undefined ||
+        !payload ||
+        typeof payload !== "object" ||
+        !("reasoning_effort" in payload)
+      )
+        return;
+      if (payload.reasoning_effort === "medium" || payload.reasoning_effort === "minimal")
+        return { ...payload, reasoning_effort: "low" };
+    });
     pi.on("before_agent_start", async (event) => {
       event.systemPromptOptions.contextFiles = loadContext();
       if (channel)

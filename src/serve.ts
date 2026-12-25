@@ -18,7 +18,7 @@ import { compactIdle, takeCompaction } from "./compaction";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
-import { ModelControl } from "./models";
+import { ModelControl, modelFailure } from "./models";
 import { paths } from "./paths";
 import { QQ, qqAccount } from "./qq";
 import { LowSpace } from "./resources";
@@ -110,16 +110,8 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
       }
       return text || "这次没有生成文字回复。";
     }
-    if (typeof input === "string" && last?.role === "assistant" && last.stopReason === "error") {
-      const reason = last.errorMessage ?? "";
-      // Match provider diagnostics locally. Their contents must never reach chat or logs.
-      const advice = "部分操作可能已执行，继续前请先核对进度。";
-      if (/^\s*429\b|rate_limit_exceeded/i.test(reason))
-        return `模型服务限流，请稍后再试。${advice}`;
-      if (/^\s*401\b/.test(reason)) return `模型认证失败，请检查登录配置。${advice}`;
-      if (/^\s*5\d\d\b|ETIMEDOUT|ECONNRESET|fetch failed|timed out/i.test(reason))
-        return `暂时无法连接模型服务。${advice}`;
-    }
+    if (typeof input === "string" && last?.role === "assistant" && last.stopReason === "error")
+      return modelFailure(last.errorMessage);
   } catch {
     // Provider and tool errors may include credentials or the original prompt.
   }

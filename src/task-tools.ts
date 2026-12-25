@@ -97,7 +97,8 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
     pi.registerTool({
       name: "task_get",
       label: "查看任务详情",
-      description: "按编号查看任务详情、模型、上下文和累计用量、等待原因、结果和产物位置。",
+      description:
+        "按编号查看任务详情、模型、思考等级、上下文和累计用量、等待或中断原因、结果和产物位置。",
       parameters: Type.Object({ id: taskId }),
       async execute(_, args) {
         return result(tasks.details(args.id));
