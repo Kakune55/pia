@@ -13,20 +13,21 @@ const stable = /^v(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 const hour = 3600000;
 
 // The launcher changes on install, while the service keeps its original PIA_VERSION.
-function installed() {
+export function installedVersion() {
   const file =
     process.env.PIA_SERVICE_SCOPE === "user"
       ? join(homedir(), ".local/bin/pia")
       : "/usr/local/bin/pia";
-  return /^export PIA_VERSION='([^']+)'$/m.exec(readFileSync(file, "utf8"))?.[1];
+  try {
+    const version = /^export PIA_VERSION='([^']+)'$/m.exec(readFileSync(file, "utf8"))?.[1];
+    return version && stable.test(version) ? version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-export function updateNotice(current: string, latest: string, reply?: string) {
-  const message =
-    reply?.includes(latest) && reply.includes(current)
-      ? reply
-      : `pia 有新版本：${current} → ${latest}。要帮你更新吗？`;
-  return `${message}\n${releases}/tag/${latest}`;
+export function updateNotice(current: string, latest: string) {
+  return `pia 有新版本：${current} → ${latest}。要帮你更新吗？\n${releases}/tag/${latest}`;
 }
 
 export class UpdateChecks {
@@ -34,7 +35,7 @@ export class UpdateChecks {
   private file: string;
   constructor(
     home: string,
-    private version: () => string | undefined = installed,
+    private version: () => string | undefined = installedVersion,
     private request: (url: string, options: RequestInit) => Promise<Response> = fetch,
   ) {
     this.file = paths(home).check;

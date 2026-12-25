@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual, parseEnv } from "node:util";
+import { searchProviders } from "./search";
 
 function readPrivate(file: string) {
   const name = basename(file);
@@ -72,10 +73,7 @@ export function saveSearchKeys(home: string, tokens: Record<string, string>) {
   let next = raw ?? "";
   const before = parseEnv(next);
   for (const [key, token] of Object.entries(tokens)) {
-    if (
-      !["EXA_API_KEY", "TAVILY_API_KEY", "BRAVE_API_KEY"].includes(key) ||
-      !/^[\w.+=/-]+$/.test(token)
-    )
+    if (!searchProviders.some((provider) => provider.key === key) || !/^[\w.+=/-]+$/.test(token))
       throw Error();
     const line = `${key}=${token}`;
     next =

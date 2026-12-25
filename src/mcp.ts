@@ -14,6 +14,7 @@ import { inspect } from "./admin";
 import { channelNames } from "./channel";
 import { saveSearchKeys } from "./env";
 import { paths } from "./paths";
+import { searchProviders } from "./search";
 
 const browser = "agent-browser";
 const version = "0.45.1";
@@ -185,15 +186,6 @@ async function installBrave(home: string) {
   if ((await child.exited) !== 0 || !installed())
     throw new McpInstallError("Brave Search 安装失败，请检查网络和目录权限。");
 }
-export function searchKey(name: string) {
-  return name === "exa"
-    ? "EXA_API_KEY"
-    : name === "tavily"
-      ? "TAVILY_API_KEY"
-      : name === "brave"
-        ? "BRAVE_API_KEY"
-        : undefined;
-}
 export const mcpUsage = `  pia mcp                       # 交互勾选服务
   pia mcp list | status
   pia mcp enable <名称> | disable <名称>
@@ -343,9 +335,9 @@ export async function mcpCLI(home: string, args: string[]) {
         const choices = searches(home, servers);
         const preset = choices.find(([id]) => id === name)?.[1];
         if (preset) {
-          const key = searchKey(name);
-          if (name !== "exa" && key && !process.env[key])
-            return fail(`请先运行 pia mcp 配置 ${key}。`);
+          const provider = searchProviders.find((p) => p.value === name);
+          if (provider && !provider.optional && !process.env[provider.key])
+            return fail(`请先运行 pia mcp 配置 ${provider.key}。`);
           if (name === "brave") await installBrave(home);
           servers[name] ??= preset;
           const entry = servers[name];

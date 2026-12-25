@@ -68,15 +68,13 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
       await promptWithAttachments(session, input, images);
     } else {
       const kind =
-        input[0]?.taskId === updateReport
-          ? "update"
-          : input[0]?.taskId === eventReport
-            ? "event"
-            : input[0]?.taskId === 0
-              ? "terminal"
-              : input.some((r) => r.taskId < 0)
-                ? "check"
-                : "worker";
+        input[0]?.taskId === eventReport
+          ? "event"
+          : input[0]?.taskId === 0
+            ? "terminal"
+            : input.some((r) => r.taskId < 0)
+              ? "check"
+              : "worker";
       await session.sendCustomMessage(
         {
           customType:
@@ -84,11 +82,7 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
               ? "pia:scheduled"
               : `pia:${kind}`,
           display: false,
-          content:
-            input.map((report) => `[pia:${kind}] ${report.body}`).join("\n") +
-            (kind === "update"
-              ? "\n只用一句话告知已安装版本 current 和最新正式版 latest，询问是否更新。宿主会附上发布链接。不猜测变更，不调用工具，不安装，不重启。"
-              : ""),
+          content: input.map((report) => `[pia:${kind}] ${report.body}`).join("\n"),
           details: input.map(({ id, taskId }) => ({ id, taskId })),
         },
         { triggerTurn: true, deliverAs: "followUp" },
@@ -255,7 +249,6 @@ export async function runChannel(
         if (tool === "bash") activity.stage = "正在执行命令";
         else if (tool === "read") activity.stage = "正在读取文件";
         else if (tool === "task_create") activity.stage = "正在安排后台任务";
-        else if (tool.startsWith("mcp__exa__")) activity.stage = "正在查阅网页";
         else activity.stage = "正在使用工具";
         toolsInFlight.set(event.toolCallId, activity.stage);
       }
@@ -364,14 +357,24 @@ export async function runChannel(
       }
       if (batch) startTyping();
       const reports = batch ? [] : inbox.claimReports();
-      const update =
-        reports[0]?.taskId === updateReport ? updates?.pending(reports[0].body) : undefined;
       if (reports[0]?.taskId === updateReport) {
-        if (!update) {
-          inbox.finishReports("");
-          continue;
+        const update = updates?.pending(reports[0].body);
+        const notice = update ? updateNotice(update.current, update.latest) : "";
+        if (notice) {
+          await session
+            .sendCustomMessage(
+              {
+                customType: "pia:update",
+                display: false,
+                content: `[pia:update] 宿主提醒：${notice}`,
+              },
+              { triggerTurn: false },
+            )
+            .catch(() => console.warn("pia: could not record update notice in session"));
         }
-        reports[0].body = JSON.stringify(update);
+        inbox.finishReports(notice);
+        output.wake();
+        continue;
       }
       if (!reports.length && (!batch || "delay" in batch)) {
         await input.wait(batch?.delay);
@@ -383,7 +386,6 @@ export async function runChannel(
         : `reports ${reports
             .map(({ taskId, body }) => {
               if (taskId > 0) return `task ${taskId}`;
-              if (taskId === updateReport) return "pia update";
               if (taskId === eventReport) return `event ${JSON.parse(body).id}`;
               if (taskId < 0) return `schedule ${-taskId}`;
               try {
@@ -466,7 +468,6 @@ export async function runChannel(
         continue;
       }
       if (!reply) console.error(`pia: ${source} assistant turn failed`);
-      if (update) reply = updateNotice(update.current, update.latest, reply);
       const ids = user
         ? inbox.finish(
             user.id,

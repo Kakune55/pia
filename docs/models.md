@@ -95,7 +95,7 @@ pia model status --channel wechat
 
 把地址、模型 ID 和上下文长度改成供应商实际提供的值。建议选支持工具调用的模型；需要读图时，确认模型支持后设 `"input": ["text", "image"]`。密钥只在可信环境中配置，勿发到聊天里。配置文件请设为 `600`。
 
-部分兼容接口对 `reasoning_effort` 有限制。可在对应模型条目中使用 Pi 的 `thinkingLevelMap`，例如 `"thinkingLevelMap": {"minimal": "low", "medium": "high"}`。显式映射优先。对于 `openai-completions` 下的 `deepseek-v4.1-flash` 及带版本后缀的同系列模型，未指定映射时 pia 将请求中的 `minimal`、`medium` 转为 `low`，保留会话所选等级。需要更高推理强度时可直接选 `high`。
+思考等级由 Pi 根据模型配置处理。如果自定义接口拒绝某些 `reasoning_effort` 值，可选择接口支持的等级，或在该供应商的对应模型条目中配置 Pi 原生的 `thinkingLevelMap`。例如 `"thinkingLevelMap": {"minimal": "low", "medium": "low"}` 会让该模型以 `low` 发送这两个等级，保留会话中的选择。具体映射请以供应商文档为准。
 
 私聊 `/model` 会重新读取模型配置。列表表示 Pi 发现了可用的配置，不保证接口可达或余额足够。命令行和服务使用不同环境变量、加载不同扩展时，列表可能不同，以目标私聊为准。使用 [systemd](deployment.md) 时，新增环境变量需要写入服务环境并重启，单在 SSH 中 `export` 不会改变运行中的服务。
 

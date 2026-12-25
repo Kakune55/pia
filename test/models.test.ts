@@ -506,14 +506,14 @@ test("restart needs fresh direct owner consent and checks other channels again a
 test("model changes and updates wait for a successful private reply, run once and report back", async () => {
   const faux = provider();
   const runtime = await open(faux);
-  const terminal = new Terminal(inbox, home);
+  const terminal = new Terminal(inbox, home, () => "v999.0.0");
   const start = terminal.start.bind(terminal);
   const scope = process.env.PIA_SERVICE_SCOPE;
   process.env.PIA_SERVICE_SCOPE = "user";
   const calls: string[] = [];
   terminal.start = async (key, args) => {
     calls.push(args.command);
-    return start(key, { ...args, command: "printf '目标：v999.0.0'" });
+    return start(key, { ...args, command: "printf '目标：v0.0.1'" });
   };
   const sent: string[] = [];
   const stop = new AbortController();
@@ -734,7 +734,7 @@ test("worker overrides persist independently and apply to actual new tasks", asy
   }
 });
 
-test("Pi sends compatible DeepSeek effort without changing preferences or overriding explicit maps", async () => {
+test("custom providers use Pi's thinking level defaults and per-model mappings", async () => {
   const efforts: unknown[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -755,8 +755,7 @@ test("Pi sends compatible DeepSeek effort without changing preferences or overri
           apiKey: "fictional",
           models: [
             { id, reasoning: true },
-            { id: `org/${id}`, reasoning: true, thinkingLevelMap: { medium: "medium" } },
-            { id: "unrelated", reasoning: true },
+            { id: "mapped", reasoning: true, thinkingLevelMap: { medium: "low" } },
           ],
         },
       },
@@ -778,14 +777,14 @@ test("Pi sends compatible DeepSeek effort without changing preferences or overri
       [id, "medium"],
       [id, "minimal"],
       [id, "high"],
-      [`org/${id}`, "medium"],
-      ["unrelated", "medium"],
+      ["mapped", "medium"],
+      ["mapped", "high"],
     ] as const) {
       await selectWorker(session, `fixture/${model}`, level);
       await session.prompt("local fixture");
       expect(session.thinkingLevel).toBe(level);
     }
-    expect(efforts).toEqual(["low", "low", "high", "medium", "medium"]);
+    expect(efforts).toEqual(["medium", "minimal", "high", "low", "high"]);
   } finally {
     await runtime.dispose();
     server.stop(true);

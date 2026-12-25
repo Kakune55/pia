@@ -2,6 +2,7 @@ import { createLocalBashOperations, type ExtensionFactory } from "@earendil-work
 import { Type } from "typebox";
 import type { Inbox } from "./inbox";
 import { localTime } from "./schedules";
+import { installedVersion } from "./updates";
 
 type State = "running" | "completed" | "failed" | "cancelled" | "timeout" | "interrupted";
 interface Job {
@@ -47,6 +48,7 @@ export class Terminal {
   constructor(
     private inbox: Inbox,
     private cwd: string,
+    private version = installedVersion,
   ) {
     this.db = inbox.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS jobs(
@@ -134,11 +136,15 @@ export class Terminal {
         );
         return;
       }
-      const target = job.output.match(/目标：(v\d+\.\d+\.\d+)/)?.[1];
+      const target = this.version();
+      if (!target) {
+        this.inbox.notify("pia 更新命令已结束，无法核实已安装版本，未安排重启。请先核对版本。");
+        return;
+      }
       this.inbox.notify(
-        `pia 已安装${target ?? "最新正式版"}。当前运行版本 ${process.env.PIA_VERSION ?? "source"}。`,
+        `pia 已安装${target}。当前运行版本 ${process.env.PIA_VERSION ?? "source"}。`,
       );
-      if (target && target === process.env.PIA_VERSION) return;
+      if (target === process.env.PIA_VERSION) return;
       if (this.inbox.restart) this.inbox.restart.ask();
       else this.inbox.notify("请管理员确认空闲后重启 pia 服务。");
       return;

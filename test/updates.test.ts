@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { fauxProvider, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
 import { scheduleTools } from "../src/schedules";
 import { runChannel } from "../src/serve";
@@ -155,7 +155,6 @@ test("an update discovered during a reply waits for queued owner messages", asyn
         return reply("one");
       },
       reply("two"),
-      reply("发现新版本 v1.0.0 → v1.1.0，更新吗？"),
     ]);
     await runChannel(
       {
@@ -178,14 +177,15 @@ test("an update discovered during a reply waits for queued owner messages", asyn
       updates,
     );
     expect(sent.slice(0, 2)).toEqual(["one", "two"]);
-    expect(sent[2]).toContain("发现新版本");
+    expect(faux.state.callCount).toBe(2);
+    expect(sent[2]).toContain("pia 有新版本");
     expect(sent[2]).toContain("/tag/v1.1.0");
   } finally {
     await runtime.dispose();
   }
 });
 
-test("update events wake an idle assistant, block tools and fall back to a version link", async () => {
+test("update notices reach the next turn without calling the model", async () => {
   const faux = fauxProvider({ tokensPerSecond: 100000 });
   const runtime = await openRuntime({
     home,
@@ -206,10 +206,9 @@ test("update events wake an idle assistant, block tools and fall back to a versi
     await runtime.session.bindExtensions({});
     faux.setResponses([
       (ctx) => {
-        context = JSON.stringify(ctx.messages.at(-1));
-        return reply(fauxToolCall("self_update", {}), { stopReason: "toolUse" });
+        context = JSON.stringify(ctx.messages);
+        return reply("ack");
       },
-      reply("[silent]"),
     ]);
     await runChannel(
       {
@@ -233,8 +232,10 @@ test("update events wake an idle assistant, block tools and fall back to a versi
       undefined,
       updates,
     );
+    expect(faux.state.callCount).toBe(0);
+    await runtime.session.prompt("好");
     expect(context).toContain("[pia:update]");
-    expect(JSON.stringify(runtime.session.messages)).toContain("版本提醒只需回复文字");
+    expect(context).toContain("v1.0.0 → v1.1.0");
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("v1.0.0 → v1.1.0");
     expect(sent[0]).toContain("https://github.com/Kakune55/pia/releases/tag/v1.1.0");

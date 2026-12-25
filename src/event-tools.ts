@@ -15,7 +15,7 @@ const fields = {
   }),
   webhook: Type.Optional(
     Type.Boolean({
-      description: "默认启用，令牌文件由宿主单独送到绑定私聊。仅用 pia emit 时可关闭。",
+      description: "默认启用，令牌文件由宿主单独送到绑定私聊。仅接收本机事件时可关闭。",
     }),
   ),
 };

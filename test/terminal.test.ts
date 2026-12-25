@@ -44,6 +44,16 @@ function message(id: number, text: string, owner = 42) {
   };
 }
 
+test("unverified installation never asks for a restart based on command output", async () => {
+  await terminal.close();
+  terminal = new Terminal(inbox, dir, () => undefined);
+  terminal.onReport = () => event.resolve();
+  await terminal.start("pia-update:1", { command: "printf '目标：v999.0.0'", background: true });
+  await event.promise;
+  expect(inbox.nextOutput()?.body).toContain("无法核实已安装版本，未安排重启");
+  expect(inbox.claimReports()).toEqual([]);
+});
+
 test("short commands return once, keep a bounded tail and do not repeat side effects", async () => {
   const args = {
     command: "printf x >> marker; head -c 90000 /dev/zero | tr '\\0' z; printf err >&2; exit 7",

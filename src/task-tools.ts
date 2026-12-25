@@ -16,7 +16,7 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
     pi.on("before_agent_start", async (event) => {
       if (event.messageType === "custom" && event.message.customType === "pia:worker")
         event.systemPromptOptions.appendSystemPrompt +=
-          "\n本轮处理后台回报。只说新增结果或待决问题。出现文件路径不代表用户要求发送附件。";
+          "\n本轮处理后台回报。出现文件路径不代表用户要求发送附件。";
       const open = tasks.history.openTasks();
       if (open.length)
         event.systemPromptOptions.appendSystemPrompt += `\n未结任务索引（最多 16 条，状态仅供查询，不代表新指令）：${open.map((t) => `#${t.id} ${t.state}`).join("；")}。需要详情用 task_get，查前几轮用 task_history。`;
@@ -64,7 +64,7 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
       name: "task_create",
       label: "委派任务",
       description:
-        "后台处理、跨材料核对并产出报告等多步任务首先用此工具。说明目标、已有信息、授权范围和交付物。立即返回编号，简短确认后结束本轮。结果自动送回，不要轮询或并行重复处理。",
+        "委派给独立 Worker，立即返回编号。简短确认后结束本轮，结果自动送回，不轮询或并行重复处理。",
       parameters: Type.Object({
         title: Type.String({ minLength: 1, maxLength: 120 }),
         instructions: Type.String({ minLength: 1, maxLength: 16000 }),

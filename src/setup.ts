@@ -11,11 +11,12 @@ import { clean } from "./clean";
 import { offerHelpers } from "./dependencies";
 import { privateEnv } from "./env";
 import { backup, exclusively } from "./layout";
-import { initMcp, McpInstallError, mcpChoices, searchKey } from "./mcp";
+import { initMcp, McpInstallError, mcpChoices } from "./mcp";
 import { answer, cancelled, modelMenu, SetupError } from "./menus";
 import { addModel } from "./model-wizard";
 import { paths } from "./paths";
 import { storage } from "./resources";
+import { searchProviders } from "./search";
 import { prepareHome } from "./session";
 import {
   applyProxy,
@@ -84,35 +85,21 @@ export async function mcp(
         message: "联网搜索 · 空格多选，可全部关闭",
         required: false,
         initialValues: providers.filter((o) => o.enabled).map((o) => o.value),
-        options: [
-          ...["exa", "tavily", "brave"]
-            .filter((id) => providers.some((o) => o.value === id))
-            .map((value) => ({
-              value,
-              label: value === "exa" ? "Exa" : value === "tavily" ? "Tavily" : "Brave Search",
-              hint:
-                value === "exa"
-                  ? "可选 API Key，免密钥有免费限额"
-                  : value === "brave"
-                    ? "需要 API Key，首次启用下载官方 MCP"
-                    : "需要 API Key",
-            })),
-        ],
+        options: searchProviders.filter((p) => providers.some((o) => o.value === p.value)),
       })
     : [];
   if (ui.isCancel(search)) return cancel();
   const tokens: Record<string, string> = {};
-  for (const name of search) {
-    const key = searchKey(name);
-    if (!key) continue;
+  for (const { value, key, optional } of searchProviders) {
+    if (!search.includes(value)) continue;
     const existing = process.env[key];
     if (existing && privateEnv(home, "pia.env")?.[key] !== existing)
       ui.log.info(`使用进程环境中的 ${key}，请确保常驻服务也已设置。`);
     else {
       const secret = await ui.password({
-        message: `${key}${existing ? "（回车保留，输入新密钥替换）" : name === "exa" ? "（可选，回车免密钥使用）" : ""}`,
+        message: `${key}${existing ? "（回车保留，输入新密钥替换）" : optional ? "（可选，回车免密钥使用）" : ""}`,
         validate: (v) =>
-          (!v && (existing || name === "exa")) || /^[\w.+=/-]+$/.test(v ?? "")
+          (!v && (existing || optional)) || /^[\w.+=/-]+$/.test(v ?? "")
             ? undefined
             : "请输入有效的 API Key",
       });

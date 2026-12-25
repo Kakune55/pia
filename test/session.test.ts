@@ -585,6 +585,9 @@ for (const [error, expected] of [
   ["429 client rate limit exceeded", "模型服务限流"],
   ["401 unauthorized", "模型认证失败"],
   ["400 reasoning_effort must be low", "reasoning_effort"],
+  ["500 reasoning_effort context window", "模型服务或网关发生错误"],
+  ["404 insufficient_quota", "找不到模型或接口"],
+  ["unrecognized reasoning_effort", "模型请求失败"],
   ["unknown private failure", "模型请求失败"],
   ["fetch failed", "暂时无法连接模型服务"],
   ["markup", "工具调用格式异常"],
@@ -974,6 +977,11 @@ test("project settings, prompt and extensions do not override pia", async () => 
   expect(runtime.services.agentDir).toBe(home);
   const worker = await open("worker", SessionManager.create(cwd, join(home, "sessions")));
   expect(worker.session.systemPrompt).not.toContain("personal fact");
+  const shared = readFileSync(join(import.meta.dir, "../prompts/shared.md"), "utf8").trim();
+  for (const role of [session, worker.session]) {
+    expect(role.systemPrompt.split(shared)).toHaveLength(2);
+    expect(role.systemPrompt).not.toContain("pia logs --since");
+  }
 });
 
 test("a busy worker accepts steering and follow-up while the assistant answers", async () => {
