@@ -19,7 +19,7 @@ type Input = {
   attachment: string | null;
   command: string | null;
 };
-type Output = { id: number; body: string };
+type Output = { id: number; body: string; markdown: number };
 export type Report = { id: number; taskId: number; body: string };
 interface TaskControls {
   runningCount?(): number;
@@ -138,6 +138,8 @@ export class Inbox {
           DROP TABLE old_outbox;`),
         )();
       }
+      if (!db.query("SELECT 1 FROM pragma_table_info('outbox') WHERE name='markdown'").get())
+        db.exec("ALTER TABLE outbox ADD COLUMN markdown INTEGER NOT NULL DEFAULT 0");
       if (!db.query("SELECT 1 FROM pragma_table_info('channel') WHERE name='sendAfter'").get())
         db.exec("ALTER TABLE channel ADD COLUMN sendAfter INTEGER NOT NULL DEFAULT 0");
       if (!db.query("SELECT 1 FROM pragma_table_info('channel') WHERE name='lastInput'").get())
@@ -215,7 +217,8 @@ export class Inbox {
         const photo = m.photo?.length
           ? m.photo.reduce((a, b) => (a.width * a.height > b.width * b.height ? a : b))
           : undefined;
-        const file = photo ?? m.document;
+        const video = m.video ?? m.video_note;
+        const file = photo ?? m.document ?? video;
         const text = m.files?.length ? "" : (m.text?.trim() ?? "");
         if (
           this.restart?.accept(
@@ -225,7 +228,7 @@ export class Inbox {
         )
           continue;
         if (!text && !file && !m.files?.length) {
-          replyText("无法读取这条消息，请用文字、图片或文件重发。");
+          replyText("无法读取这条消息，请用文字、图片、视频或文件重发。");
           continue;
         }
         if (
@@ -258,8 +261,9 @@ export class Inbox {
               messageId: m.message_id,
               fileId: file.file_id,
               size: file.file_size,
-              name: m.document?.file_name?.slice(0, 200),
+              name: (m.document ?? m.video)?.file_name?.slice(0, 200),
               photo: !!photo,
+              video: !!video,
             }
           : m.files?.map((f) => ({ ...f, messageId: m.message_id }));
         console.info(`pia: ${this.channel} input ${m.message_id} -> update ${id}`);
@@ -534,14 +538,15 @@ export class Inbox {
       .sort((a, b) => a.id - b.id);
   }
 
-  finishReports(reply: string) {
+  finishReports(reply: string, plain = false) {
     return this.db.transaction(() => {
       const { changes } = this.db.run("DELETE FROM reports WHERE state='running'");
-      if (changes && reply) return this.reply(reply);
+      if (changes && reply) return plain ? this.notify(reply) : this.reply(reply);
     })();
   }
 
   private reply(markdown: string) {
+    if (this.channel === "QQ") return this.notify(markdown, undefined, [], true);
     const { text, entities } = formatReply(markdown, this.channel !== "Telegram");
     return this.notify(text, undefined, entities);
   }
@@ -601,7 +606,12 @@ export class Inbox {
     return path;
   }
 
-  notify(text: string, reminder?: { id: number; due: number }, entities: Entity[] = []) {
+  notify(
+    text: string,
+    reminder?: { id: number; due: number },
+    entities: Entity[] = [],
+    markdown = false,
+  ) {
     const ids: number[] = [];
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + (this.channel === "Telegram" ? 4000 : 1800), text.length);
@@ -615,8 +625,8 @@ export class Inbox {
       const chunk = text.slice(start, end);
       if (chunk.trim()) {
         const { lastInsertRowid } = this.db.run(
-          "INSERT INTO outbox(body,state) VALUES (?, 'pending')",
-          [chunk],
+          "INSERT INTO outbox(body,state,markdown) VALUES (?, 'pending',?)",
+          [chunk, Number(markdown)],
         );
         const spans = sliceEntities(entities, start, end);
         ids.push(Number(lastInsertRowid));
@@ -645,7 +655,7 @@ export class Inbox {
         `UPDATE outbox SET state='sending' WHERE id=(
         SELECT id FROM outbox LEFT JOIN reminder_delivery ON message=id
         WHERE state='pending' AND coalesce(retryAt,0)<=?1 AND (SELECT sendAfter FROM channel)<=?1 ORDER BY id LIMIT 1
-      ) RETURNING id,body`,
+      ) RETURNING id,body,markdown`,
       )
       .get(now);
   }

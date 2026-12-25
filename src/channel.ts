@@ -16,6 +16,8 @@ export interface Attachment {
   name?: string;
   size?: number;
   photo: boolean;
+  video?: boolean;
+  quoted?: boolean;
 }
 
 export interface Update {
@@ -29,6 +31,8 @@ export interface Update {
     files?: Omit<Attachment, "messageId">[];
     photo?: (RemoteFile & { width: number; height: number })[];
     document?: RemoteFile & { file_name?: string };
+    video?: RemoteFile & { file_name?: string };
+    video_note?: RemoteFile;
     caption?: string;
     quote?: { text: string };
     reply_to_message?: {
@@ -60,6 +64,7 @@ export interface Channel {
     entities?: Entity[],
     signal?: AbortSignal,
     outbox?: number,
+    markdown?: boolean,
   ): Promise<{ message_id: number | string }>;
   typing?(owner: number, signal: AbortSignal, replyingTo?: number): Promise<boolean>;
   readonly typingUntilDelivered?: boolean;

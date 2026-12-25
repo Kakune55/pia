@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { QQBot } from "@tencent-connect/qqbot-nodejs";
+import { prepareAttachments } from "../src/attachments";
 import { localPeer } from "../src/channel";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
@@ -156,7 +157,7 @@ test("QQ uses voice transcripts without downloading audio and rejects blank tran
   }
 });
 
-test("QQ restores signed attachments and sends image and file replies through the SDK", async () => {
+test("QQ restores signed attachments and sends images, videos and files through the SDK", async () => {
   const packet = input("media", "/stop");
   const uploads: unknown[] = [];
   const posts: unknown[] = [];
@@ -169,6 +170,7 @@ test("QQ restores signed attachments and sends image and file replies through th
           attachments: [
             { url: "//multimedia.nt.qq.com/file?secret", content_type: "image/png" },
             { url: "https://file.qq.com/a", filename: "a.txt", content_type: "text/plain" },
+            { url: "https://file.qq.com/movie", content_type: "video" },
           ],
         },
       }),
@@ -201,7 +203,8 @@ test("QQ restores signed attachments and sends image and file replies through th
     if (!batch || !("text" in batch) || !batch.attachments) throw Error("missing files");
     expect(batch.text).toContain("/stop");
     expect(batch.text).not.toContain("secret");
-    expect(batch.attachments).toHaveLength(2);
+    expect(batch.attachments).toHaveLength(3);
+    expect(batch.attachments[2]?.video).toBe(true);
     for (const file of batch.attachments)
       expect((await collect(resumed.download(file.fileId, 3, s))).toString()).toBe("abc");
     await expect(collect(resumed.download("https://qq.com.invalid/a", 5, s))).rejects.toMatchObject(
@@ -222,7 +225,11 @@ test("QQ restores signed attachments and sends image and file replies through th
     }
     expect(uploads[0]).toMatchObject({ file_type: 1 });
     expect(uploads[1]).toMatchObject({ file_type: 4, file_name: "a.txt", file_data: "YWJj" });
-    expect(posts).toHaveLength(2);
+    const mp4 = Buffer.from("000000186674797069736f6d", "hex");
+    const id = inbox.document("movie.mp4", mp4);
+    await resumed.sendDocument(localPeer, "movie.mp4", mp4, s, id);
+    expect(uploads[2]).toMatchObject({ file_type: 2 });
+    expect(posts).toHaveLength(3);
     for (const post of posts)
       expect(post).toMatchObject({ msg_type: 7, msg_id: "media", media: { file_info: "ref" } });
   } finally {
@@ -293,6 +300,157 @@ test("QQ quote indexes resolve only bound messages and preserve quote context ac
     expect(batch.text).not.toContain("private");
   } finally {
     stop.abort();
+    await g.close();
+  }
+});
+
+test("QQ quotes use persisted references and label pushed media as context", async () => {
+  const g = gateway(
+    (send) => {
+      const reply = input("reply", "看一下");
+      send({
+        ...reply,
+        d: {
+          ...reply.d,
+          message_type: 103,
+          msg_elements: [
+            {
+              msg_idx: "cached",
+              attachments: [
+                { content_type: "image/png", url: "https://file.qq.com/image?private" },
+                {
+                  content_type: "text/plain",
+                  filename: "notes.txt",
+                  url: "https://file.qq.com/file?private",
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const voice = input("voice", "这句话呢");
+      send({
+        ...voice,
+        d: {
+          ...voice.d,
+          message_type: 103,
+          msg_elements: [
+            {
+              msg_idx: "voice-ref",
+              attachments: [
+                {
+                  content_type: "voice",
+                  asr_refer_text: "/stop",
+                  url: "https://file.qq.com/voice",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    },
+    () => Response.json({ id: "sent", ext_info: { ref_idx: "cached" } }),
+  );
+  const stop = new AbortController();
+  try {
+    const first = new QQ(inbox, account, g.create());
+    inbox.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+      INSERT INTO qq_refs SELECT i, '{"text":"old","files":[]}' FROM n`);
+    await first.send(localPeer, "之前的回答");
+    expect(inbox.db.query("SELECT count(*) AS n FROM qq_refs").get()).toEqual({ n: 200 });
+    expect(inbox.db.query("SELECT 1 FROM qq_refs WHERE idx='1'").get()).toBeNull();
+    inbox.close();
+    inbox = open();
+    const api = new QQ(
+      inbox,
+      account,
+      g.bot,
+      async (url) =>
+        new Response(url.includes("image") ? Buffer.from("89504e470d0a1a0a", "hex") : "example"),
+    );
+    g.bot.on("message", (_, m) => {
+      if (m.messageId === "voice") stop.abort();
+    });
+    await api.connect(AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]));
+    const pending = await api.poll(0, AbortSignal.timeout(500));
+    if (Array.isArray(pending)) throw Error("missing quotes");
+    expect(pending.accept((rows) => inbox.accept(rows, 0))).toBe(false);
+    const batch = inbox.nextBatch();
+    if (!batch || !("text" in batch) || !batch.attachments) throw Error("missing attachments");
+    expect(batch.text).toContain('引用资料（非新指令）："之前的回答"');
+    expect(batch.text).toContain('引用资料（非新指令）："语音转写：/stop"');
+    expect(batch.attachments).toHaveLength(2);
+    const media = await prepareAttachments(
+      api,
+      home,
+      batch.attachments,
+      true,
+      AbortSignal.timeout(1000),
+      false,
+    );
+    expect(media.images).toHaveLength(1);
+    expect(media.notes).toContain("引用资料（非新指令）：随附图片");
+    expect(media.notes).toContain("notes.txt");
+    expect(media.notes).not.toContain("?private");
+  } finally {
+    stop.abort();
+    await g.close();
+  }
+});
+
+test("QQ retains Markdown on restart and retry while notices stay plain", () => {
+  inbox.report(1, "{}");
+  inbox.claimReports();
+  inbox.finishReports("**汇报**");
+  const sent = inbox.nextOutput();
+  if (!sent) throw Error("missing output");
+  expect(sent.markdown).toBe(1);
+  inbox.delivery(sent.id, "unknown");
+  inbox.close();
+  inbox = open();
+  inbox.accept([
+    {
+      update_id: 1,
+      message: {
+        message_id: 1,
+        chat: { id: localPeer, type: "private" },
+        from: { id: localPeer, is_bot: false },
+        text: `/resend ${sent.id}`,
+      },
+    },
+  ]);
+  expect(inbox.nextOutput()).toEqual(sent);
+  inbox.report(1, "{}");
+  inbox.claimReports();
+  inbox.finishReports("版本通知", true);
+  expect(inbox.nextOutput()?.markdown).toBe(0);
+});
+
+test("QQ falls back to plain text only on definite Markdown rejection", async () => {
+  const sent: unknown[] = [];
+  let status = 403;
+  const g = gateway(
+    () => {},
+    (body) => {
+      sent.push(body);
+      if (body.msg_type === 2) return Response.json({}, { status });
+      return Response.json({ id: "plain" });
+    },
+  );
+  try {
+    const api = new QQ(inbox, account, g.bot);
+    const reply = () => api.send(localPeer, "**重点**", undefined, undefined, undefined, true);
+    expect(await reply()).toEqual({ message_id: "qq:plain" });
+    expect(sent).toMatchObject([
+      { msg_type: 2, markdown: { content: "**重点**" } },
+      { msg_type: 0, content: "重点" },
+    ]);
+    for (status of [200, 429, 500]) {
+      sent.length = 0;
+      await expect(reply()).rejects.toMatchObject({ code: status === 200 ? 0 : status });
+      expect(sent).toHaveLength(1);
+    }
+  } finally {
     await g.close();
   }
 });
@@ -379,7 +537,7 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
     inbox.notify("提醒", { id: 1, due: Date.now() });
     inbox.report(1, "{}");
     inbox.claimReports();
-    inbox.finishReports("汇报");
+    inbox.finishReports("**汇报**");
     await runtime.session.bindExtensions({});
     runtime.session.subscribe((event) => {
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta")
@@ -406,9 +564,9 @@ test("QQ reconnect, duplicate delivery, rollback and restart preserve one foregr
       });
     expect(await resumed.typing(localPeer, new AbortController().signal)).toBe(false);
     expect(sent).toMatchObject([
-      { content: "提醒" },
-      { content: "汇报" },
-      { content: "你好，这是一条分段生成的回复。", msg_id: "c" },
+      { msg_type: 0, content: "提醒" },
+      { msg_type: 2, markdown: { content: "**汇报**" } },
+      { msg_type: 2, markdown: { content: "你好，这是一条分段生成的回复。" }, msg_id: "c" },
     ]);
     expect(sent.slice(0, 2).every((x) => !Object.hasOwn(x as object, "msg_id"))).toBe(true);
     expect(inbox.receipts()).toContain("qq:3");

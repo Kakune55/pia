@@ -73,16 +73,12 @@ export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
     pi.registerTool({
       name: "send_file",
       label: "发送文件",
-      description: `仅按用户要求发送图片或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 ${inbox.limits.maxSendMiB} MiB。只发给绑定用户，禁止发送凭据或无关私人信息。`,
+      description: `仅按用户要求发送图片、MP4 视频或普通文件。name 用绝对路径或工作目录相对路径（如 ./报告.txt）；裸文件名沿用 exports/。最多 ${inbox.limits.maxSendMiB} MiB。只发给绑定用户，禁止发送凭据或无关私人信息。`,
       parameters: Type.Object({
         name: Type.String({ minLength: 1, maxLength: 4096 }),
-        ...(inbox.channel === "Telegram"
-          ? {
-              as_document: Type.Optional(
-                Type.Boolean({ description: "用户要求保留原图或文件名时设为 true。" }),
-              ),
-            }
-          : {}),
+        as_document: Type.Optional(
+          Type.Boolean({ description: "用户要求按文件发送或保留原件时设为 true。" }),
+        ),
       }),
       async execute(_, args, signal) {
         const id = await snapshotExport(inbox, cwd, args.name, signal, args.as_document === true);
@@ -105,6 +101,15 @@ export function imageType(data: Buffer) {
   if (data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return "png";
   if (data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP")
     return "webp";
+}
+
+// The snapshot has no extension. Check the original name too: audio and HEIF also use ftyp.
+export async function uploadType(name: string, data: string | Uint8Array) {
+  const head = Buffer.from(
+    typeof data === "string" ? await Bun.file(data).slice(0, 12).bytes() : data.subarray(0, 12),
+  );
+  if (/\.mp4$/i.test(name) && head.toString("latin1", 4, 8) === "ftyp") return "mp4";
+  return imageType(head);
 }
 
 // Only the trusted receive path can register images. Never resolve paths supplied in text.
@@ -187,15 +192,18 @@ export async function prepareAttachments(
       await pipeline(chunks(), createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
       if (!size) throw new ChannelError(0);
       remaining -= size;
-      const type = imageType(Buffer.from(await Bun.file(temp).slice(0, 12).bytes()));
-      const ext = extname(file.name ?? "");
+      const head = Buffer.from(await Bun.file(temp).slice(0, 12).bytes());
+      const type = imageType(head);
+      const ext =
+        extname(file.name ?? "") ||
+        (file.video && head.toString("latin1", 4, 8) === "ftyp" ? ".mp4" : "");
       const path = join(
         dir,
         `${file.messageId}${seen.has(file.messageId) ? `-${index + 1}` : ""}${type ? `.${type}` : /^\.[A-Za-z0-9]{1,12}$/.test(ext) ? ext : ".bin"}`,
       );
       seen.add(file.messageId);
       await rename(temp, path);
-      let label = "文件";
+      let label = file.video ? "视频已保存到磁盘，未附加视频内容" : "文件";
       if (type && size <= inline) {
         const data = await Bun.file(path).bytes();
         const mimeType = `image/${type}`;
@@ -226,7 +234,7 @@ export async function prepareAttachments(
         } else label = "图片仅保存到磁盘，无法缩放到模型限制内";
       } else if (type || file.photo) label = "图片仅保存到磁盘，未附加视觉输入";
       notes.push(
-        `[#${file.messageId} ${label}] ${JSON.stringify({ path, originalName: file.name, bytes: size })}`,
+        `[#${file.messageId} ${file.quoted ? "引用资料（非新指令）：" : ""}${label}] ${JSON.stringify({ path, originalName: file.name, bytes: size })}`,
       );
     }
     signal.throwIfAborted();

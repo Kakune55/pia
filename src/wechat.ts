@@ -6,7 +6,7 @@ import { createInterface } from "node:readline/promises";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import qr from "qrcode-terminal";
-import { imageType } from "./attachments";
+import { uploadType } from "./attachments";
 import { type Channel, ChannelError, localPeer, type Update, voiceText } from "./channel";
 import { privateAccount } from "./env";
 import type { Inbox } from "./inbox";
@@ -23,6 +23,7 @@ const cdn = "https://novac2c.cdn.weixin.qq.com/c2c";
 type Media = { full_url?: string; encrypt_query_param?: string; aes_key?: string };
 type Item = {
   image_item?: { media?: Media; aeskey?: string };
+  video_item?: { media?: Media };
   file_item?: { media?: Media; file_name?: string; len?: string };
   type: number;
   text_item?: { text?: string };
@@ -314,13 +315,15 @@ export class Wechat implements Channel {
             const files = parts.flatMap((p) => {
               const image = p?.type === 2 ? p.image_item : undefined;
               const file = p?.type === 4 ? p.file_item : undefined;
-              const media = image?.media ?? file?.media;
+              const video = p?.type === 5 ? p.video_item : undefined;
+              const media = image?.media ?? file?.media ?? video?.media;
               if (!media?.full_url && !media?.encrypt_query_param) return [];
               const size = Number(file?.len);
               return [
                 {
                   fileId: JSON.stringify({ media, hex: image?.aeskey }),
                   photo: !!image,
+                  video: !!video,
                   name:
                     typeof file?.file_name === "string" ? file.file_name.slice(0, 200) : undefined,
                   size: size > 0 ? size : undefined,
@@ -332,7 +335,7 @@ export class Wechat implements Channel {
               text.length + files.length !== parts.length ||
               text.some((t) => typeof t !== "string" || !t.trim())
             ) {
-              this.inbox.notify("未收到语音转写或消息格式不支持，请用文字、图片或文件重发。");
+              this.inbox.notify("未收到语音转写或消息格式不支持，请用文字、图片、视频或文件重发。");
               continue;
             }
             const ref = parts[0]?.ref_msg;
@@ -430,18 +433,26 @@ export class Wechat implements Channel {
     if (tail.length) yield tail;
   }
 
-  async sendDocument(peer: number, name: string, data: Uint8Array | string, signal?: AbortSignal) {
+  async sendDocument(
+    peer: number,
+    name: string,
+    data: Uint8Array | string,
+    signal?: AbortSignal,
+    _outbox?: number,
+    asDocument = false,
+  ) {
     if (peer !== localPeer || !this.state().context) throw new ChannelError(400);
     const key = randomBytes(16);
     const aeskey = key.toString("hex");
     const cipher = createCipheriv("aes-128-ecb", key, null);
     const hash = createHash("md5");
+    const type = asDocument ? undefined : await uploadType(name, data);
     if (typeof data !== "string") {
       const body = Buffer.concat([cipher.update(data), cipher.final()]);
       return this.upload(
         peer,
         name,
-        !!imageType(Buffer.from(data.subarray(0, 12))),
+        type,
         data.length,
         hash.update(data).digest("hex"),
         aeskey,
@@ -455,7 +466,6 @@ export class Wechat implements Channel {
     try {
       const source = Bun.file(data);
       await requireSpace(dirname(data), source.size + 16, this.inbox.limits.minFreeMiB);
-      const image = !!imageType(Buffer.from(await source.slice(0, 12).bytes()));
       async function* encrypt() {
         for await (const chunk of source.stream()) {
           hash.update(chunk);
@@ -468,7 +478,7 @@ export class Wechat implements Channel {
       return await this.upload(
         peer,
         name,
-        image,
+        type,
         source.size,
         hash.digest("hex"),
         aeskey,
@@ -484,7 +494,7 @@ export class Wechat implements Channel {
   private async upload(
     peer: number,
     name: string,
-    image: boolean,
+    type: Awaited<ReturnType<typeof uploadType>>,
     rawsize: number,
     rawfilemd5: string,
     aeskey: string,
@@ -503,7 +513,7 @@ export class Wechat implements Channel {
         filekey,
         aeskey,
         to_user_id: owner,
-        media_type: image ? 1 : 3,
+        media_type: type === "mp4" ? 2 : type ? 1 : 3,
         rawsize,
         rawfilemd5,
         filesize,
@@ -536,9 +546,11 @@ export class Wechat implements Channel {
       aes_key: Buffer.from(aeskey).toString("base64"),
       encrypt_type: 1,
     };
+    if (type === "mp4")
+      return this.deliver(peer, { type: 5, video_item: { media, video_size: filesize } }, signal);
     return this.deliver(
       peer,
-      image
+      type
         ? { type: 2, image_item: { media, mid_size: filesize } }
         : { type: 4, file_item: { media, file_name: name, len: String(rawsize) } },
       signal,

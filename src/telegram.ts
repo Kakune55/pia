@@ -1,4 +1,4 @@
-import { imageType } from "./attachments";
+import { uploadType } from "./attachments";
 import { type Channel, ChannelError, type Update } from "./channel";
 import { privateEnv } from "./env";
 import type { Entity } from "./format";
@@ -67,11 +67,13 @@ export class TelegramError extends ChannelError {
 class DocumentUpload {
   readonly headers;
   readonly body;
-  constructor(chatId: number, name: string, file: Blob, photo?: "jpeg" | "png") {
+  constructor(chatId: number, name: string, file: Blob, type?: "jpeg" | "png" | "mp4") {
     const boundary = `pia-${crypto.randomUUID()}`;
+    const field = type === "mp4" ? "video" : type ? "photo" : "document";
+    const mime = type === "mp4" ? "video/mp4" : type ? `image/${type}` : "application/octet-stream";
     const filename = name.replace(/["\r\n]/g, (c) => encodeURIComponent(c));
     const head = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="${photo ? "photo" : "document"}"; filename="${filename}"\r\nContent-Type: ${photo ? `image/${photo}` : "application/octet-stream"}\r\n\r\n`,
+      `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${chatId}\r\n--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${filename}"\r\nContent-Type: ${mime}\r\n\r\n`,
     );
     const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
     this.headers = {
@@ -222,7 +224,7 @@ export class Telegram implements Channel {
   }
 
   private async sendWithReceipt(
-    method: "sendMessage" | "sendDocument" | "sendPhoto",
+    method: "sendMessage" | "sendDocument" | "sendPhoto" | "sendVideo",
     body: object,
     signal?: AbortSignal,
   ) {
@@ -255,12 +257,12 @@ export class Telegram implements Channel {
     asDocument = false,
   ) {
     const file = typeof data === "string" ? Bun.file(data) : new Blob([new Uint8Array(data)]);
-    if (!asDocument && file.size <= 10 * MiB) {
-      const type = imageType(Buffer.from(await file.slice(0, 12).bytes()));
-      if (type === "jpeg" || type === "png") {
+    if (!asDocument) {
+      const type = await uploadType(name, data);
+      if (type === "mp4" || ((type === "jpeg" || type === "png") && file.size <= 10 * MiB)) {
         try {
           return await this.sendWithReceipt(
-            "sendPhoto",
+            type === "mp4" ? "sendVideo" : "sendPhoto",
             new DocumentUpload(chatId, name, file, type),
             signal,
           );

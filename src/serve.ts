@@ -374,7 +374,7 @@ export async function runChannel(
             )
             .catch(() => console.warn("pia: could not record update notice in session"));
         }
-        inbox.finishReports(notice);
+        inbox.finishReports(notice, true);
         output.wake();
         continue;
       }
@@ -494,6 +494,7 @@ export async function runChannel(
                   : reports.some((r) => r.taskId < 0)
                     ? "定时检查或后台汇报未正常完成，请核实执行情况。"
                     : "有后台任务更新，汇报失败。请用 /tasks 查看。"),
+            reply === undefined,
           );
       if (user) {
         const last = ids?.at(-1);
@@ -604,6 +605,7 @@ export async function runChannel(
             payload?.entities ? JSON.parse(payload.entities) : undefined,
             closed,
             next.id,
+            !!next.markdown,
           );
         inbox.delivery(next.id, "sent", sent.message_id);
         if (typingReply?.last === next.id) stopTyping();

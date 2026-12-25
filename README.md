@@ -54,9 +54,9 @@ bun run pia
 
 | 渠道 | 支持的消息 | 连接方式 |
 | --- | --- | --- |
-| [Telegram](docs/channels.md#telegram) | 文字、图片、文件 | 通过 [BotFather](https://t.me/BotFather) 创建机器人，用 `pia setup` 配对 |
-| [微信](docs/channels.md#微信)（实验性） | 文字、图片、文件、平台语音转写 | `bun run pia channel wechat login`，用手机微信扫码 |
-| [QQ](docs/channels.md#qq)（实验性） | 文字、图片、文件、平台语音转写 | `bun run pia channel qq login`，用手机 QQ 扫码 |
+| [Telegram](docs/channels.md#telegram) | 文字、图片、视频、文件 | 通过 [BotFather](https://t.me/BotFather) 创建机器人，用 `pia setup` 配对 |
+| [微信](docs/channels.md#微信)（实验性） | 文字、图片、视频、文件、平台语音转写 | `bun run pia channel wechat login`，用手机微信扫码 |
+| [QQ](docs/channels.md#qq)（实验性） | 文字、图片、视频、文件、平台语音转写 | `bun run pia channel qq login`，用手机 QQ 扫码 |
 
 如果没有启用常驻服务，配置好任一渠道后，可在项目根目录前台启动：
 

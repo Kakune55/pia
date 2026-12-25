@@ -193,21 +193,24 @@ test("Markdown formatting keeps UTF-16 ranges, preserves code and ignores raw HT
   expect(JSON.parse(inbox.payload(2)?.entities ?? "[]")[0]).toMatchObject({ offset: 0, length: 4 });
 });
 
-test("plain chat keeps link destinations, code and readable table rows", () => {
+test("QQ keeps Markdown while WeChat renders readable plain text; both split on paragraphs", () => {
   for (const channel of ["QQ", "微信"] as const) {
     const chat = new Inbox(":memory:", owner, channel);
     try {
       chat.accept([message(1, "example")], 0);
       chat.nextBatch();
-      chat.finish(
-        1,
-        "## 资料\n\n[来源](https://example.org)\n\n|任务|日期|\n|---|---|\n|复查|**周一**|\n\n`x_y`",
-      );
+      const source =
+        "## 资料\n\n[来源](https://example.org)\n\n|任务|日期|\n|---|---|\n|复查|**周一**|\n\n`x_y`";
+      chat.finish(1, source);
       const out = chat.nextOutput();
-      expect(out?.body).toContain("【资料】");
-      expect(out?.body).toContain("来源（https://example.org）");
-      expect(out?.body).toContain("• 任务：复查 · 日期：周一");
-      expect(out?.body).toContain("x_y");
+      if (channel === "QQ") {
+        expect(out).toMatchObject({ body: source, markdown: 1 });
+      } else {
+        expect(out?.body).toContain("【资料】");
+        expect(out?.body).toContain("来源（https://example.org）");
+        expect(out?.body).toContain("• 任务：复查 · 日期：周一");
+        expect(out?.body).toContain("x_y");
+      }
       expect(chat.payload(1)).toBeNull();
       const first = `${"a".repeat(1600)}\n\n`;
       chat.notify(first + "b".repeat(300));
@@ -217,6 +220,44 @@ test("plain chat keeps link destinations, code and readable table rows", () => {
       chat.close();
     }
   }
+});
+
+test("Telegram accepts video captions and video notes, and uploads MP4 or the original document", async () => {
+  inbox.accept(
+    [
+      message(1, "", {
+        video: { file_id: "v", file_name: "clip.mp4", file_size: 12 },
+        caption: "看看这个",
+      }),
+      message(2, "", { video_note: { file_id: "note" } }),
+    ],
+    0,
+  );
+  const batch = inbox.nextBatch();
+  if (!batch || !("text" in batch)) throw Error("missing video");
+  expect(batch.text).toContain("看看这个");
+  expect(batch.attachments).toMatchObject([
+    { video: true, fileId: "v", name: "clip.mp4", size: 12 },
+    { video: true, fileId: "note" },
+  ]);
+  const fields: string[] = [];
+  const api = new Telegram("fake", async (url, opts) => {
+    const form = await new Response(opts.body, { headers: opts.headers }).formData();
+    const field = url.endsWith("/sendVideo") ? "video" : "document";
+    fields.push(`${field}:${(form.get(field) as File).name}`);
+    return Response.json({ ok: true, result: { message_id: 10 } });
+  });
+  const mp4 = Buffer.from("000000186674797069736f6d", "hex");
+  await api.sendDocument(owner, "clip.MP4", mp4);
+  await api.sendDocument(owner, "clip.mp4", mp4, undefined, 1, true);
+  await api.sendDocument(owner, "fake.mp4", Buffer.from("plain"));
+  await api.sendDocument(owner, "audio.m4a", mp4);
+  expect(fields).toEqual([
+    "video:clip.MP4",
+    "document:clip.mp4",
+    "document:fake.mp4",
+    "document:audio.m4a",
+  ]);
 });
 
 test("Telegram sends photos by content and preserves original files on request or rejection", async () => {
@@ -645,7 +686,7 @@ test("old failed messages can be inspected and resent only by the owner without 
   expect(preview?.body).toContain("#7 未确认 · old reply");
   inbox.delivery(preview?.id ?? 0, "sent");
   inbox.accept([message(3, "/resend 7")]);
-  expect(inbox.nextOutput()).toEqual({ id: 7, body: "old reply" });
+  expect(inbox.nextOutput()).toEqual({ id: 7, body: "old reply", markdown: 0 });
   inbox.delivery(7, "sent");
   inbox.notify("new");
   expect(inbox.nextOutput()?.id).toBeGreaterThan(8);

@@ -3,14 +3,21 @@ import { setTimeout as pause } from "node:timers/promises";
 import { type QrConnectCredentials, qrConnect } from "@tencent-connect/qqbot-connector";
 import {
   ApiError,
-  MemoryRefIndexStore,
   type MessageResponse,
   QQBot,
   type QQBotInboundMessage,
 } from "@tencent-connect/qqbot-nodejs";
-import { imageType } from "./attachments";
-import { type Channel, ChannelError, type IncomingBatch, localPeer, voiceText } from "./channel";
+import { uploadType } from "./attachments";
+import {
+  type Attachment,
+  type Channel,
+  ChannelError,
+  type IncomingBatch,
+  localPeer,
+  voiceText,
+} from "./channel";
 import { privateAccount } from "./env";
+import { formatReply } from "./format";
 import type { Inbox } from "./inbox";
 import { downloadMedia, type MediaRequest, mediaUrl } from "./media";
 import { paths } from "./paths";
@@ -85,8 +92,34 @@ export async function loginQQ(home: string) {
   }
 }
 
+type Parts = { text: string; files: Omit<Attachment, "messageId">[] };
+
+function parts(
+  content?: string,
+  attachments?: QQBotInboundMessage["attachments"],
+  quoted = false,
+): Parts {
+  const text = [content?.trim()];
+  const files: Parts["files"] = [];
+  for (const a of attachments ?? []) {
+    if (/^(voice$|audio\/)/i.test(a.content_type) || a.voice_wav_url) {
+      const transcript = voiceText(a.asr_refer_text);
+      if (!transcript && !quoted) return { text: "", files: [] };
+      if (transcript) text.push(transcript);
+    } else if (a.url) {
+      files.push({
+        fileId: a.url,
+        name: typeof a.filename === "string" ? a.filename.slice(0, 200) : undefined,
+        size: a.size,
+        photo: a.content_type?.startsWith("image/") ?? false,
+        video: /^video(?:\/|$)/i.test(a.content_type),
+      });
+    }
+  }
+  return { text: text.filter(Boolean).join("\n"), files };
+}
+
 export class QQ implements Channel {
-  private readonly refs = new MemoryRefIndexStore(200);
   private wake?: () => void;
   private failure?: Error;
   constructor(
@@ -99,7 +132,8 @@ export class QQ implements Channel {
     db.exec(`CREATE TABLE IF NOT EXISTS qq(id INTEGER PRIMARY KEY,app TEXT,owner TEXT);
       CREATE TABLE IF NOT EXISTS qq_input(seq INTEGER PRIMARY KEY,remote TEXT UNIQUE NOT NULL,received INTEGER,body TEXT);
       CREATE INDEX IF NOT EXISTS qq_pending ON qq_input(seq) WHERE body IS NOT NULL;
-      CREATE TABLE IF NOT EXISTS qq_reply(message INTEGER PRIMARY KEY,seq INTEGER)`);
+      CREATE TABLE IF NOT EXISTS qq_reply(message INTEGER PRIMARY KEY,seq INTEGER);
+      CREATE TABLE IF NOT EXISTS qq_refs(idx TEXT PRIMARY KEY, content TEXT NOT NULL)`);
     db.run("INSERT OR IGNORE INTO qq VALUES(1,?,?)", [account.appId, account.userOpenid]);
     if (
       !db.query("SELECT 1 FROM qq WHERE app=? AND owner=?").get(account.appId, account.userOpenid)
@@ -121,48 +155,23 @@ export class QQ implements Channel {
       try {
         // Persist before returning to the SDK, even while the consumer is steering a turn.
         const time = Date.parse(m.timestamp);
-        const text = [m.content?.trim() || ""];
-        const files = [];
-        let unsupported = false;
-        for (const a of m.attachments ?? []) {
-          if (/^(voice$|audio\/)/i.test(a.content_type) || a.voice_wav_url) {
-            const transcript = voiceText(a.asr_refer_text);
-            if (!transcript) unsupported = true;
-            text.push(transcript);
-          } else if (/^video\//i.test(a.content_type)) unsupported = true;
-          else
-            files.push({
-              fileId: a.url,
-              name: typeof a.filename === "string" ? a.filename.slice(0, 200) : undefined,
-              size: a.size,
-              photo: a.content_type?.startsWith("image/") ?? false,
-            });
-        }
-        const body = unsupported ? "" : text.filter(Boolean).join("\n");
-        const pushed = m.msgElements?.[0]?.content;
-        const quote = m.refMsgIdx
-          ? typeof pushed === "string" && pushed.trim()
-            ? pushed
-            : this.refs.get(m.refMsgIdx)?.content
-          : undefined;
+        const current = parts(m.content, m.attachments);
+        const quote = m.refMsgIdx ? this.quoted(m.refMsgIdx, m.msgElements?.[0]) : undefined;
+        const files = [...current.files];
+        if (quote && (current.text || files.length))
+          files.push(...quote.files.map((f) => ({ ...f, quoted: true })));
         const { changes } = db.run(
           "INSERT OR IGNORE INTO qq_input(remote,received,body,quote,files) VALUES(?,?,?,?,?)",
           [
             m.messageId,
             Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now(),
-            body,
-            quote?.slice(0, 1501) ?? null,
-            !unsupported && files.length ? JSON.stringify(files) : null,
+            current.text,
+            quote?.text.slice(0, 1501) ?? null,
+            files.length ? JSON.stringify(files) : null,
           ],
         );
         if (changes) {
-          if (body)
-            this.refs.set(m.msgIdx ?? m.messageId, {
-              messageId: m.messageId,
-              senderId: m.author.id,
-              timestamp: m.timestamp,
-              content: body.slice(0, 1501),
-            });
+          this.remember(m.msgIdx ?? m.messageId, current);
           this.wake?.();
         }
       } catch {
@@ -171,6 +180,35 @@ export class QQ implements Channel {
       }
     });
   }
+  private remember(idx: string, { text, files }: Parts) {
+    if (!text && !files.length) return;
+    const db = this.inbox.db;
+    db.run("INSERT OR REPLACE INTO qq_refs(idx,content) VALUES(?,?)", [
+      idx,
+      JSON.stringify({ text: text.slice(0, 1501), files }),
+    ]);
+    db.run(
+      "DELETE FROM qq_refs WHERE rowid <= (SELECT rowid FROM qq_refs ORDER BY rowid DESC LIMIT 1 OFFSET 200)",
+    );
+  }
+
+  private quoted(
+    idx: string,
+    element?: NonNullable<QQBotInboundMessage["msgElements"]>[number],
+  ): Parts {
+    const pushed = parts(element?.content, element?.attachments, true);
+    if (pushed.text && pushed.files.length) return pushed;
+    const row = this.inbox.db
+      .query<{ content: string }, [string]>("SELECT content FROM qq_refs WHERE idx=?")
+      .get(idx);
+    const cached: Parts | undefined = row ? JSON.parse(row.content) : undefined;
+    const files = pushed.files.length ? pushed.files : (cached?.files ?? []);
+    return {
+      text: pushed.text || cached?.text || (files.length ? "[附件]" : "[未找到引用原文]"),
+      files,
+    };
+  }
+
   async connect(signal: AbortSignal) {
     // The SDK resumes transient disconnects. Retry startup/token failures separately.
     while (!signal.aborted) {
@@ -271,8 +309,9 @@ export class QQ implements Channel {
     data: Uint8Array | string,
     signal?: AbortSignal,
     outbox?: number,
+    asDocument = false,
   ) {
-    return this.deliver(peer, name, signal, outbox, data);
+    return this.deliver(peer, name, signal, outbox, { data, asDocument });
   }
 
   async send(
@@ -281,8 +320,9 @@ export class QQ implements Channel {
     _entities?: unknown,
     signal?: AbortSignal,
     outbox?: number,
+    markdown = false,
   ) {
-    return this.deliver(peer, text, signal, outbox);
+    return this.deliver(peer, text, signal, outbox, { markdown });
   }
 
   private async deliver(
@@ -290,7 +330,11 @@ export class QQ implements Channel {
     text: string,
     signal?: AbortSignal,
     outbox?: number,
-    data?: Uint8Array | string,
+    {
+      data,
+      asDocument,
+      markdown,
+    }: { data?: Uint8Array | string; asDocument?: boolean; markdown?: boolean } = {},
   ) {
     if (peer !== localPeer) throw new ChannelError(400);
     if (signal?.aborted) throw new ChannelError(0);
@@ -310,26 +354,37 @@ export class QQ implements Channel {
       };
       let sent: MessageResponse | undefined;
       if (data) {
-        const head =
-          typeof data === "string"
-            ? await Bun.file(data).slice(0, 12).bytes()
-            : data.subarray(0, 12);
         const source =
           typeof data === "string" ? { localPath: data } : { buffer: Buffer.from(data) };
+        const type = asDocument ? undefined : await uploadType(text, data);
         sent = (
-          imageType(Buffer.from(head))
-            ? await this.bot.sendImage(target, source)
-            : await this.bot.sendFile(target, source, { fileName: text })
+          type === "mp4"
+            ? await this.bot.sendVideo(target, source)
+            : type
+              ? await this.bot.sendImage(target, source)
+              : await this.bot.sendFile(target, source, { fileName: text })
         ).message;
+      } else if (markdown) {
+        try {
+          sent = await this.bot.sendMarkdown(target, text);
+        } catch (error) {
+          if (
+            !(error instanceof ApiError) ||
+            ![400, 403].includes(error.httpStatus) ||
+            signal?.aborted
+          )
+            throw error;
+          text = formatReply(text, true).text;
+          sent = await this.bot.sendText(target, text);
+        }
       } else sent = await this.bot.sendText(target, text);
       if (typeof sent?.id !== "string" || !sent.id.trim())
         throw new ChannelError(0, undefined, "missing receipt");
-      this.refs.set(sent.ext_info?.ref_idx ?? sent.id, {
-        messageId: sent.id,
-        senderId: this.account.appId,
-        timestamp: String(sent.timestamp),
-        content: text.slice(0, 1501),
-      });
+      try {
+        this.remember(sent.ext_info?.ref_idx ?? sent.id, { text, files: [] });
+      } catch {
+        console.warn("pia: QQ 引用索引写入失败");
+      }
       return { message_id: `qq:${sent.id}` };
     } catch (e) {
       if (e instanceof ChannelError) throw e;

@@ -190,7 +190,7 @@ test("iLink round trips encrypted media, preserves mixed captions and isolates C
         ],
       });
     if (url.endsWith("/getuploadurl")) {
-      expect(body.media_type).toBe(items.length ? 3 : 1);
+      expect(body.media_type).toBe([1, 3, 2][items.length]);
       expect(body.filesize).toBe(16);
       return Response.json({ upload_param: "ticket" });
     }
@@ -204,16 +204,24 @@ test("iLink round trips encrypted media, preserves mixed captions and isolates C
   const path = join(home, "snapshot");
   writeFileSync(path, "abc");
   await api.sendDocument(localPeer, "a.txt", path, signal);
+  const mp4 = Buffer.from("000000186674797069736f6d", "hex");
+  writeFileSync(path, mp4);
+  await api.sendDocument(localPeer, "movie.mp4", path, signal);
+  expect(items[2]).toMatchObject({ type: 5, video_item: { video_size: 16 } });
   expect(items[0]).toMatchObject({ type: 2, image_item: { mid_size: 16 } });
   expect(items[1]).toMatchObject({ type: 4, file_item: { file_name: "a.txt", len: "3" } });
   await poll();
   await poll();
   const batch = inbox.nextBatch();
   if (!batch || !("text" in batch) || !batch.attachments) throw Error("missing media");
-  expect(batch.attachments).toHaveLength(2);
+  expect(batch.attachments).toHaveLength(3);
   expect(batch.text).not.toContain("private");
   const result = await prepareAttachments(api, home, batch.attachments, true, signal, false);
   expect(result.images[0]?.data).toBe(png.toString("base64"));
+  expect(result.images).toHaveLength(1);
+  expect(result.notes).toContain("视频已保存到磁盘");
+  expect(result.notes).toContain(".mp4");
+  expect(await collect(api.download(batch.attachments[2]?.fileId ?? "", 12, signal))).toEqual(mp4);
   expect(result.notes).toContain("a.txt");
   expect(result.notes).not.toContain("private");
   const disk = await prepareAttachments(api, home, batch.attachments, false, signal);
