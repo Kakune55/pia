@@ -22,8 +22,6 @@ interface Schedule {
   timezone: string | null;
   target: number | null;
   generation: number | null;
-  approval: string | null;
-  expires: number | null;
 }
 
 export function localTime(ms: number) {
@@ -46,7 +44,7 @@ function describe(s: Schedule) {
         : s.kind === "check"
           ? "旧版只读检查"
           : "检查";
-  return `#${s.id} ${label}${s.approval ? "（未启用，待本人确认）" : ""} · ${localTime(s.due)}${repeat}\n${s.body}`;
+  return `#${s.id} ${label} · ${localTime(s.due)}${repeat}\n${s.body}`;
 }
 
 export class Schedules {
@@ -54,9 +52,7 @@ export class Schedules {
   onChange?: () => void;
   delay(now = Date.now()) {
     const due = this.db
-      .query<{ due: number }, []>(
-        "SELECT coalesce(expires,due) AS due FROM schedules ORDER BY 1 LIMIT 1",
-      )
+      .query<{ due: number }, []>("SELECT due FROM schedules ORDER BY due LIMIT 1")
       .get()?.due;
     return due === undefined ? undefined : Math.max(1, Math.min(60000, due - now));
   }
@@ -80,6 +76,14 @@ export class Schedules {
         task INTEGER,state TEXT NOT NULL,PRIMARY KEY(schedule,due)
       );
       CREATE INDEX IF NOT EXISTS runs_task ON schedule_runs(task,state);`);
+      // Keep nullable columns for rollback, but never run an unapproved legacy plan.
+      const retired = this.db
+        .query<Schedule, []>("DELETE FROM schedules WHERE approval IS NOT NULL RETURNING *")
+        .all();
+      for (const plan of retired) {
+        this.record(plan, Date.now(), "expired");
+        inbox.notify(`旧版定时安排 #${plan.id} 未确认，已失效。如仍需要，请重新安排。`);
+      }
     })();
   }
 
@@ -99,7 +103,7 @@ export class Schedules {
     const task = target === undefined ? undefined : this.tasks?.get(target);
     if (task && (!["completed", "waiting"].includes(task.state) || !task.file))
       throw Error("只能定时续做已完成或等待回答的任务。中断或失败需先核查。");
-    // Preserve the original restrictions of pre-upgrade checks and pending approvals.
+    // Preserve the original restrictions of pre-upgrade checks.
     const saved = this.db
       .query<
         Schedule,
@@ -157,17 +161,6 @@ export class Schedules {
     );
   }
 
-  approve(id: number, code: string, now: number) {
-    const { changes } = this.db.run(
-      `UPDATE schedules SET approval=NULL,expires=NULL
-      WHERE id=? AND kind='worker' AND approval=? AND expires>?`,
-      [id, code, now],
-    );
-    if (!changes) return "确认无效、已过期或已处理。请用 /schedules 核对。";
-    this.onChange?.();
-    return `已启用定时安排 #${id}。用 /unschedule ${id} 取消后续触发。`;
-  }
-
   taskState(task: number, state: string) {
     this.db.run(
       "UPDATE schedule_runs SET state=? WHERE task=? AND state IN ('pending','running')",
@@ -194,7 +187,7 @@ export class Schedules {
       failed: "失败",
       skipped: "跳过：上一轮尚未结束或中断待核实",
       blocked: "未启动：需核对原任务或工作目录",
-      expired: "确认过期",
+      expired: "未确认，已失效",
     };
     return (
       rows
@@ -304,19 +297,11 @@ export class Schedules {
   // separate namespace for scheduled checks; Worker IDs are always positive.
   fire(now = Date.now()) {
     const due = this.db
-      .query<Schedule, [number]>(
-        "SELECT * FROM schedules WHERE coalesce(expires,due)<=? ORDER BY due,id",
-      )
+      .query<Schedule, [number]>("SELECT * FROM schedules WHERE due<=? ORDER BY due,id")
       .all(now);
     if (!due.length) return false;
     this.db.transaction(() => {
       for (const s of due) {
-        if (s.approval) {
-          this.db.run("DELETE FROM schedules WHERE id=?", [s.id]);
-          this.record(s, now, "expired");
-          this.inbox.notify(`定时安排 #${s.id} 未在期限内确认，已失效，没有执行。`);
-          continue;
-        }
         if (s.kind === "worker") this.launch(s, now);
         else if (s.kind === "reminder")
           this.inbox.notify(`⏰ 提醒 #${s.id} · ${localTime(s.due)}\n${s.body}`, s);

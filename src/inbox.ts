@@ -241,7 +241,7 @@ export class Inbox {
           continue;
         }
         if (text.startsWith("/")) {
-          const result = this.control(text, !!m.forward_origin, now, replyText, tasks, terminal);
+          const result = this.control(text, replyText, tasks, terminal);
           if (result === "stop") stop = true;
           if (result) continue;
         }
@@ -279,8 +279,6 @@ export class Inbox {
   // Synchronous controls run inside accept's transaction; unknown commands go to Pi.
   private control(
     text: string,
-    forwarded: boolean,
-    now: number,
     replyText: (body: string) => void,
     tasks?: TaskControls,
     terminal?: Terminal,
@@ -305,13 +303,6 @@ export class Inbox {
         [id],
       );
       if (!changes) replyText("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
-    } else if (/^\/approve(?:\s|$)/.test(text)) {
-      const match = /^\/approve ([1-9]\d*) ([0-9a-f]{8})$/.exec(text);
-      replyText(
-        match && !forwarded
-          ? this.schedules.approve(Number(match[1]), String(match[2]), now)
-          : "请本人直接发送授权请求中的完整确认命令。",
-      );
     } else if (/^\/runs(?: [1-9]\d*)?$/.test(text)) {
       replyText(this.schedules.runs(text === "/runs" ? undefined : Number(text.slice(6))));
     } else if (text === "/schedules") {

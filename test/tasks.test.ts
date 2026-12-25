@@ -61,7 +61,7 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function control(text: string, now = 200, owner = 42, forward = false) {
+function control(text: string, now = 200, owner = 42) {
   const id = inbox.offset;
   inbox.accept(
     [
@@ -72,7 +72,6 @@ function control(text: string, now = 200, owner = 42, forward = false) {
           chat: { id: owner, type: "private" },
           from: { id: owner, is_bot: false },
           text,
-          forward_origin: forward ? {} : undefined,
         },
       },
     ],
@@ -84,20 +83,25 @@ function control(text: string, now = 200, owner = 42, forward = false) {
   return output?.body;
 }
 
-test("legacy unapproved work expires; foreign, forwarded and model-like text cannot enable it", async () => {
+test("upgrade retires unapproved schedules once and preserves enabled work", async () => {
   inbox.db.run(`INSERT INTO schedules(request,kind,body,due,period,approval,expires)
-    VALUES ('legacy','worker','review',60000,0,'abcdef12',60000)`);
-  const command = "/approve 1 abcdef12";
-  expect(control(command, 100, 13)).toBeUndefined();
-  expect(control(command, 110, 42, true)).toContain("本人");
-  expect(control(`please ${command}`, 120)).toBeUndefined();
-  expect(control(`${command}0`, 130)).toContain("本人");
+    VALUES ('legacy','worker','review',60000,0,'abcdef12',90000),
+           ('active','worker','enabled',120000,0,NULL,NULL)`);
   await restart();
-  expect(inbox.schedules.list()).toContain("待本人确认");
-  expect(inbox.schedules.fire(60000)).toBe(true);
+  const notice = inbox.nextOutput();
+  expect(notice?.body).toContain("旧版定时安排 #1 未确认，已失效");
+  if (notice) inbox.delivery(notice.id, "sent");
+  expect(inbox.schedules.delay(60000)).toBe(60000);
+  expect(inbox.schedules.fire(60000)).toBe(false);
   expect(tasks.list()).toHaveLength(0);
-  expect(inbox.schedules.runs()).toContain("确认过期");
-  expect(inbox.schedules.list()).toContain("暂无");
+  expect(inbox.schedules.runs()).toContain("未确认，已失效");
+  await restart();
+  expect(inbox.nextOutput()).toBeFalsy();
+  expect(control("/approve 1 abcdef12")).toBeUndefined();
+  expect(inbox.nextBatch(10000)).toMatchObject({ text: expect.stringContaining("/approve") });
+  expect(inbox.schedules.fire(120000)).toBe(true);
+  expect(tasks.list()).toHaveLength(1);
+  expect(inbox.schedules.runs(2)).toContain("排队中");
 });
 
 test("recurring worker coalesces downtime, skips overlaps and retains execution history", async () => {
@@ -107,7 +111,6 @@ test("recurring worker coalesces downtime, skips overlaps and retains execution 
     0,
   );
   expect(inbox.nextOutput()).toBeFalsy();
-  expect(inbox.schedules.list()).not.toContain("待本人确认");
   await restart();
   expect(inbox.schedules.fire(601500)).toBe(true);
   expect(inbox.schedules.fire(601500)).toBe(false);
