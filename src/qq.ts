@@ -160,20 +160,32 @@ export class QQ implements Channel {
         const files = [...current.files];
         if (quote && (current.text || files.length))
           files.push(...quote.files.map((f) => ({ ...f, quoted: true })));
-        const { changes } = db.run(
-          "INSERT OR IGNORE INTO qq_input(remote,received,body,quote,files) VALUES(?,?,?,?,?)",
-          [
+        db.transaction(() => {
+          const row = db.run("INSERT OR IGNORE INTO qq_input(remote,received) VALUES(?,?)", [
             m.messageId,
             Number.isFinite(time) ? Math.min(time, Date.now()) : Date.now(),
-            current.text,
+          ]);
+          if (!row.changes) return;
+          const id = Number(row.lastInsertRowid);
+          const replacement = current.text
+            ? inbox.secrets.capture(
+                id,
+                m.content?.trim() ? m.content : current.text,
+                !quote && !m.attachments?.length,
+              )
+            : undefined;
+          const idx = m.msgIdx ?? m.messageId;
+          if (replacement !== undefined) this.remember(idx, { text: "[临时秘密]", files: [] });
+          else this.remember(idx, current);
+          if (replacement === "") return;
+          db.run("UPDATE qq_input SET body=?,quote=?,files=? WHERE seq=?", [
+            replacement ?? current.text,
             quote?.text.slice(0, 1501) ?? null,
             files.length ? JSON.stringify(files) : null,
-          ],
-        );
-        if (changes) {
-          this.remember(m.msgIdx ?? m.messageId, current);
+            id,
+          ]);
           this.wake?.();
-        }
+        })();
       } catch {
         this.failure = Error("QQ 收件写入失败");
         this.wake?.();
@@ -197,11 +209,11 @@ export class QQ implements Channel {
     element?: NonNullable<QQBotInboundMessage["msgElements"]>[number],
   ): Parts {
     const pushed = parts(element?.content, element?.attachments, true);
-    if (pushed.text && pushed.files.length) return pushed;
     const row = this.inbox.db
       .query<{ content: string }, [string]>("SELECT content FROM qq_refs WHERE idx=?")
       .get(idx);
     const cached: Parts | undefined = row ? JSON.parse(row.content) : undefined;
+    if (cached?.text === "[临时秘密]") return cached;
     const files = pushed.files.length ? pushed.files : (cached?.files ?? []);
     return {
       text: pushed.text || cached?.text || (files.length ? "[附件]" : "[未找到引用原文]"),

@@ -121,6 +121,39 @@ function input(id: string, content: string, owner = "owner", group = false) {
   };
 }
 
+test("QQ intercepts before gateway persistence, duplicate delivery and quote caching", async () => {
+  const value = "fake-qq-secret";
+  const g = gateway(
+    (send) => {
+      send(input("x", value));
+      send(input("x", value));
+      const msg = input("next", "继续");
+      send({ ...msg, d: { ...msg.d, message_scene: { ext: ["ref_msg_idx=x"] } } });
+    },
+    () => Response.error(),
+  );
+  const stop = new AbortController();
+  const api = new QQ(inbox, account, g.bot);
+  inbox.secrets.begin([0]);
+  inbox.secrets.run({ action: "request", name: "TOKEN", reason: "demo" });
+  g.bot.on("message", (_, m) => {
+    if (m.messageId === "next") stop.abort();
+  });
+  try {
+    await api.connect(AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]));
+    expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
+    const batch = await api.poll(0, AbortSignal.timeout(500));
+    if (Array.isArray(batch)) throw Error("missing input");
+    batch.accept((rows) => inbox.accept(rows, 0));
+    const text = JSON.stringify(inbox.nextBatch());
+    expect(text).toContain("已收到 TOKEN 的临时秘密");
+    expect(text).not.toContain(value);
+  } finally {
+    stop.abort();
+    await g.close();
+  }
+});
+
 test("QQ uses voice transcripts without downloading audio and rejects blank transcripts", async () => {
   const g = gateway(
     (send) => {

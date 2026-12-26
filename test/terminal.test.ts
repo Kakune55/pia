@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
 import { scheduleTools } from "../src/schedules";
+import { secretTool } from "../src/secrets";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
 import { Terminal, terminalTools } from "../src/terminal";
@@ -43,6 +44,127 @@ function message(id: number, text: string, owner = 42) {
     },
   };
 }
+
+test("private credential entry, confirmation and selected bash stay out of Pi history and SQLite", async () => {
+  writeFileSync(join(dir, "settings.json"), '{"pia":{"messageDebounce":0}}');
+  const main = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home: dir,
+    role: "assistant",
+    manager: localSession(dir),
+    model: main.getModel(),
+    extensions: [
+      (pi) => pi.registerProvider(main.provider),
+      terminalTools(terminal),
+      secretTool(inbox.secrets),
+    ],
+  });
+  const value = "fake-token.[]$秘密";
+  const name = "PIA_FAKE_SECRET";
+  const stop = new AbortController();
+  const sent: string[] = [];
+  try {
+    await runtime.session.bindExtensions({});
+    const tool = (action: string) =>
+      reply(fauxToolCall("secret", { action, name, reason: "测试" }), { stopReason: "toolUse" });
+    main.setResponses([
+      tool("request"),
+      reply("请发送"),
+      reply("确认吗"),
+      tool("confirm"),
+      reply(fauxToolCall("bash", { command: `printf '%s' "$${name}"`, secrets: [name] }), {
+        stopReason: "toolUse",
+      }),
+      reply("完成"),
+    ]);
+    inbox.accept([message(1, "run")], 0);
+    let next = Promise.withResolvers<ReturnType<typeof message>[]>();
+    await runChannel(
+      {
+        async poll(_, signal) {
+          const batch = next;
+          signal.addEventListener("abort", () => batch.resolve([]), { once: true });
+          const rows = await batch.promise;
+          next = Promise.withResolvers<ReturnType<typeof message>[]>();
+          return rows;
+        },
+        async send(_, text) {
+          sent.push(text);
+          if (sent.length === 3) stop.abort();
+          else {
+            const id = sent.length + 1;
+            setTimeout(() => next.resolve([message(id, id === 2 ? value : "对")]), 10);
+          }
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]),
+      undefined,
+      terminal,
+    );
+    expect(sent).toEqual(["请发送", "确认吗", "完成"]);
+    expect(terminal.read(1).output).toBe("[REDACTED]");
+    expect(JSON.stringify(runtime.session.messages)).not.toContain(value);
+    expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
+  } finally {
+    stop.abort();
+    await runtime.dispose();
+  }
+}, 10000);
+
+test("only owner text is captured; quoted secrets and pending state stay out of reopened inbox", async () => {
+  const s = inbox.secrets;
+  const value = "fake-restart-token";
+  s.begin([0]);
+  s.run({ action: "request", name: "TOKEN", reason: "demo" });
+  const quote = message(4, "对");
+  inbox.accept(
+    [
+      message(1, "other", 7),
+      message(2, value),
+      message(2, value),
+      { ...quote, message: { ...quote.message, reply_to_message: { message_id: 2, text: value } } },
+    ],
+    0,
+  );
+  expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
+  expect(s.run({ action: "list" })).toMatchObject([{ state: "confirm" }]);
+  await terminal.close();
+  inbox.close();
+  setup();
+  expect(inbox.secrets.run({ action: "list" })).toEqual([]);
+  expect(JSON.stringify(inbox.nextBatch())).not.toContain(value);
+});
+
+test("live and persisted command output redact split values even after replacement", async () => {
+  const s = inbox.secrets;
+  const name = "PIA_FAKE_SECRET";
+  const request = { action: "request", name, reason: "demo" };
+  s.begin([1]);
+  s.run(request);
+  s.capture(2, "abcdef123");
+  s.begin([2]);
+  s.finish(1);
+  s.delivered(1);
+  s.capture(3, "好");
+  s.begin([3]);
+  s.run({ action: "confirm", name });
+  await terminal.start("no", { command: 'printf "%s" "$PIA_FAKE_SECRET"' });
+  expect(terminal.read(1).output).toBe("");
+  await terminal.start("yes", {
+    command: `printf "%s" "\${PIA_FAKE_SECRET:0:5}"; sleep .6; printf "%s" "\${PIA_FAKE_SECRET:5}" >&2`,
+    secrets: [name],
+  });
+  expect(terminal.read(2).output).toBe("");
+  s.run(request);
+  expect(() => s.environment([name])).toThrow();
+  await event.promise;
+  expect(terminal.read(2).output).toBe("[REDACTED]");
+  expect(inbox.claimReports()[0]?.body).toContain("[REDACTED]");
+});
 
 test("unverified installation never asks for a restart based on command output", async () => {
   await terminal.close();

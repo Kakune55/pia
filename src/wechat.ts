@@ -354,6 +354,7 @@ export class Wechat implements Channel {
                 chat: { id: localPeer, type: "private" },
                 from: { id: localPeer, is_bot: false },
                 text: text.join("\n"),
+                indirect: parts.some((p) => p.type !== 1 || !!p.ref_msg),
                 files: files.length ? files : undefined,
                 quote: typeof quote === "string" ? { text: quote } : undefined,
               },

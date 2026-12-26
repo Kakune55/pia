@@ -1,4 +1,10 @@
-import { createLocalBashOperations, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { delimiter, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import {
+  createLocalBashOperations,
+  type ExtensionFactory,
+  getAgentDir,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Inbox } from "./inbox";
 import { localTime } from "./schedules";
@@ -23,6 +29,34 @@ interface Run {
   background: boolean;
 }
 const limit = 32 * 1024;
+
+// Hold back possible partial matches, including split UTF-8 characters.
+function redactor(values: string[]) {
+  const decoder = new StringDecoder();
+  const sorted = values.sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(
+    sorted.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
+    "g",
+  );
+  const keep = (sorted[0]?.length ?? 1) - 1;
+  let pending = "";
+  return (chunk?: Buffer) => {
+    pending += chunk ? decoder.write(chunk) : decoder.end();
+    let end = chunk ? Math.max(0, pending.length - keep) : pending.length;
+    let start = 0;
+    let output = "";
+    for (const match of pending.matchAll(pattern)) {
+      if (match.index >= end) break;
+      output += `${pending.slice(start, match.index)}[REDACTED]`;
+      start = match.index + match[0].length;
+    }
+    end = Math.max(start, end);
+    if (chunk && /[\uD800-\uDBFF]/.test(pending.charAt(end - 1))) end--;
+    output += pending.slice(start, end);
+    pending = pending.slice(end);
+    return Buffer.from(output);
+  };
+}
 function elapsed({ started, ended, state }: Pick<Job, "started" | "ended" | "state">) {
   const until = ended ?? (state === "running" ? Date.now() : null);
   return started === null || until === null
@@ -161,7 +195,13 @@ export class Terminal {
 
   async start(
     key: string,
-    args: { command: string; title?: string; timeout?: number; background?: boolean },
+    args: {
+      command: string;
+      title?: string;
+      timeout?: number;
+      background?: boolean;
+      secrets?: string[];
+    },
     signal?: AbortSignal,
   ) {
     if (this.closing || signal?.aborted) throw Error("命令已取消。");
@@ -171,6 +211,10 @@ export class Terminal {
     if (existing) return this.read(existing.id);
     if (this.active.size >= 4)
       throw Error("最多同时运行 4 条命令，请等待完成或先停止不需要的命令。");
+    const selected = args.secrets?.length
+      ? this.inbox.secrets.environment(args.secrets)
+      : undefined;
+    const redact = selected ? redactor(Object.values(selected)) : undefined;
     const title = args.title?.trim() || "Shell 命令";
     const started = Date.now();
     const { lastInsertRowid } = this.db.run(
@@ -200,18 +244,28 @@ export class Terminal {
     run.done = (async () => {
       let state: State = "failed";
       let code: number | null = null;
+      const append = (chunk: Buffer) => {
+        const size = run.tail.length + chunk.length;
+        if (size > limit) run.truncated = true;
+        run.tail =
+          chunk.length >= limit
+            ? Buffer.from(chunk.subarray(-limit))
+            : Buffer.concat([run.tail.subarray(Math.max(0, size - limit)), chunk]);
+      };
       try {
         const result = await this.shell.exec(args.command, this.cwd, {
+          env: selected
+            ? {
+                ...process.env,
+                PATH: [join(getAgentDir(), "bin"), process.env.PATH]
+                  .filter(Boolean)
+                  .join(delimiter),
+                ...selected,
+              }
+            : undefined,
           signal: run.controller.signal,
           timeout: args.timeout ?? 1800,
-          onData: (chunk) => {
-            const size = run.tail.length + chunk.length;
-            if (size > limit) run.truncated = true;
-            run.tail =
-              chunk.length >= limit
-                ? Buffer.from(chunk.subarray(-limit))
-                : Buffer.concat([run.tail.subarray(Math.max(0, size - limit)), chunk]);
-          },
+          onData: (chunk) => append(redact ? redact(chunk) : chunk),
         });
         code = result.exitCode;
         state = code === 0 ? "completed" : "failed";
@@ -219,6 +273,7 @@ export class Terminal {
         if (run.controller.signal.aborted) state = this.closing ? "interrupted" : "cancelled";
         else if (error instanceof Error && error.message.startsWith("timeout:")) state = "timeout";
       } finally {
+        if (redact) append(redact());
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
       }
@@ -274,6 +329,11 @@ export function terminalTools(terminal: Terminal): ExtensionFactory {
         "运行一条非交互 Bash 命令。300 毫秒内返回结果，否则转后台并返回命令编号，退出后自动回报。不要轮询、重复启动或另开 sleep 等它。timeout 单位秒，默认 1800。title 简短说明目的，不含密钥。",
       parameters: Type.Object({
         command: Type.String({ minLength: 1 }),
+        secrets: Type.Optional(
+          Type.Array(Type.String(), {
+            description: "仅给本条命令注入已确认的临时环境变量，填写变量名。",
+          }),
+        ),
         title: Type.Optional(Type.String({ maxLength: 100 })),
         timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 86400 })),
       }),

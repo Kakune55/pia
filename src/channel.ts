@@ -25,6 +25,7 @@ export interface Update {
   message?: {
     message_id: number;
     forward_origin?: unknown;
+    indirect?: boolean;
     chat: { id: number; type: string };
     from?: { id: number; is_bot: boolean };
     text?: string;

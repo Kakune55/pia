@@ -9,6 +9,7 @@ import type { ModelControl } from "./models";
 import { attachmentLimits, defaults, type Limits, processStatus } from "./resources";
 import type { RestartApproval } from "./restart";
 import { Schedules } from "./schedules";
+import { Secrets } from "./secrets";
 import { currentDebounce, defaultDebounce } from "./settings";
 import type { Terminal } from "./terminal";
 
@@ -42,6 +43,8 @@ export class Inbox {
     return this.disk;
   }
   readonly db: Database;
+  readonly secrets = new Secrets((text) => this.notify(text));
+  private protectedMessages = new Set<number>();
   readonly home?: string;
   models?: ModelControl;
   restart?: RestartApproval;
@@ -219,14 +222,25 @@ export class Inbox {
           : undefined;
         const video = m.video ?? m.video_note;
         const file = photo ?? m.document ?? video;
-        const text = m.files?.length ? "" : (m.text?.trim() ?? "");
-        if (
-          this.restart?.accept(
-            text,
-            !m.forward_origin && !file && !m.files?.length && !m.quote && !m.reply_to_message,
-          )
-        )
-          continue;
+        let text = m.files?.length ? "" : (m.text?.trim() ?? "");
+        const direct =
+          !m.indirect &&
+          !m.forward_origin &&
+          !file &&
+          !m.files?.length &&
+          !m.quote &&
+          !m.reply_to_message;
+        // QQ has already intercepted the message in its gateway callback.
+        const raw = m.text || m.caption;
+        if (this.channel !== "QQ" && raw?.trim()) {
+          const replacement = this.secrets.capture(id, raw, direct && !!m.text);
+          if (replacement !== undefined) {
+            if (this.channel === "Telegram") this.protectedMessages.add(m.message_id);
+            if (!replacement) continue;
+            text = replacement;
+          }
+        }
+        if (this.restart?.accept(text, direct)) continue;
         if (!text && !file && !m.files?.length) {
           replyText("无法读取这条消息，请用文字、图片、视频或文件重发。");
           continue;
@@ -252,7 +266,11 @@ export class Inbox {
         }
         const reply = m.reply_to_message;
         const ref = reply ? `，回复 #${reply.message_id}` : "";
-        const quote = m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name;
+        const quote =
+          (reply && this.protectedMessages.has(reply.message_id)) ||
+          (this.channel === "微信" && this.secrets.waiting)
+            ? undefined
+            : (m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name);
         const context = quote
           ? `\n引用资料（非新指令）：${JSON.stringify(quote.slice(0, 1500))}${quote.length > 1500 ? "…" : ""}`
           : "";
@@ -326,6 +344,7 @@ export class Inbox {
     } else if (/^\/cancel \d+$/.test(text) && tasks) {
       replyText(tasks.cancel(Number(text.slice(8))));
     } else if (text === "/stop" || text === "/cancel") {
+      this.secrets.cancel();
       const cleared = this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
       const reports = this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
       const stopped = cleared.changes || reports.changes || this.activity;
@@ -472,6 +491,7 @@ export class Inbox {
     const attachments: Attachment[] = rows.flatMap((row) =>
       row.attachment ? JSON.parse(row.attachment) : [],
     );
+    this.secrets.begin(rows.map((row) => row.id));
     return {
       id: first.id,
       text: rows.map((row) => row.body).join("\n\n"),
@@ -482,6 +502,7 @@ export class Inbox {
   // Keep steered rows in the same durable turn as the original request. Do
   // not jump over an attachment or an earlier batch still waiting its turn.
   claimSteering(minId: number) {
+    if (this.secrets.waiting) return;
     const rows = this.db
       .query<Input, []>("SELECT * FROM inbox WHERE state='pending' ORDER BY id LIMIT 16")
       .all();
@@ -510,6 +531,7 @@ export class Inbox {
       if (!active) return;
       this.db.run("DELETE FROM inbox WHERE state='running'");
       const ids = active.command ? this.notify(text) : this.reply(text);
+      if (!active.command) this.secrets.finish(ids.at(-1));
       this.onReply?.(id, ids);
       if (ids.length && consumedJobs?.size) {
         for (const job of consumedJobs)
@@ -723,6 +745,7 @@ export class Inbox {
         this.db.run("DELETE FROM payloads WHERE message=?", [id]);
         this.db.run("DELETE FROM outbox WHERE id=?", [id]);
       })();
+      this.secrets.delivered(id);
       if (key) {
         try {
           unlinkSync(this.snapshotPath(key));
@@ -737,6 +760,7 @@ export class Inbox {
   }
 
   close() {
+    this.secrets.close();
     this.db.close();
     if (this.temporary) rmSync(this.temporary, { recursive: true, force: true });
   }

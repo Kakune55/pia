@@ -25,6 +25,7 @@ import { QQ, qqAccount } from "./qq";
 import { LowSpace } from "./resources";
 import { Restarts } from "./restart";
 import { localTime, scheduleTools } from "./schedules";
+import { secretTool } from "./secrets";
 import { openRuntime, prepareHome } from "./session";
 import { disabledChannels } from "./settings";
 import { assistantTools } from "./task-tools";
@@ -308,6 +309,7 @@ export async function runChannel(
   let download: AbortController | undefined;
   let compacting: AbortController | undefined;
   function cancelTurn() {
+    inbox.secrets.finish();
     progress?.finish([]);
     progress = undefined;
     compacting?.abort();
@@ -748,6 +750,7 @@ export async function serve(home: string, signal: AbortSignal) {
           scheduleTools(inbox.schedules),
           ...(events ? [eventTools(events)] : []),
           terminalTools(terminal),
+          secretTool(inbox.secrets),
           deliveryTools(inbox, cwd),
         ],
       });

@@ -45,6 +45,29 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+test("WeChat captures only direct private text once, before storage", async () => {
+  const value = "fake-wechat-secret";
+  const plain = {
+    ...message,
+    message_id: "345",
+    item_list: [{ type: 1, text_item: { text: value } }],
+  };
+  const voice = {
+    ...message,
+    message_id: "234",
+    item_list: [{ type: 3, voice_item: { text: "yes" } }],
+  };
+  const api = new Wechat(inbox, account, async () =>
+    Response.json({ ret: 0, msgs: [message, voice, plain, plain], get_updates_buf: "ok" }),
+  );
+  inbox.secrets.begin([0]);
+  inbox.secrets.run({ action: "request", name: "TOKEN", reason: "demo" });
+  (await api.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
+  expect(JSON.stringify(inbox.nextBatch())).toContain("已收到 TOKEN 的临时秘密");
+  expect(inbox.secrets.run({ action: "list" })).toMatchObject([{ state: "confirm" }]);
+});
+
 test("QR pairing uses the verified scanner and rejects untrusted credential destinations", async () => {
   const confirmed = {
     status: "confirmed",
