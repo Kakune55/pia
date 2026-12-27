@@ -23,6 +23,7 @@ type Input = {
 type Output = { id: number; body: string; markdown: number };
 export type Report = { id: number; taskId: number; body: string };
 interface TaskControls {
+  wakes?: { summary(): string; cancel(id: number): string };
   runningCount?(): number;
   summary(query?: string): string;
   history?: { describe(id: number): string };
@@ -169,7 +170,7 @@ export class Inbox {
     }
   }
 
-  modelPreference(role: "assistant" | "worker") {
+  modelPreference(role: "assistant" | "worker" | "wake") {
     return this.db
       .query<{ model: string; thinking: string | null }, [string]>(
         "SELECT model,thinking FROM model_preferences WHERE role=?",
@@ -177,7 +178,7 @@ export class Inbox {
       .get(role);
   }
 
-  saveModel(role: "assistant" | "worker", model: string | null, thinking?: string) {
+  saveModel(role: "assistant" | "worker" | "wake", model: string | null, thinking?: string) {
     if (model === null) this.db.run("DELETE FROM model_preferences WHERE role=?", [role]);
     else
       this.db.run("INSERT OR REPLACE INTO model_preferences VALUES(?,?,?)", [
@@ -329,6 +330,10 @@ export class Inbox {
       if (!changes) replyText("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
     } else if (/^\/runs(?: [1-9]\d*)?$/.test(text)) {
       replyText(this.schedules.runs(text === "/runs" ? undefined : Number(text.slice(6))));
+    } else if (text === "/wakes" && tasks?.wakes) {
+      replyText(tasks.wakes.summary());
+    } else if (/^\/unwake [1-9]\d*$/.test(text) && tasks?.wakes) {
+      replyText(tasks.wakes.cancel(Number(text.slice(8))));
     } else if (text === "/schedules") {
       replyText(this.schedules.list());
     } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
@@ -361,7 +366,7 @@ export class Inbox {
       );
     } else if (text === "/start" || text === "/help") {
       replyText(
-        "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
+        "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n/wakes 查看自主唤醒 · /unwake 2 取消唤醒\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
       );
     } else return;
     return "handled";

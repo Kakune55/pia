@@ -2,19 +2,21 @@ function __pia_candidates
     set -l args (commandline -opc)
     set -e args[1]
     if not count $args >/dev/null
-        string split ' ' 'setup update uninstall serve reload model mcp channel mail debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+        string split ' ' 'setup update uninstall serve reload model mcp channel mail wake debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules wakes runs outbox events event-history --help --version -p'
         return
     end
     switch "$args[1]"
         case mail
             test (count $args) -eq 1; and printf '%s\n' setup status test remove
+        case wake
+            test (count $args) -eq 1; and printf '%s\n' status on off
         case debounce
             test (count $args) -eq 1; and printf '%s\n' reset --help
         case clean
             test (count $args) -eq 1; and echo --dry-run
         case usage
             if test "$args[-1]" = --role
-                printf '%s\n' assistant worker
+                printf '%s\n' assistant worker wake
             else
                 printf '%s\n' today yesterday week month 7d 30d all --role --model --json --help
             end
@@ -38,9 +40,9 @@ function __pia_candidates
                 case 2
                     switch "$args[2]"
                         case telegram
-                            printf '%s\n' login enable disable unbind status mcp-tools tasks jobs schedules runs outbox events event-history
+                            printf '%s\n' login enable disable unbind status mcp-tools tasks jobs schedules wakes runs outbox events event-history
                         case qq wechat
-                            printf '%s\n' login enable disable unbind status mcp-tools tasks jobs schedules runs outbox
+                            printf '%s\n' login enable disable unbind status mcp-tools tasks jobs schedules wakes runs outbox
                     end
             end
         case mcp
@@ -62,7 +64,7 @@ function __pia_candidates
                     printf '%s\n' telegram qq wechat
                     return
                 case --role
-                    printf '%s\n' assistant worker
+                    printf '%s\n' assistant worker wake
                     return
             end
             set -l rest $args[3..]
@@ -81,6 +83,7 @@ function __pia_candidates
                         command pia __complete custom-models 2>/dev/null
                     case use default
                         contains -- worker $args; and echo auto
+                        contains -- wake $args; and echo auto
                         command pia __complete models 2>/dev/null
                     case thinking
                         printf '%s\n' off minimal low medium high xhigh

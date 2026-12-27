@@ -4,6 +4,25 @@ import { applyEdits, modify, type ParseError, parse } from "jsonc-parser";
 import { type ChannelName, channelNames } from "./channel";
 
 export const debounceHelp = "pia debounce [秒数 | reset]  # 所有聊天渠道，默认 5 秒";
+export const wakeHelp = "pia wake [status | on | off]  # 所有渠道的自主唤醒，默认开启";
+
+export function wakeEnabled(home: string) {
+  const value = piaSettings(home).wake;
+  return value === undefined || value === true;
+}
+
+export function wakeCommand(home: string, args: string[]) {
+  const [action = "status"] = args;
+  if (action === "--help") return wakeHelp;
+  if (args.length > 1 || !["on", "off", "status"].includes(action)) throw Error(wakeHelp);
+  if (action !== "status") {
+    const { file, raw } = readSettings(home);
+    save(file, raw, edit(raw, ["pia", "wake"], action === "on"));
+  }
+  return wakeEnabled(home)
+    ? "自主唤醒已开启，按需调用模型。"
+    : "自主唤醒已关闭，待执行项暂停，已开始的检查不受影响。";
+}
 
 function rawSettings(file: string) {
   try {

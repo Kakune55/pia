@@ -5,11 +5,11 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type Filter, range, type UsageReport } from "./usage-index";
 
-export const usageHelp = `pia usage [all|today|yesterday|week|month|7d|30d|YYYY-MM|YYYY-MM-DD] [--role assistant|worker] [--model 供应商/模型] [--json]`;
+export const usageHelp = `pia usage [all|today|yesterday|week|month|7d|30d|YYYY-MM|YYYY-MM-DD] [--role assistant|worker|wake] [--model 供应商/模型] [--json]`;
 
 export function globalUsage(home: string, filter: Filter = {}, signal?: AbortSignal) {
   range(filter.period);
-  if (filter.role && !["assistant", "worker"].includes(filter.role)) throw Error(usageHelp);
+  if (filter.role && !["assistant", "worker", "wake"].includes(filter.role)) throw Error(usageHelp);
   signal?.throwIfAborted();
   mkdirSync(home, { recursive: true, mode: 0o700 });
   return new Promise<UsageReport>((resolve, reject) => {
@@ -44,6 +44,7 @@ export function usageText(report: UsageReport, chat = false) {
   const labels: Record<string, string> = {
     assistant: "主助理",
     worker: "Worker",
+    wake: "Wake",
     local: "本地会话",
     cli: "单次命令",
     workers: "Worker",
@@ -75,6 +76,7 @@ export function usageText(report: UsageReport, chat = false) {
   if (!chat && !role) {
     section("主助理各模型", report.modelsByRole.assistant);
     section("Worker 各模型", report.modelsByRole.worker);
+    section("Wake 各模型", report.modelsByRole.wake);
   }
   section("来源", report.sources);
   section(
@@ -108,7 +110,7 @@ export async function usageCommand(
     if (
       parsed.positionals.length > 1 ||
       (chat && json) ||
-      (role !== undefined && !["assistant", "worker"].includes(role)) ||
+      (role !== undefined && !["assistant", "worker", "wake"].includes(role)) ||
       (model !== undefined && (!model || /[\p{Cc}]/u.test(model)))
     )
       throw Error();
@@ -131,7 +133,7 @@ export function usageTool(home: string): ExtensionFactory {
       name: "usage_report",
       label: "全局用量",
       description:
-        "查询 pia 已保存会话的 Token 和参考费用，按主助理、Worker、模型、来源、类型和日期拆分。只返回汇总，非账单。reasoning 属于输出；各分类是同一总数的不同拆分。仅用户询问用量时使用。",
+        "查询 pia 的 Token 和参考费用，按主助理、Worker、Wake、模型、来源、类型和日期拆分。只返回汇总，非账单。reasoning 属于输出；各分类是同一总数的不同拆分。仅用户询问用量时使用。",
       parameters: Type.Object({
         period: Type.Optional(
           Type.String({
@@ -139,7 +141,9 @@ export function usageTool(home: string): ExtensionFactory {
               "all（默认）、today、yesterday、week（本周）、month（本月）、7d、30d、YYYY-MM 或 YYYY-MM-DD",
           }),
         ),
-        role: Type.Optional(Type.Union([Type.Literal("assistant"), Type.Literal("worker")])),
+        role: Type.Optional(
+          Type.Union([Type.Literal("assistant"), Type.Literal("worker"), Type.Literal("wake")]),
+        ),
         model: Type.Optional(
           Type.String({
             minLength: 1,

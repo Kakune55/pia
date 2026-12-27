@@ -20,7 +20,7 @@ const key = (m: Model) => `${m.provider}/${m.id}`;
 const missing =
   "未找到可用模型。请用 /model list 查看完整 ID，并在终端检查 /login 和 models.json。";
 const help =
-  "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | worker auto]，/thinking [等级]";
+  "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | wake 供应商/模型 | worker auto | wake auto]，/thinking [等级]";
 const channelOption = `[--channel ${channelNames.join("|")}]`;
 export const modelUsage = `  pia model                     # 交互管理；use、default、refresh 可省略目标搜索选择
   pia model add
@@ -31,9 +31,9 @@ export const modelUsage = `  pia model                     # 交互管理；use�
   pia model refresh <供应商>
   pia model default <供应商/模型>
   pia model status ${channelOption}
-  pia model use <供应商/模型> [--role assistant|worker] ${channelOption}
+  pia model use <供应商/模型> [--role assistant|worker|wake] ${channelOption}
   pia model thinking [等级] ${channelOption}
-  Worker 可用 auto 恢复默认。状态按渠道显示，多渠道切换请指定 --channel。`;
+  Worker 用 auto 恢复默认，Wake 用 auto 跟随 Worker。多渠道切换请指定 --channel。`;
 
 function matchesModel(m: Model, search: string) {
   const term = search.toLowerCase();
@@ -179,6 +179,7 @@ export type ModelResult = {
   levels?: string[];
   current?: string;
   worker?: string;
+  wake?: string;
 };
 const ok = (text: string) => ({ ok: true, text });
 const fail = (text: string) => ({ ok: false, text });
@@ -261,6 +262,7 @@ export class ModelControl {
       workerDefault:
         this.inbox.modelPreference("worker")?.model ??
         (provider && model ? `${provider}/${model}` : "auto"),
+      wakeDefault: this.inbox.modelPreference("wake")?.model ?? "跟随 Worker",
       ...usage(s),
       modelCount: matches?.length,
       models: matches?.slice(0, 20).map((m) => ({
@@ -340,7 +342,12 @@ export class ModelControl {
         current: s.thinkingLevel,
       };
     }
-    if (cmd !== "/model" || (value && arg !== "worker" && arg !== "list")) return fail(help);
+    if (cmd !== "/model" || (value && arg !== "worker" && arg !== "wake" && arg !== "list"))
+      return fail(help);
+    if (arg === "wake" && value === "auto") {
+      this.inbox.saveModel("wake", null);
+      return ok("新 Wake 已恢复跟随 Worker 模型。");
+    }
     if (arg === "worker" && value === "auto") {
       this.inbox.saveModel("worker", null);
       return ok("新 Worker 已恢复使用 Pi 默认模型。正在运行和续做的任务不变。");
@@ -361,19 +368,24 @@ export class ModelControl {
         settings.getDefaultProvider() && settings.getDefaultModel()
           ? `${settings.getDefaultProvider()}/${settings.getDefaultModel()}`
           : "Pi 自动选择";
-      const status = `${this.inbox.channel} 主助理：${s.model ? key(s.model) : "未选择"} · 思考 ${s.thinkingLevel}\n新 Worker：${this.inbox.modelPreference("worker")?.model ?? "跟随默认"}\n新会话默认：${def}`;
+      const status = `${this.inbox.channel} 主助理：${s.model ? key(s.model) : "未选择"} · 思考 ${s.thinkingLevel}\n新 Worker：${this.inbox.modelPreference("worker")?.model ?? "跟随默认"}\nWake：${this.inbox.modelPreference("wake")?.model ?? "跟随 Worker"}\n新会话默认：${def}`;
       if (arg === "status")
         return {
           ...ok(status),
           current: s.model && key(s.model),
           worker: this.inbox.modelPreference("worker")?.model ?? "auto",
+          wake: this.inbox.modelPreference("wake")?.model ?? "auto",
         };
       return ok(`${status}\n${list(s.modelRuntime, value, 20)}\n${help}`);
     }
-    const id = arg === "worker" ? value : arg;
+    const id = arg === "worker" || arg === "wake" ? value : arg;
     if (!id) return fail(help);
     const model = resolve(s.modelRuntime, id);
     if (!model) return fail(missing);
+    if (arg === "wake") {
+      this.inbox.saveModel("wake", key(model));
+      return ok(`${this.inbox.channel} 新 Wake：${key(model)}。`);
+    }
     if (arg === "worker") {
       this.inbox.saveModel("worker", key(model));
       return ok(`${this.inbox.channel} 新 Worker：${key(model)}。正在运行和续做的任务不变。`);

@@ -18,6 +18,7 @@ export function paths(home: string, v2 = modern(home)) {
     database: (name: ChannelName, id?: number) =>
       join(channel(name), name === "telegram" ? `telegram-${id}.sqlite` : `${name}.sqlite`),
     print: join(state, "usage-cli.jsonl"),
+    wakeUsage: join(state, "usage-wake.jsonl"),
     check: join(state, "update-check.json"),
     index: join(home, v2 ? "cache/usage-index.sqlite" : "usage-index.sqlite"),
     tool,

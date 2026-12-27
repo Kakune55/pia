@@ -20,14 +20,16 @@ flowchart TD
         T -->|"中途消息、结果摘要、待决问题、失败通知"| A
         T <--> W1["Worker A · 任务 Pi Session"]
         T <--> W2["Worker B · 任务 Pi Session"]
-        Wake["定时、外部事件、主动检查"] -->|"触发或唤醒工作"| T
+        Trigger["定时、外部事件"] -->|"触发任务"| T
+        A -->|"一次性便签"| Wake["Wake · 临时 Pi Session"]
+        Wake -->|"按需汇报"| A
         A <--> M["长期记忆"]
         T <--> S["任务记录"]
     end
     Debug["调试入口 · TUI 或 WebUI"] -.->|"查看会话与执行事件"| Host
 ```
 
-图中的模块表示职责边界。Assistant 和 Worker 都使用 Pi 的 `AgentSession`，共享部署环境，分别维护自己的模型上下文。
+图中的模块表示职责边界。Assistant、Worker 和 Wake 都使用 Pi 的 `AgentSession`，共享部署环境，分别维护自己的模型上下文。Wake 与 Worker 共享渠道并发上限，优先启动排队的 Worker。Wake 使用内存会话，按次读取便签和共享上下文，只有主助理可委派 Worker。
 
 ## 2. Pi 与 pia 的职责
 

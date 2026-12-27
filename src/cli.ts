@@ -28,9 +28,9 @@ import { pending } from "./paths";
 import { storage, version } from "./resources";
 import { serve } from "./serve";
 import { localSession, openRuntime, prepareHome } from "./session";
-import { applyProxy, debounceCommand, debounceHelp } from "./settings";
+import { applyProxy, debounceCommand, debounceHelp, wakeCommand, wakeHelp } from "./settings";
 import { usageCommand, usageHelp } from "./usage";
-import { savePrintUsage } from "./usage-index";
+import { saveSessionUsage } from "./usage-index";
 
 const args = Bun.argv.slice(2);
 const interactive = process.stdin.isTTY && process.stdout.isTTY;
@@ -78,7 +78,7 @@ try {
   else if (
     sessionCommand ||
     (action === "mail" && args[1] !== "--help") ||
-    (action === "debounce" && args[1] !== "--help") ||
+    ((action === "debounce" || action === "wake") && args[1] !== "--help") ||
     (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
   ) {
     acquire(true);
@@ -130,7 +130,7 @@ async function modelCLI(args: string[]) {
   if (
     extra.length ||
     (id !== undefined && (!id.trim() || (action !== "list" && /\s/.test(id)))) ||
-    (role !== undefined && (action !== "use" || !["assistant", "worker"].includes(role)))
+    (role !== undefined && (action !== "use" || !["assistant", "worker", "wake"].includes(role)))
   )
     return usage;
   if (channel !== undefined && !isChannelName(channel)) return usage;
@@ -149,8 +149,9 @@ async function modelCLI(args: string[]) {
     return catalog(home, action, id);
   }
   let command: string;
-  if (action === "use" && id && (id.includes("/") || (role === "worker" && id === "auto")))
-    command = `/model ${role === "worker" ? "worker " : ""}${id}`;
+  const background = role === "worker" || role === "wake";
+  if (action === "use" && id && (id.includes("/") || (background && id === "auto")))
+    command = `/model ${background ? `${role} ` : ""}${id}`;
   else if (action === "status" && !id) command = "/model status";
   else if (action === "thinking") command = id ? `/thinking ${id}` : "/thinking";
   else return usage;
@@ -296,9 +297,9 @@ if (sessionCommand && process.env.PIA_NO_MCP !== "1") {
 }
 if (action === "--version") {
   console.log(`pia ${version}`);
-} else if (action === "debounce") {
+} else if (action === "wake" || action === "debounce") {
   try {
-    console.log(debounceCommand(home, args.slice(1)));
+    console.log((action === "wake" ? wakeCommand : debounceCommand)(home, args.slice(1)));
   } catch (error) {
     console.error(error instanceof Error ? error.message : debounceHelp);
     process.exitCode = 1;
@@ -456,7 +457,7 @@ if (action === "--version") {
     process.exitCode = 1;
   } finally {
     try {
-      savePrintUsage(home, runtime.session.sessionManager.getEntries());
+      saveSessionUsage(home, runtime.session.sessionManager.getEntries(), "cli");
     } catch {
       console.warn("pia: 无法保存本次用量。");
     }
@@ -485,6 +486,7 @@ if (action === "--version") {
 ${channelUsage}
   pia mail setup | status | test | remove
   ${debounceHelp}
+  ${wakeHelp}
 
 模型与工具
 ${modelUsage}

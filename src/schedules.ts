@@ -281,7 +281,8 @@ export class Schedules {
   }
 
   cancel(id: number) {
-    if (!Number.isSafeInteger(id) || id <= 0 || id === Number.MAX_SAFE_INTEGER)
+    // The three most negative safe report IDs belong to events, updates and Wake.
+    if (!Number.isSafeInteger(id) || id <= 0 || id >= Number.MAX_SAFE_INTEGER - 2)
       return "无效的定时安排编号。";
     return this.db.transaction(() => {
       const removed = this.db.run("DELETE FROM schedules WHERE id=?", [id]);

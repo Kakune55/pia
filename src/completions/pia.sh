@@ -4,16 +4,17 @@ _pia_candidates() {
   local cur=$1
   shift
   if (( $# == 0 )); then
-    echo 'setup update uninstall serve reload model mcp channel mail debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+    echo 'setup update uninstall serve reload model mcp channel mail wake debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules wakes runs outbox events event-history --help --version -p'
     return
   fi
   case "$1" in
     debounce) if (( $# == 1 )); then echo 'reset --help'; fi ;;
     clean) if (( $# == 1 )); then echo --dry-run; fi ;;
-    usage) if [[ ${*##* } == --role ]]; then echo 'assistant worker'; else echo 'today yesterday week month 7d 30d all --role --model --json --help'; fi ;;
+    usage) if [[ ${*##* } == --role ]]; then echo 'assistant worker wake'; else echo 'today yesterday week month 7d 30d all --role --model --json --help'; fi ;;
     update) if (( $# == 1 )); then echo --check; fi ;;
     completion) if (( $# == 1 )); then echo 'bash zsh fish'; fi ;;
     mail) if (( $# == 1 )); then echo 'setup status test remove'; fi ;;
+    wake) if (( $# == 1 )); then echo 'status on off'; fi ;;
     logs)
       case "${*##* }" in
         -n|--lines) echo '80 200 all' ;;
@@ -23,8 +24,8 @@ _pia_candidates() {
     channel)
       case "$#:${2-}" in
         1:) echo 'list telegram qq wechat --help' ;;
-        2:telegram) echo 'login enable disable unbind status mcp-tools tasks jobs schedules runs outbox events event-history' ;;
-        2:qq|2:wechat) echo 'login enable disable unbind status mcp-tools tasks jobs schedules runs outbox' ;;
+        2:telegram) echo 'login enable disable unbind status mcp-tools tasks jobs schedules wakes runs outbox events event-history' ;;
+        2:qq|2:wechat) echo 'login enable disable unbind status mcp-tools tasks jobs schedules wakes runs outbox' ;;
       esac ;;
     mcp)
       case "$#:${2-}" in
@@ -39,14 +40,14 @@ _pia_candidates() {
       while (( $# )); do
         case "$1" in
           --channel) if (( $# == 1 )); then echo 'telegram qq wechat'; return; fi; channel=$2; shift ;;
-          --role) if (( $# == 1 )); then echo 'assistant worker'; return; fi; role=$2; shift ;;
+          --role) if (( $# == 1 )); then echo 'assistant worker wake'; return; fi; role=$2; shift ;;
           *) value=$1 ;;
         esac
         shift
       done
       if [[ -z $value && $cur != -* ]]; then
         case "$action" in
-          use|default) if [[ $role == worker ]]; then echo auto; fi; command pia __complete models 2>/dev/null ;;
+          use|default) if [[ $role == worker || $role == wake ]]; then echo auto; fi; command pia __complete models 2>/dev/null ;;
           inspect|set) command pia __complete custom-models 2>/dev/null ;;
           thinking) echo 'off minimal low medium high xhigh' ;;
         esac

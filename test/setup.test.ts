@@ -306,12 +306,22 @@ test("terminal model menus search display names, route Worker and thinking chang
       [
         ["模型管理", "\x1b[B\x1b[B\r"],
         ["选择要调整的渠道", "\r"],
+        ["输入关键词搜索", "Banana\r"],
+      ],
+    );
+    await run(
+      ["model"],
+      [
+        ["模型管理", "\x1b[B\x1b[B\x1b[B\r"],
+        ["选择要调整的渠道", "\r"],
         ["选择思考等级", "\x1b[B\r"],
       ],
     );
     expect(commands).toEqual([
       "qq:/model status",
       "qq:/model worker fixture/org/b",
+      "wechat:/model status",
+      "wechat:/model wake fixture/org/b",
       "wechat:/thinking",
       "wechat:/thinking high",
     ]);

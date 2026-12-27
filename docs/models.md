@@ -21,6 +21,8 @@
 | `/thinking`、`/thinking high` | 查看当前模型支持的等级，或选择其中一个 |
 | `/model worker demo/org/large` | 指定本渠道新启动的后台任务使用的模型 |
 | `/model worker auto` | 让新 Worker 恢复使用 Pi 的新会话默认值 |
+| `/model wake demo/org/large` | 为本渠道接下来启动的 Wake 单独选择模型 |
+| `/model wake auto` | 恢复跟随本渠道的新 Worker 默认模型 |
 
 命令请本人单独发一行。它们由 pia 直接处理，不会送给模型回答。正在生成回复时，切换命令按收件顺序等待，后面的消息也会等切换处理完。请检查切换回执，尤其是要更换供应商时。
 
@@ -51,6 +53,7 @@ pia model thinking              # 查询可选等级
 pia model thinking high
 pia model use demo/org/large --role worker
 pia model use auto --role worker
+pia model use demo/org/large --role wake
 pia model use demo/org/large --channel qq
 pia model status --channel wechat
 ```

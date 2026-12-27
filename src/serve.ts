@@ -39,6 +39,7 @@ import { Telegram, telegramConfig, telegramFile } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
 import { startUpdates, type UpdateChecks, updateNotice, updateReport } from "./updates";
 import { usageCommand } from "./usage";
+import { wakeReport, wakeTool } from "./wakes";
 import { Wechat, wechatAccount } from "./wechat";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
@@ -75,13 +76,15 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
       await promptWithAttachments(session, input, images);
     } else {
       const kind =
-        input[0]?.taskId === eventReport
-          ? "event"
-          : input[0]?.taskId === 0
-            ? "terminal"
-            : input.some((r) => r.taskId < 0)
-              ? "check"
-              : "worker";
+        input[0]?.taskId === wakeReport
+          ? "wake"
+          : input[0]?.taskId === eventReport
+            ? "event"
+            : input[0]?.taskId === 0
+              ? "terminal"
+              : input.some((r) => r.taskId < 0)
+                ? "check"
+                : "worker";
       await session.sendCustomMessage(
         {
           customType:
@@ -173,7 +176,7 @@ export async function runChannel(
   const unregister = restarts?.register(inbox, () => {
     if (closed.aborted || inbox.activity || inbox.busy() || models.pending || !session.isIdle)
       return "有对话或汇报正在处理";
-    if (tasks?.hasWork()) return "有待处理、运行中或等待回复的 Worker";
+    if (tasks?.hasWork()) return "有待处理、运行中或等待回复的后台工作";
     if (terminal?.runningCount()) return "有后台命令正在执行";
     if (events?.delay() !== undefined || (inbox.schedules.delay() ?? Infinity) <= 30000)
       return "有待处理事件或即将到期的安排";
@@ -182,23 +185,20 @@ export async function runChannel(
   });
   const clock = new Wakeup();
   inbox.schedules.onChange = () => clock.wake();
+  if (tasks) tasks.wakes.onChange = () => clock.wake();
   if (events) events.onChange = () => clock.wake();
   async function schedule() {
     while (!closed.aborted) {
       const fired = inbox.schedules.fire();
+      if (tasks?.wakeDelay() === 1) tasks.schedule();
       if (events?.fire() || fired) {
         input.wake();
         output.wake();
       }
-      const timer = inbox.schedules.delay();
-      const eventDelay = events?.delay();
-      await clock.wait(
-        timer === undefined
-          ? eventDelay
-          : eventDelay === undefined
-            ? timer
-            : Math.min(timer, eventDelay),
+      const delays = [inbox.schedules.delay(), events?.delay(), tasks?.wakeDelay()].filter(
+        (d) => d !== undefined,
       );
+      await clock.wait(delays.length ? Math.min(...delays) : undefined);
     }
   }
   let typing: AbortController | undefined;
@@ -254,6 +254,7 @@ export async function runChannel(
     ["mail_read", "读取邮件"],
     ["mail_send", "撰写邮件"],
     ["mail_manage", "管理邮箱"],
+    ["wake", "管理自主唤醒"],
     ["send_file", "将文件加入发件箱"],
     ["task_create", "安排后台任务"],
   ]);
@@ -417,6 +418,7 @@ export async function runChannel(
         : `reports ${reports
             .map(({ taskId, body }) => {
               if (taskId > 0) return `task ${taskId}`;
+              if (taskId === wakeReport) return `wake ${JSON.parse(body).id}`;
               if (taskId === eventReport) return `event ${JSON.parse(body).id}`;
               if (taskId < 0) return `schedule ${-taskId}`;
               try {
@@ -519,11 +521,13 @@ export async function runChannel(
             reply ??
               (reports[0]?.taskId === 0
                 ? "后台命令汇报失败，请用 /jobs 查看状态。"
-                : reports[0]?.taskId === eventReport
-                  ? "外部事件处理失败，请核对执行情况。"
-                  : reports.some((r) => r.taskId < 0)
-                    ? "定时检查或后台汇报未正常完成，请核实执行情况。"
-                    : "有后台任务更新，汇报失败。请用 /tasks 查看。"),
+                : reports[0]?.taskId === wakeReport
+                  ? "自主跟进汇报失败，请用 /wakes 核对。"
+                  : reports[0]?.taskId === eventReport
+                    ? "外部事件处理失败，请核对执行情况。"
+                    : reports.some((r) => r.taskId < 0)
+                      ? "定时检查或后台汇报未正常完成，请核实执行情况。"
+                      : "有后台任务更新，汇报失败。请用 /tasks 查看。"),
             reply === undefined,
           );
       progress?.finish(ids ?? []);
@@ -681,6 +685,7 @@ export async function runChannel(
     shutdown.abort();
     await models.pending;
     inbox.schedules.onChange = undefined;
+    if (tasks) tasks.wakes.onChange = undefined;
     if (events) events.onChange = undefined;
     inbox.onOutput = undefined;
     await Promise.allSettled([...loops, tasks?.close(), terminal?.close()]);
@@ -777,6 +782,7 @@ export async function serve(home: string, signal: AbortSignal) {
         channel: { name: inbox.channel, textOnly: false },
         extensions: [
           assistantTools(tasks),
+          wakeTool(tasks.wakes),
           scheduleTools(inbox.schedules),
           ...(events ? [eventTools(events, mail?.watch, name === "telegram")] : []),
           ...(mail ? [mail.assistant] : []),

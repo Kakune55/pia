@@ -1035,16 +1035,19 @@ test("project settings, prompt and extensions do not override pia", async () => 
   writeFileSync(join(home, "AGENTS.md"), "UNTRUSTED");
   writeFileSync(join(cwd, "AGENTS.md"), "my preferences");
   writeFileSync(join(cwd, "MEMORY.md"), "personal fact");
+  writeFileSync(join(cwd, "TODO.md"), "follow up later");
   const { session, runtime } = await open("assistant", localSession(home));
   expect(session.systemPrompt).toStartWith("你是 pia，用户的个人助理");
   expect(session.systemPrompt).not.toContain("UNTRUSTED");
   expect(session.systemPrompt).toContain("my preferences");
   expect(session.systemPrompt).toContain("personal fact");
+  expect(session.systemPrompt).toContain("follow up later");
   expect(session.getActiveToolNames()).toContain("bash");
   expect(runtime.services.resourceLoader.getExtensions().errors).toEqual([]);
   expect(runtime.services.agentDir).toBe(home);
   const worker = await open("worker", SessionManager.create(cwd, join(home, "sessions")));
   expect(worker.session.systemPrompt).not.toContain("personal fact");
+  expect(worker.session.systemPrompt).not.toContain("follow up later");
   const shared = readFileSync(join(import.meta.dir, "../prompts/shared.md"), "utf8").trim();
   for (const role of [session, worker.session]) {
     expect(role.systemPrompt.split(shared)).toHaveLength(2);

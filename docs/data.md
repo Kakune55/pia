@@ -11,7 +11,7 @@ pia 0.2 继续使用 `~/.pia`（可用环境变量 `PIA_HOME` 指定）。请用
 | `sessions/` | 本地、各渠道和 Worker 的 Pi JSONL 会话 |
 | `workspace/` | 项目、`AGENTS.md`、`MEMORY.md`、`memory/`、`uploads/` 和 `exports/` |
 | `skills/`、`extensions/` | 自定义技能和扩展 |
-| `state/` | 目录版本标记、`update-check.json`、单次命令用量原始记录 `usage-cli.jsonl` |
+| `state/` | 目录版本标记、`update-check.json`、单次命令和自主唤醒的用量记录 `usage-cli.jsonl`、`usage-wake.jsonl` |
 | `cache/` | 可从会话和用量记录重建的 `usage-index.sqlite` |
 | `tools/agent-browser/`、`browser/` | 可选工具程序、依赖及 Chrome；配置与登录资料单独放在 `browser/` |
 | `run/` | 本机管理套接字、目录维护锁 |

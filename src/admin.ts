@@ -17,6 +17,7 @@ export const queries = [
   "tasks",
   "jobs",
   "schedules",
+  "wakes",
   "runs",
   "outbox",
   "events",
@@ -109,6 +110,8 @@ export function startAdmin(
           return new Response(terminal.summary());
         case "/schedules":
           return new Response(inbox.schedules.list());
+        case "/wakes":
+          return new Response(tasks.wakes.summary());
         case "/runs":
           return new Response(inbox.schedules.runs());
         case "/outbox":

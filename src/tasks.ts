@@ -7,6 +7,7 @@ import type { Inbox } from "./inbox";
 import { modelFailure, selectWorker, usage } from "./models";
 import { openRuntime } from "./session";
 import { type Decision, workerTools } from "./task-tools";
+import { Wakes } from "./wakes";
 
 interface Request {
   title: string;
@@ -36,6 +37,7 @@ const maxWorkers = 2;
 
 // One manager per bound conversation. The inbox owns the exclusive SQLite connection.
 export class TaskManager {
+  readonly wakes: Wakes;
   readonly history: TaskHistory;
   private readonly db;
   private readonly active = new Map<number, Run>();
@@ -48,6 +50,7 @@ export class TaskManager {
     private readonly options: WorkerOptions = {},
   ) {
     this.db = inbox.db;
+    this.wakes = new Wakes(home, inbox, options);
     this.db.exec(`CREATE TABLE IF NOT EXISTS tasks (
       id INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL,
       title TEXT NOT NULL, instructions TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -84,6 +87,7 @@ export class TaskManager {
   hasWork() {
     return (
       this.active.size > 0 ||
+      this.wakes.running > 0 ||
       !!this.db
         .query("SELECT 1 FROM tasks WHERE state IN ('pending','running','waiting') LIMIT 1")
         .get()
@@ -250,13 +254,17 @@ export class TaskManager {
     return `已取消 #${id}。已执行的操作不会回滚。`;
   }
 
+  wakeDelay() {
+    return this.active.size + this.wakes.running < maxWorkers ? this.wakes.delay() : undefined;
+  }
+
   schedule() {
-    if (!this.wake || this.closing || this.active.size >= maxWorkers) return;
+    if (!this.wake || this.closing || this.active.size + this.wakes.running >= maxWorkers) return;
     const queued = this.db
       .query<Task, [number]>("SELECT * FROM tasks WHERE state='pending' ORDER BY id LIMIT ?")
       .all(maxWorkers);
     for (const task of queued) {
-      if (this.active.size >= maxWorkers) break;
+      if (this.active.size + this.wakes.running >= maxWorkers) break;
       if (this.active.has(task.id)) continue;
       this.db.run("UPDATE tasks SET state='running' WHERE id=?", [task.id]);
       this.inbox.schedules.taskState(task.id, "running");
@@ -271,8 +279,14 @@ export class TaskManager {
         .finally(() => {
           this.active.delete(task.id);
           this.schedule();
+          this.wakes.onChange?.();
         });
     }
+    this.wakes.fire(maxWorkers - this.active.size - this.wakes.running, () => {
+      this.wake?.();
+      this.schedule();
+      this.wakes.onChange?.();
+    });
   }
 
   private report(id: number, state: string, detail: string) {
@@ -394,7 +408,7 @@ export class TaskManager {
     this.closing = true;
     const runs = [...this.active.values()];
     for (const run of runs) run.stopped = true;
-    await Promise.allSettled(runs.map((run) => run.session?.abort()));
+    await Promise.allSettled([this.wakes.close(), ...runs.map((run) => run.session?.abort())]);
     await Promise.all(runs.map((run) => run.done));
   }
 }

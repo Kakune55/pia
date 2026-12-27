@@ -702,6 +702,47 @@ test("queued Worker selection and usage survive reopen and continuation, invalid
   expect(faux.state.callCount).toBe(2);
 });
 
+test("wake follows new worker selection until independently overridden", async () => {
+  const faux = provider();
+  const runtime = await open(faux);
+  const control = new ModelControl(runtime.session, inbox);
+  const tasks = new TaskManager(home, inbox, {
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider)],
+  });
+  try {
+    const seen: string[] = [];
+    faux.setResponses(
+      [1, 2].map(() => (_ctx, _opts, _signal, m) => {
+        seen.push(m.id);
+        return reply("[silent]");
+      }),
+    );
+    let done = Promise.withResolvers<void>();
+    tasks.start(() => done.resolve());
+    expect((await control.run("/model worker example/org/large")).ok).toBe(true);
+    for (const n of [1, 2]) {
+      if (n === 2) expect((await control.run("/model wake example/small")).ok).toBe(true);
+      tasks.wakes.save(
+        String(n),
+        { at: "2020-01-01T10:00:00Z", note: "check" },
+        undefined,
+        Date.parse("2020-01-01T09:00:00Z"),
+      );
+      tasks.schedule();
+      await done.promise;
+      done = Promise.withResolvers<void>();
+    }
+    expect(seen).toEqual(["org/large", "small"]);
+    expect((await control.run("/model wake auto")).ok).toBe(true);
+    expect(inbox.modelPreference("wake")).toBeNull();
+    expect(inbox.modelPreference("worker")?.model).toBe("example/org/large");
+  } finally {
+    await tasks.close();
+    await runtime.dispose();
+  }
+});
+
 test("worker overrides persist independently and apply to actual new tasks", async () => {
   const faux = provider();
   const runtime = await open(faux);

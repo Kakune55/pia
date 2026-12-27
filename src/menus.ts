@@ -40,6 +40,7 @@ export async function modelMenu(
           ? [
               { value: "use", label: "切换主助理模型", hint: "保留现有对话" },
               { value: "worker", label: "设置 Worker 模型", hint: "只影响新任务" },
+              { value: "wake", label: "设置 Wake 模型", hint: "默认跟随 Worker" },
               { value: "thinking", label: "调整思考等级" },
               { value: "status", label: "查看各渠道设置" },
             ]
@@ -54,8 +55,8 @@ export async function modelMenu(
     if (choice === "add") return (await import("./model-wizard")).addModel(home);
     if (choice === "status") return queryChannels(home, "/model status");
     if (choice === "list") return catalog(home, "list");
-    if (choice === "worker") role = "worker";
-    action = choice === "worker" ? "use" : choice;
+    if (choice === "worker" || choice === "wake") role = choice;
+    action = choice === "worker" || choice === "wake" ? "use" : choice;
   }
   if (action === "refresh") {
     const { providers } = await modelOptions(home);
@@ -68,7 +69,7 @@ export async function modelMenu(
     });
     return ui.isCancel(provider) ? cancel : catalog(home, "refresh", provider);
   }
-  const worker = role === "worker";
+  const background = role === "worker" || role === "wake";
   let title = "选择新会话默认模型";
   let root: Parameters<typeof requestModel>[0] = home;
   let initialValue: string | undefined;
@@ -105,12 +106,17 @@ export async function modelMenu(
     const status = await requestModel(root, "/model status");
     if (!status.ok) return status;
     ui.log.info(status.text);
-    initialValue = worker ? status.worker : status.current;
-    title = `${label(channel)} · 选择${worker ? "新 Worker" : "主助理"}模型`;
-    if (!worker) ui.log.warn("更换供应商后，已有对话上下文可能发送给新供应商。");
+    initialValue =
+      role === "wake" ? status.wake : role === "worker" ? status.worker : status.current;
+    title = `${label(channel)} · 选择${role === "wake" ? "Wake" : background ? "新 Worker" : "主助理"}模型`;
+    if (!background) ui.log.warn("更换供应商后，已有对话上下文可能发送给新供应商。");
   }
   const { models } = await modelOptions(home, true);
-  if (worker) models.unshift({ value: "auto", label: "跟随默认模型 · auto" });
+  if (background)
+    models.unshift({
+      value: "auto",
+      label: role === "wake" ? "跟随 Worker · auto" : "跟随默认模型 · auto",
+    });
   if (!models.length) return { ok: false, text: "没有可用模型，请先运行 pia model add。" };
   const id = await ui.autocomplete({
     message: `${title} · 输入关键词搜索`,
@@ -121,5 +127,5 @@ export async function modelMenu(
   if (ui.isCancel(id)) return cancel;
   if (action === "default") return catalog(home, "default", id);
   if (/\s/.test(id)) return { ok: false, text: "当前渠道不支持包含空白字符的模型 ID。" };
-  return requestModel(root, `/model ${worker ? "worker " : ""}${id}`);
+  return requestModel(root, `/model ${background ? `${role} ` : ""}${id}`);
 }

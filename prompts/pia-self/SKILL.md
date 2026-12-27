@@ -31,7 +31,9 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 2. 主助理私聊用 `self_reload`，本轮成功回复后仅重载本渠道，结果另行通知。取消、失败或进程退出不会补做。不要在本轮 Shell 里重载自己。用户可发 `/reload`，终端 `pia reload` 尝试重载各在线渠道。运行中的 Worker 不变。
 3. 重载后用 `pia mcp status` 核对注册情况；按需用无敏感信息的请求验证。已启用、已注册和调用成功是不同状态。
 
-数据目录下 `skills/名称/SKILL.md` 写名称和描述，正文按需读。`extensions/` 放独立 .ts 或 .js，拥有运行账户权限，先审查、备份。重载只刷新已发现的入口。新增入口、修改程序或进程环境需安排重启，先确认影响和活跃任务。`workspace/AGENTS.md` 和 `workspace/MEMORY.md` 每轮供主助理读取，详细记忆在 `workspace/memory/`。
+数据目录下 `skills/名称/SKILL.md` 写名称和描述，正文按需读。`extensions/` 放独立 .ts 或 .js，拥有运行账户权限，先审查、备份。重载只刷新已发现的入口。新增入口、修改程序或进程环境需安排重启，先确认影响和活跃任务。工作区的 `AGENTS.md`、`MEMORY.md`、`TODO.md` 由主助理和 Wake 共享，详细记忆在 `memory/`。
+
+`pia wakes` 查询各渠道唤醒，`pia wake status` 查看全局开关，明确要求时用 `pia wake off` 暂停或 `pia wake on` 恢复。`/model wake auto` 跟随 Worker，`pia usage --role wake` 查询自主跟进用量。
 
 仅本机触发事件可关闭 Webhook，用 `pia emit` 提交。`127.0.0.1` 仅本机可访问，跨机器接入先确认网络和认证方案。
 

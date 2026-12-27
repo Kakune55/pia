@@ -33,7 +33,7 @@ pia usage month --model kimi-coding/k3.2-flash
 pia usage 2026-12 --json          # 完整结构化数据，含逐日明细
 ```
 
-时间范围：`today`、`yesterday`、`week`（本周一以来）、`month`（本月以来）、`7d`、`30d`、`all`、`YYYY-MM`、`YYYY-MM-DD`。按查询进程本地时区和 Pi 记录时间分组。`--role assistant|worker` 与 `--model 供应商/模型` 可以组合。模型优先采用供应商回报的实际型号。终端文字列最近 31 个有记录的日期，私聊列前 10 个模型及最近 7 个有记录的日期。
+时间范围：`today`、`yesterday`、`week`（本周一以来）、`month`（本月以来）、`7d`、`30d`、`all`、`YYYY-MM`、`YYYY-MM-DD`。按查询进程本地时区和 Pi 记录时间分组。`--role assistant|worker|wake` 与 `--model 供应商/模型` 可以组合。模型优先采用供应商回报的实际型号。终端文字列最近 31 个有记录的日期，私聊列前 10 个模型及最近 7 个有记录的日期。
 
 `--json` 的 `summary` 是总计，`roles`、`models`、`modelsByRole`、`sources`、`kinds`、`daily` 是按不同维度拆分的同一批数据，不要相互累加。主助理含各私聊、本地终端、单次命令及主会话处理的后台通知。Worker 单列，不推测其所属渠道。压缩、分支摘要和工具用量若缺少型号则归入「未标注模型」。
 

@@ -164,8 +164,8 @@ function indexFile(db: Database, path: string, file: string, source: string) {
   }
 }
 
-// `pia -p` has no transcript. Retain only its numeric usage and attribution.
-export function savePrintUsage(home: string, entries: SessionEntry[]) {
+// In-memory sessions retain only numeric usage and attribution.
+export function saveSessionUsage(home: string, entries: SessionEntry[], source: "cli" | "wake") {
   const records = [];
   for (const entry of entries) {
     const row = extract(entry);
@@ -194,7 +194,7 @@ export function savePrintUsage(home: string, entries: SessionEntry[]) {
   }
   if (!records.length) return;
   const fd = openSync(
-    paths(home).print,
+    source === "wake" ? paths(home).wakeUsage : paths(home).print,
     constants.O_CREAT | constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW,
     0o600,
   );
@@ -213,10 +213,14 @@ function refresh(db: Database, home: string) {
       .all()
       .map((r) => r.file),
   );
-  const print = paths(home).print;
-  if (lstatSync(print, { throwIfNoEntry: false })?.isFile()) {
-    indexFile(db, print, "usage-cli.jsonl", "cli");
-    remaining.delete("usage-cli.jsonl");
+  const pathsForHome = paths(home);
+  for (const [source, file] of [
+    ["cli", pathsForHome.print],
+    ["wake", pathsForHome.wakeUsage],
+  ] as const) {
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    indexFile(db, file, `usage-${source}.jsonl`, source);
+    remaining.delete(`usage-${source}.jsonl`);
   }
   if (existsSync(root) && lstatSync(root).isDirectory()) {
     for (const dir of readdirSync(root, { withFileTypes: true })) {
@@ -293,12 +297,16 @@ export function buildReport(home: string, filter: Filter = {}, now = new Date())
       sources: Group = new Map(),
       kinds: Group = new Map(),
       dates: Group = new Map();
-    const byRole = { assistant: new Map<string, Counts>(), worker: new Map<string, Counts>() };
+    const byRole = {
+      assistant: new Map<string, Counts>(),
+      worker: new Map<string, Counts>(),
+      wake: new Map<string, Counts>(),
+    };
     // Pi forks can copy earlier entries verbatim. Count a shared ancestor only once.
     const rows = db.query<Row, [number, number]>(`SELECT * FROM entries WHERE time>=? AND time<?
       GROUP BY time,id,source,model,kind`);
     for (const r of rows.iterate(from, to)) {
-      const who = r.source === "workers" ? "worker" : "assistant";
+      const who = r.source === "workers" ? "worker" : r.source === "wake" ? "wake" : "assistant";
       if ((role && role !== who) || (model && r.model !== model)) continue;
       for (const c of [
         summary,
@@ -332,7 +340,11 @@ export function buildReport(home: string, filter: Filter = {}, now = new Date())
       summary,
       roles: sorted(roles),
       models: sorted(models),
-      modelsByRole: { assistant: sorted(byRole.assistant), worker: sorted(byRole.worker) },
+      modelsByRole: {
+        assistant: sorted(byRole.assistant),
+        worker: sorted(byRole.worker),
+        wake: sorted(byRole.wake),
+      },
       sources: sorted(sources),
       kinds: sorted(kinds),
       daily: sorted(dates).sort((a, b) => a.name.localeCompare(b.name)),

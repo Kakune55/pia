@@ -1,4 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   type CreateAgentSessionOptions,
@@ -36,6 +43,9 @@ export function prepareHome(home: string) {
   ]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  const todo = join(cwd, "TODO.md");
+  if (!lstatSync(todo, { throwIfNoEntry: false }))
+    writeFileSync(todo, "", { flag: "wx", mode: 0o600 });
   return { cwd, sessions };
 }
 
@@ -60,7 +70,7 @@ function resourceFiles(home: string, kind: "skills" | "extensions") {
 
 interface SessionOptions {
   home: string;
-  role: "assistant" | "worker";
+  role: "assistant" | "worker" | "wake";
   manager: SessionManager;
   model?: CreateAgentSessionOptions["model"];
   tools?: string[];
@@ -80,13 +90,18 @@ export function openRuntime({
   const systemPrompt = [role, "shared"]
     .map((file) => readFileSync(new URL(`../prompts/${file}.md`, import.meta.url), "utf8"))
     .join("\n");
-  const contextFiles = role === "assistant" ? ["AGENTS.md", "MEMORY.md"] : [];
+  const contextFiles = role === "worker" ? [] : ["AGENTS.md", "MEMORY.md", "TODO.md"];
   const loadContext = () =>
     contextFiles
       .map((name) => join(home, "workspace", name))
       .filter(existsSync)
       .map((path) => {
         const content = readFileSync(path, "utf8");
+        if (path.endsWith("TODO.md") && content.length > 12000)
+          return {
+            path,
+            content: `${content.slice(0, 12000)}\n[待办较长，按需读取 TODO.md 后续内容。]`,
+          };
         if (path.endsWith("MEMORY.md") && content.length > 12000)
           return {
             path,

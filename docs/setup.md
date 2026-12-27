@@ -36,7 +36,7 @@ bun run pia -p "用一句话介绍自己"
 
 维护内置提示词时，`prompts/shared.md` 统一授权、安全和通用工作原则，`assistant.md` 管主助理行为和记忆，`worker.md` 管执行助手。`messaging.md`、`attachments.md` 和 `events.md` 在对应工具可用时加载。参数和调用细节放在工具描述中，pia 维护与排障命令放在按需读取的 `pia-self` Skill。内置文件随程序更新，修改后需重启。
 
-主助理每轮刷新工作目录中可选的 `AGENTS.md`（个人约定）和 `MEMORY.md`（重要记忆）。可以说「记住我偏好简短的中文回复」或「忘记这条偏好」。主助理按提示词使用文件工具维护 Markdown，较长资料放在 `memory/`，按需用 `rg` 检索。记忆维护取决于模型，修改文件不会删除 Pi 历史。Worker 不自动加载这些文件。不要把令牌放在模型上下文文件里。
+主助理和 [Wake](automation.md#自主跟进) 每轮刷新工作目录中的 `AGENTS.md`（个人约定）、`MEMORY.md`（重要记忆）和 `TODO.md`（未完成事项，自动加载前 12,000 个字符）。可以说「记住我偏好简短的中文回复」或「忘记这条偏好」。主助理按提示词使用文件工具维护 Markdown，较长资料放在 `memory/`，按需用 `rg` 检索。记忆维护取决于模型，修改文件不会删除 Pi 历史。Worker 不自动加载这些文件。不要把令牌放在模型上下文文件里。
 
 `MEMORY.md` 每轮只注入开头 12,000 个字符。主助理可用 `memory_search` 检索完整文件和 `memory/` 下的 Markdown，返回行号和相邻内容。需要安装 ripgrep。关键词按字面匹配，不使用用户输入构造 Shell 命令。缺少 `rg` 时仍可直接读取文件。
 
