@@ -18,6 +18,8 @@
 
 下次打开同一段私聊，可以直接问「上次整理的待办在哪里？」。你也可以让 pia 记住长期偏好，比如「以后周报先列风险，再写进展」。这些记忆保存在本机的 Markdown 文件里，你可以随时查看和编辑。
 
+也可以交代「等这个项目发布稳定版，帮我评估能不能升级」。pia 可以把事项记在共享的 `TODO.md`，有合适的检查时间时安排一次[后台跟进](docs/automation.md)，有进展再回到原来的私聊。用 `/wakes` 查看安排，`pia wake off` 暂停所有渠道的自主跟进。
+
 ## 快速开始
 
 > [!WARNING]
@@ -32,7 +34,9 @@ curl -fsSL https://github.com/kakune55/pia/releases/latest/download/install.sh |
 
 需要 systemd、curl、tar、sha256sum 和 flock。没有 Bun 时脚本会用 bash 安装 Bun 1.5.0；Debian/Ubuntu 缺少 unzip 时自动通过 apt-get 安装。用当前账户运行，按向导选择安装方式。`pia update --check` 检查版本，`pia update` 安装最新稳定版。[更新与回退](docs/deployment.md#版本更新)。
 
-**从 0.1 升级到 0.2**：确认任务空闲，退出本地会话、关闭受管浏览器后重启服务。首次迁移会在 `~/.pia/backups/` 保存旧数据归档，请预留磁盘空间。原有会话、工作区和记忆路径保持不变。[目录、备份和恢复](docs/data.md) · [统一环境变量 `pia.env`](docs/deployment.md#环境变量可选)
+**从 0.2.4 升级到 0.3.0**：建议先备份，确认各渠道空闲后更新并重启。首次启动会自动扩展渠道数据库。邮箱需单独配置。回退前先取消待执行的 Wake、停用邮件规则并结束临时秘密输入，旧版无法处理这些状态。
+
+**从 0.1 升级**：确认任务空闲，退出本地会话、关闭受管浏览器后重启服务。首次迁移会在 `~/.pia/backups/` 保存旧数据归档，请预留磁盘空间。原有会话、工作区和记忆路径保持不变。[目录、备份和恢复](docs/data.md) · [统一环境变量 `pia.env`](docs/deployment.md#环境变量可选)
 
 从 Git 仓库安装或本地试用时，先准备好 [Bun](https://bun.sh/)（项目使用 1.5.0）和一个可用的模型账号或 API Key。下载仓库后，在项目根目录运行。
 
