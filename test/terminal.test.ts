@@ -68,7 +68,13 @@ test("private credential entry, confirmation and selected bash stay out of Pi hi
     const tool = (action: string) =>
       reply(fauxToolCall("secret", { action, name, reason: "测试" }), { stopReason: "toolUse" });
     main.setResponses([
-      tool("request"),
+      (ctx) => {
+        const prompt = JSON.stringify(ctx.messages[0]);
+        expect(prompt).toContain("先用 secret 申请成功");
+        expect(prompt).toContain("等本人明确同意");
+        expect(prompt).not.toContain("## 自主跟进");
+        return tool("request");
+      },
       reply("请发送"),
       reply("确认吗"),
       tool("confirm"),

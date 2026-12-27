@@ -115,6 +115,8 @@ test("late wake after restart sees shared context, can reschedule and finish sil
   expect(prompt).toContain("pending report");
   expect(prompt).toContain("known fact");
   expect(prompt).toContain("check release");
+  expect(prompt).toContain("下一次 Wake 看不到本次会话");
+  expect(prompt).not.toContain("## 自主跟进");
   expect(tools).toContain("wake");
   expect(tools).not.toContain("task_create");
   expect(tools).not.toContain("send_file");
@@ -255,7 +257,13 @@ test("foreground stays responsive during wake; only the assistant decides what g
       },
     ]);
     main.setResponses([
-      reply("foreground"),
+      (ctx) => {
+        const prompt = JSON.stringify(ctx.messages[0]);
+        expect(prompt).toContain("## 自主跟进");
+        expect(prompt).toContain("不另设唤醒轮询");
+        expect(prompt).not.toContain("[silent]");
+        return reply("foreground");
+      },
       (ctx) => {
         report = JSON.stringify(ctx.messages);
         return reply("final");
@@ -296,6 +304,7 @@ test("foreground stays responsive during wake; only the assistant decides what g
     );
     expect(sent).toEqual(["foreground", "final"]);
     expect(report).toContain("pia:wake");
+    expect(report).toContain("不会自动补发");
     expect(report).toContain("private progress");
   } finally {
     release.resolve();

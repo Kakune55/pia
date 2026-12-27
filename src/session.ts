@@ -114,12 +114,15 @@ export function openRuntime({
       if (role === "assistant") {
         if (event.messageType === "custom")
           event.systemPromptOptions.appendSystemPrompt +=
-            "\n本轮处理后台消息。仅在没有值得通知的新情况时单独回复 [silent]。用户提问、待决问题和失败不能静默。";
+            "\n本轮处理后台消息。结合最近对话，只汇报新增结果。用户在等的答复、待决问题和失败要及时说明。夜间非紧急消息仅在已确认有后续安排时延后。无需通知时单独回复 [silent]，本轮即结束，不会自动补发。";
         const active = pi.getActiveTools();
         for (const [file, ...required] of [
           ["messaging", "task_create", "terminal_read", "schedule_create"],
+          ["follow-up", "wake"],
+          ["secrets", "secret", "bash"],
           ["attachments", "send_file"],
           ["events", "event_create"],
+          ["webhook", "event_create", "event_rotate"],
         ] as const) {
           if (!required.every((tool) => active.includes(tool))) continue;
           if (!guides.has(file))

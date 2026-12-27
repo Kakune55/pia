@@ -1,6 +1,6 @@
 ---
 name: pia-self
-description: 查询 pia 架构、查看服务日志、排查 Worker 中断和渠道故障，调整消息防抖、切换模型、查看用量、检查和安装更新，维护 MCP、技能和扩展，重载配置。
+description: 查询 pia 架构、查看服务日志、排查 Worker 中断和渠道故障，配置共享邮箱、排查临时秘密和自主唤醒，调整消息防抖、切换模型、查看用量、检查和安装更新，维护 MCP、技能和扩展，重载配置。
 ---
 
 # pia 维护手册
@@ -33,9 +33,19 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 数据目录下 `skills/名称/SKILL.md` 写名称和描述，正文按需读。`extensions/` 放独立 .ts 或 .js，拥有运行账户权限，先审查、备份。重载只刷新已发现的入口。新增入口、修改程序或进程环境需安排重启，先确认影响和活跃任务。工作区的 `AGENTS.md`、`MEMORY.md`、`TODO.md` 由主助理和 Wake 共享，详细记忆在 `memory/`。
 
-`pia wakes` 查询各渠道唤醒，`pia wake status` 查看全局开关，明确要求时用 `pia wake off` 暂停或 `pia wake on` 恢复。`/model wake auto` 跟随 Worker，`pia usage --role wake` 查询自主跟进用量。
-
 仅本机触发事件可关闭 Webhook，用 `pia emit` 提交。`127.0.0.1` 仅本机可访问，跨机器接入先确认网络和认证方案。
+
+## 自主跟进
+
+- `pia wakes` 查在线渠道，私聊 `/wakes` 查当前渠道，`/unwake 2` 取消指定项。Wake 默认开启，每项是一次独立检查，至少 5 分钟后。与 Worker 共用每渠道两个名额，排队的 Worker 优先，到期可能稍晚执行。
+- `pia wake status` 查全局开关。明确要求时用 `pia wake off` 暂停新建、修改和启动，保留待执行项，运行中检查可继续。`pia wake on` 恢复后会处理过期未执行项。失败或中断会汇报给主助理，不自动重跑；先核对进度和另行创建的后续安排。
+- `/model wake auto` 跟随 Worker 默认模型，`pia usage --role wake` 查用量。Wake 看不到聊天记录，静默完成时没有主助理回报。
+
+## 邮箱和临时秘密
+
+- 一个实例共享一个邮箱，查询在当前渠道回答，新邮件只投递到一个渠道。`pia mail status` 查配置，`pia mail test` 验证连接和登录，不发测试信。接入或移除由用户在私人终端运行 `pia mail setup` 或 `pia mail remove`，完成后重启服务。不要读取 mail.json 或在聊天中索取邮箱密码。
+- 漏通知时依次核对 `mail_manage` 的 status、`event_list` 和 `event_history`（指定 mail.received）。仅开启监听不会发送通知。首次监听跳过历史邮件，暂停后恢复会补收。换账号后重新搜索并确认规则。未配置 SMTP 时不能写入邮箱或发信。
+- 临时秘密限当前渠道的主助理命令使用，用 `secret` 的 list 核对状态。输入限时 5 分钟，确认限时 2 分钟；默认启用 15 分钟，过期后在内存保留 2 小时，可确认续期。销毁或重启后需重新申请。等待输入时超时或重启会拦截下一条直接文字，用户可先单独发送「取消」。不要让用户在普通消息里重发原文。
 
 ## 存储与升级
 

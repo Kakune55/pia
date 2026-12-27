@@ -65,9 +65,23 @@ const send = Type.Object({
   draft: flag,
   folder: optional,
 });
+const readActions = [
+  Type.Literal("folders"),
+  Type.Literal("status"),
+  Type.Literal("channel"),
+] as const;
+const channel = Type.Optional(
+  Type.Union([
+    Type.Literal("telegram"),
+    Type.Literal("wechat"),
+    Type.Literal("qq"),
+    Type.Literal("off"),
+  ]),
+);
+const readOnlyManage = Type.Object({ action: Type.Union([...readActions]), channel });
 const manage = Type.Object({
   action: Type.Union([
-    Type.Literal("folders"),
+    ...readActions,
     Type.Literal("mark_read"),
     Type.Literal("mark_unread"),
     Type.Literal("star"),
@@ -75,19 +89,10 @@ const manage = Type.Object({
     Type.Literal("move"),
     Type.Literal("archive"),
     Type.Literal("trash"),
-    Type.Literal("status"),
-    Type.Literal("channel"),
   ]),
   ids: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 100, uniqueItems: true })),
   folder: optional,
-  channel: Type.Optional(
-    Type.Union([
-      Type.Literal("telegram"),
-      Type.Literal("wechat"),
-      Type.Literal("qq"),
-      Type.Literal("off"),
-    ]),
-  ),
+  channel,
 });
 
 export async function searchMail(c: ImapFlow, a: MailAccount, args: Static<typeof search>) {
@@ -333,15 +338,24 @@ async function result(run: () => Promise<unknown>) {
 
 export function mailTools(home: string, a: MailAccount, watch?: MailWatch): ExtensionFactory {
   const guide = readFileSync(new URL("../prompts/mail.md", import.meta.url), "utf8");
+  const sending =
+    watch && a.smtp
+      ? readFileSync(new URL("../prompts/mail-send.md", import.meta.url), "utf8")
+      : undefined;
   return (pi) => {
     let userTurn = false;
     pi.on("before_agent_start", async (e) => {
       userTurn = e.messageType !== "custom";
-      if (!pi.getActiveTools().includes("mail_search")) return;
+      const active = pi.getActiveTools();
+      if (!active.includes("mail_search")) return;
       e.systemPromptOptions.appendSystemPrompt += `\n${guide}`;
-      if (watch)
+      if (sending && active.includes("mail_send"))
+        e.systemPromptOptions.appendSystemPrompt += `\n${sending}`;
+      else if (!watch || !a.smtp)
+        e.systemPromptOptions.appendSystemPrompt += "\n邮件内容只读，可搜索、阅读和下载附件。";
+      if (watch && active.includes("mail_manage") && active.includes("event_create"))
         e.systemPromptOptions.appendSystemPrompt +=
-          "\n新邮件用内部事件 mail.received，不开 Webhook。先用 mail_manage status 核对监听渠道，按用户要求用 channel 切换，再用 event_list 等管理规则。微信和 QQ 仅支持此事件。";
+          "\n共享邮箱只有一个新邮件投递渠道。先用 mail_manage status 核对，按用户要求用 channel 切换。用 event_list 核对已有规则，切换渠道会迁移规则，不要重复创建。内部事件 mail.received 只带摘要，需要正文用 mail_read。";
     });
     pi.registerTool({
       name: "mail_search",
@@ -375,7 +389,7 @@ export function mailTools(home: string, a: MailAccount, watch?: MailWatch): Exte
       name: "mail_manage",
       label: "管理邮箱",
       description: `status 查看共享邮箱与监听渠道；channel 切换新邮件投递渠道或 off 停止监听。folders 列出文件夹。${a.smtp ? "标记、移动、归档或移至垃圾箱需 ids；move 需 folder。" : "只读，不能修改邮件。"}`,
-      parameters: manage,
+      parameters: a.smtp ? manage : readOnlyManage,
       execute: (_, args, signal) =>
         result(async () => {
           if (args.action === "status") return watch.status();

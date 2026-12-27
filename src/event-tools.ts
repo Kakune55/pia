@@ -8,21 +8,24 @@ const name = Type.String({
   pattern: eventName.source,
   description: "以小写字母开头，最多 64 个字符，可含小写字母、数字、点、下划线、短横线",
 });
-const fields = {
-  name,
-  instructions: Type.String({
-    minLength: 1,
-    maxLength: 1000,
-    description: "事先约定的处理范围、条件和汇报要求，或直接通知时的标题",
-  }),
-  webhook: Type.Optional(
-    Type.Boolean({
-      description: "默认启用，令牌文件由宿主单独送到绑定私聊。仅接收本机事件时可关闭。",
-    }),
-  ),
-};
-
 export function eventTools(events: Events, mail?: MailWatch, telegram = true): ExtensionFactory {
+  const fields = {
+    name: telegram ? name : Type.Literal(mailEvent),
+    instructions: Type.String({
+      minLength: 1,
+      maxLength: 1000,
+      description: "事先约定的处理范围、条件和汇报要求，或直接通知时的标题",
+    }),
+    ...(telegram
+      ? {
+          webhook: Type.Optional(
+            Type.Boolean({
+              description: "外部入口默认启用，令牌文件单独送到绑定私聊。内部邮件事件不适用。",
+            }),
+          ),
+        }
+      : {}),
+  };
   function target(name: string) {
     if (name === mailEvent) {
       if (!mail) throw Error("未启用邮箱。");
@@ -35,6 +38,8 @@ export function eventTools(events: Events, mail?: MailWatch, telegram = true): E
     let userTurn = false;
     pi.on("before_agent_start", async (event) => {
       userTurn = event.messageType !== "custom";
+      if (!telegram && pi.getActiveTools().includes("event_create"))
+        event.systemPromptOptions.appendSystemPrompt += "\n当前渠道只支持 mail.received 内部事件。";
     });
     pi.on("tool_call", (event) => {
       if (
@@ -58,7 +63,12 @@ export function eventTools(events: Events, mail?: MailWatch, telegram = true): E
       }),
       async execute(_, args) {
         return result(
-          target(args.name).create(args.name, args.action, args.instructions, args.webhook),
+          target(args.name).create(
+            args.name,
+            args.action,
+            args.instructions,
+            telegram && args.webhook !== false,
+          ),
         );
       },
     });
@@ -71,14 +81,22 @@ export function eventTools(events: Events, mail?: MailWatch, telegram = true): E
       async execute(_, args) {
         if (target(args.name) !== events) throw Error("请在邮件投递渠道绑定续做任务。");
         return result(
-          events.create(args.name, "resume", args.instructions, args.webhook, args.target),
+          events.create(
+            args.name,
+            "resume",
+            args.instructions,
+            telegram && args.webhook !== false,
+            args.target,
+          ),
         );
       },
     });
     pi.registerTool({
       name: "event_list",
       label: "查看事件入口",
-      description: "查看事件名、规则、一次性入口状态和本机 Webhook 地址，不含令牌。",
+      description: telegram
+        ? "查看事件名、规则、一次性入口状态和本机 Webhook 地址，不含令牌。"
+        : "查看共享邮箱的新邮件规则和一次性入口状态。",
       parameters: Type.Object({}),
       async execute() {
         const rules = events.list().filter((r) => r.name !== mailEvent);
@@ -91,7 +109,7 @@ export function eventTools(events: Events, mail?: MailWatch, telegram = true): E
       label: "查看事件历史",
       description:
         "查看最近 20 条事件的接收时间、分发状态、批次和关联任务。已分发不代表已执行或送达。",
-      parameters: Type.Object({ name: Type.Optional(name) }),
+      parameters: Type.Object({ name: Type.Optional(fields.name) }),
       async execute(_, args) {
         return result((args.name ? target(args.name) : events).history(args.name));
       },
@@ -110,7 +128,7 @@ export function eventTools(events: Events, mail?: MailWatch, telegram = true): E
       name: "event_delete",
       label: "删除事件入口",
       description: "撤销入口及未分发事件，不停止已分发的任务。",
-      parameters: Type.Object({ name }),
+      parameters: Type.Object({ name: fields.name }),
       async execute(_, args) {
         return result(target(args.name).remove(args.name));
       },

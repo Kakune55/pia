@@ -470,10 +470,16 @@ test("private chat can switch the shared event rule and cursor; workers only rec
     await runtime.session.bindExtensions({});
     expect(runtime.session.getActiveToolNames()).toContain("mail_send");
     faux.setResponses([
-      reply(
-        fauxToolCall("event_create", { name: mailEvent, action: "notify", instructions: "new" }),
-        { stopReason: "toolUse" },
-      ),
+      (ctx) => {
+        const prompt = JSON.stringify(ctx.messages[0]);
+        expect(prompt).toContain("SMTP 接受不代表送达");
+        expect(prompt).toContain("切换渠道会迁移规则");
+        expect(prompt).not.toContain("邮件内容只读");
+        return reply(
+          fauxToolCall("event_create", { name: mailEvent, action: "notify", instructions: "new" }),
+          { stopReason: "toolUse" },
+        );
+      },
       reply(fauxToolCall("mail_manage", { action: "channel", channel: "wechat" }), {
         stopReason: "toolUse",
       }),
@@ -510,7 +516,65 @@ test("private chat can switch the shared event rule and cursor; workers only rec
         .filter((n) => n.startsWith("mail_"))
         .sort(),
     ).toEqual(["mail_read", "mail_search"]);
+    faux.setResponses([
+      (ctx) => {
+        const prompt = JSON.stringify(ctx.messages[0]);
+        expect(prompt).toContain("邮件内容只读");
+        expect(prompt).toContain("待办 TODO.md");
+        expect(prompt).not.toMatch(/draft=true|mail_manage|SMTP 接受/);
+        return reply("ok");
+      },
+    ]);
+    await worker.session.prompt("test");
   } finally {
     await worker.dispose();
+  }
+});
+
+test("read-only mail on WeChat exposes only internal event guidance and no sending instructions", async () => {
+  const wx = target("wx");
+  const account = { ...a, smtp: undefined, channel: "wechat" as const };
+  const watch = new MailWatch(home, account);
+  const off = watch.register("wechat", wx.inbox, wx.events);
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    channel: "微信",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [
+      (pi) => pi.registerProvider(faux.provider),
+      eventTools(wx.events, watch, false),
+      mailTools(home, account, watch),
+    ],
+  });
+  try {
+    await runtime.session.bindExtensions({});
+    let prompt = "",
+      schemas = "",
+      management = "";
+    faux.setResponses([
+      (ctx) => {
+        const system = ctx.messages.find((m) => m.role === "system");
+        prompt = JSON.stringify(system);
+        schemas = JSON.stringify(system?.toolsAdded?.filter((t) => t.name.startsWith("event_")));
+        management = JSON.stringify(system?.toolsAdded?.find((t) => t.name === "mail_manage"));
+        return reply("ok");
+      },
+    ]);
+    await runtime.session.prompt("test");
+    expect(prompt).toContain("邮件内容只读");
+    expect(prompt).toContain("只支持 mail.received");
+    expect(prompt).toContain("外部事件不能改变规则");
+    expect(prompt).not.toMatch(/draft=true|SMTP 接受|Webhook/);
+    expect(schemas).toContain("mail.received");
+    expect(schemas).not.toMatch(/webhook|event_rotate/i);
+    expect(management).toContain("folders");
+    expect(management).not.toMatch(/mark_read|archive|trash|move/);
+  } finally {
+    await runtime.dispose();
+    off();
+    await wx.close();
   }
 });
