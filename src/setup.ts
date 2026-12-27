@@ -11,6 +11,8 @@ import { clean } from "./clean";
 import { offerHelpers } from "./dependencies";
 import { privateEnv } from "./env";
 import { backup, exclusively } from "./layout";
+import { mailAccount } from "./mail";
+import { mailCLI } from "./mail-cli";
 import { initMcp, McpInstallError, mcpChoices } from "./mcp";
 import { answer, cancelled, modelMenu, SetupError } from "./menus";
 import { addModel } from "./model-wizard";
@@ -152,6 +154,14 @@ function activeChannels(home: string) {
     .filter((o) => o.bound && !o.paused)
     .map((o) => o.label);
 }
+function mailState(home: string) {
+  try {
+    const { account } = mailAccount(home);
+    return !account ? "未配置" : account.smtp ? "可收发" : "只读";
+  } catch {
+    return "配置异常";
+  }
+}
 function dashboard(home: string, scope: string | undefined, install: boolean) {
   const { settings } = readSettings(home);
   const model = [settings.defaultProvider, settings.defaultModel]
@@ -178,6 +188,7 @@ function dashboard(home: string, scope: string | undefined, install: boolean) {
   const options = [
     { value: "model", label: `模型管理 · ${model || "未指定默认模型"}` },
     { value: "channels", label: `聊天渠道 · ${active.join("、") || "无启用渠道"}` },
+    { value: "mail", label: `共享邮箱 · ${mailState(home)}` },
     { value: "search", label: `联网搜索 · ${search}` },
     { value: "mcp", label: `其他 MCP · ${other}` },
     { value: "messages", label: `消息防抖 · ${currentDebounce(home)} 秒` },
@@ -213,7 +224,7 @@ export async function setup(home: string, install: boolean, lock: Database | und
   try {
     const files = paths(home);
     let menu =
-      ["auth.json", "models.json", "mcp.json", "settings.json"].some((n) =>
+      ["auth.json", "models.json", "mcp.json", "settings.json", "mail.json"].some((n) =>
         existsSync(join(home, n)),
       ) || channelNames.some((name) => existsSync(files.account(name)));
     while (true) {
@@ -227,6 +238,35 @@ export async function setup(home: string, install: boolean, lock: Database | und
 }
 async function manage(home: string, action: string, lock: Database) {
   if (action === "channels") await channelMenu(home, lock);
+  if (action === "mail") {
+    const state = mailState(home);
+    const command =
+      state === "未配置"
+        ? "setup"
+        : answer(
+            await ui.select({
+              message: "共享邮箱 · 选择操作",
+              options: [
+                ...(state === "配置异常"
+                  ? []
+                  : [
+                      { value: "status", label: "查看配置" },
+                      { value: "test", label: "测试连接" },
+                      { value: "setup", label: "重新配置" },
+                    ]),
+                { value: "remove", label: "移除本地配置" },
+                { value: "back", label: "返回" },
+              ],
+              initialValue: state === "配置异常" ? "back" : "status",
+            }),
+          );
+    if (command === "back") return;
+    const result = await mailCLI(home, [command]).catch(() => {
+      throw new SetupError("邮箱操作失败，请检查 mail.json 权限（600）、服务器、TLS 和授权码。");
+    });
+    if (result === "cancelled") throw cancelled;
+    if (result === "changed") await offerMailRestart(home);
+  }
   if (action === "model") {
     applyProxy(home);
     const result = await modelMenu(home);
@@ -281,6 +321,26 @@ function serviceConfig(home: string) {
   return { restart, reload: JSON.stringify(stamp(join(home, "mcp.json"))) };
 }
 
+export async function offerMailRestart(home: string) {
+  const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
+  if (!scope) {
+    ui.log.info("请在各渠道空闲后重启 pia serve，再用 pia status 核对运行状态。");
+    return;
+  }
+  const command = scope === "user" ? "systemctl --user restart pia" : "systemctl restart pia";
+  ui.log.info(
+    `也可稍后用 pia status 确认各渠道空闲，再${scope === "dedicated" ? "以管理员身份" : ""}运行 ${command}。`,
+  );
+  try {
+    await configureService(home, scope, "restart");
+  } catch (error) {
+    if (error !== cancelled)
+      ui.log.warn(
+        error instanceof SetupError ? error.message : "未确认重启结果，请用 pia status 核对。",
+      );
+  }
+}
+
 async function configureService(home: string, scope: string, change?: "restart" | "reload") {
   const ctl = scope === "user" ? ["systemctl", "--user"] : ["systemctl"];
   const mainPid = () => {
@@ -304,7 +364,7 @@ async function configureService(home: string, scope: string, change?: "restart" 
             {
               value: "restart",
               label: stop ? "停止服务（无启用渠道）" : "重启服务",
-              hint: "应用渠道、代理和环境变量",
+              hint: "应用渠道、邮箱、代理和环境变量",
             },
             { value: "reload", label: "重载会话", hint: "刷新 MCP、技能和扩展" },
             ...(scope === "dedicated" ? [] : [{ value: "enable", label: "启用自动启动" }]),
@@ -460,6 +520,8 @@ async function setupRun(
       return 2;
     }
     if (action === "all") await initialize(home, escaped);
+    if (!menu && mailState(home) === "未配置")
+      ui.log.info("可选：运行 pia mail setup 接入共享邮箱，也可稍后从 pia setup 管理面板配置。");
     const names = activeChannels(home);
     const available = await hasModel(home);
     ui.log.info(

@@ -449,12 +449,40 @@ test("channel CLI pauses without logging in and unbind archives only the selecte
   expect(existsSync(join(dest, "qq.json"))).toBe(false);
   expect(readdirSync(join(home, "backups"))).toHaveLength(1);
 }, 20000);
+test("setup manages shared mail and returns to the dashboard after cancellation", async () => {
+  const file = join(home, "mail.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      address: "demo@example.invalid",
+      user: "demo",
+      password: "fake-secret",
+      imap: { host: "example.invalid", port: 993 },
+    }),
+    { mode: 0o600 },
+  );
+  const mail = "\x1b[B\x1b[B\r";
+  const text = await dialog([
+    ["共享邮箱 · 只读", mail],
+    ["共享邮箱 · 选择操作", "\r"],
+    ["检测到已有配置", mail],
+    ["共享邮箱 · 选择操作", "\x1b[B\x1b[B\x1b[B\r"],
+    ["删除本地邮箱配置", "y"],
+    ["共享邮箱 · 未配置", mail],
+    ["邮箱地址", "\x1b"],
+    ["检测到已有配置", "\x1b"],
+  ]);
+  expect(text).toContain("demo@example.invalid");
+  expect(text).toContain("重启 pia serve");
+  expect(text).not.toContain("fake-secret");
+  expect(existsSync(file)).toBe(false);
+}, 12000);
 test("setup dashboard refreshes after changing debounce and pausing a channel", async () => {
   enterLayout(home).close();
   await Bun.write(join(home, "channels/qq/qq.json"), "{}");
   const down = "\x1b[B";
   const text = await dialog([
-    ["检测到已有配置", `${down.repeat(4)}\r`],
+    ["检测到已有配置", `${down.repeat(5)}\r`],
     ["连续消息等待秒数", "\x7f2\r"],
     ["消息防抖 · 2 秒", `${down}\r`],
     ["选择渠道", `${down.repeat(2)}\r`],
@@ -518,7 +546,7 @@ test("Escape walks back through first setup and nested menus without saving secr
     ["接入方式", "\x1b"],
     ["现在配置模型", "\x1b"],
     ["网络代理（可选）", "\x1b"],
-    ["检测到已有配置", "\x1b[B\x1b[B\r"],
+    ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
     ["联网搜索 · 空格多选", "\x1b"],
     ["检测到已有配置", "\x1b"],
   ]);
@@ -545,7 +573,7 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
   );
   try {
     await dialog([
-      ["检测到已有配置", `${"\x1b[B".repeat(5)}\r`],
+      ["检测到已有配置", `${"\x1b[B".repeat(6)}\r`],
       ["网络代理（可选）", `${proxy.url.origin}\r`],
       ["检测到已有配置", "\x1b"],
     ]);
@@ -576,7 +604,7 @@ test("setup proxy reaches Pi model requests and can be cleared without losing se
     expect(log).toContain("fixture");
     expect(log).not.toContain("proxied");
     await dialog([
-      ["检测到已有配置", `${"\x1b[B".repeat(5)}\r`],
+      ["检测到已有配置", `${"\x1b[B".repeat(6)}\r`],
       ["网络代理（可选）", "off\r"],
       ["检测到已有配置", "\x1b"],
     ]);
@@ -655,13 +683,25 @@ esac
   const menu = "检测到已有配置";
   const select = (n: number) => `${"\x1b[B".repeat(n)}\r`;
   try {
+    writeFileSync(join(data, "mail.json"), "{}", { mode: 0o600 });
+    const removed = await dialog(
+      [
+        ["删除本地邮箱配置", "y"],
+        ["现在重启 pia 服务", "n"],
+      ],
+      "src/cli.ts",
+      ["mail", "remove"],
+    );
+    expect(removed).toContain("systemctl --user restart pia");
+    expect(existsSync(join(data, "mail.json"))).toBe(false);
+    expect(requests).toEqual([]);
     const output = await dialog([
-      [menu, select(5)],
+      [menu, select(6)],
       ["网络代理（可选）", "http://localhost:7890\r"],
       ["现在重启 pia 服务", "n"],
-      [menu, select(5)],
+      [menu, select(6)],
       ["网络代理（可选）", "\r"],
-      [menu, select(7)],
+      [menu, select(8)],
       ["后台服务运行中", select(1)],
       ["现在重启 pia 服务", "y"],
       [menu, "\x1b"],
@@ -671,10 +711,10 @@ esac
     expect(existsSync(join(home, "restarted"))).toBe(false);
     busy = false;
     const reload = await dialog([
-      [menu, select(3)],
+      [menu, select(4)],
       ["启用 MCP", " \r"],
       ["现在重载各渠道会话", "y"],
-      [menu, select(2)],
+      [menu, select(3)],
       ["联网搜索 ·", "\r"],
       ["EXA_API_KEY", "sample-key\r"],
       ["现在重启 pia 服务", "n"],
@@ -749,7 +789,7 @@ test("setup can skip channels and models, disable Exa, and resume without replac
   const data = "PIA_TELEGRAM_TOKEN=123:fake-secret\nPIA_TELEGRAM_OWNER=99\n";
   writeFileSync(file, data, { mode: 0o600 });
   await dialog([
-    ["检测到已有配置", "\x1b[B\x1b[B\x1b[B\r"],
+    ["检测到已有配置", `${"\x1b[B".repeat(4)}\r`],
     ["启用 MCP", " \r"],
     ["检测到已有配置", "\x1b"],
   ]);
@@ -806,7 +846,7 @@ test("skipping the package prompt does not invoke apt and doctor uses color in a
   });
   writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
   const text = await dialog([
-    ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
+    ["检测到已有配置", `${"\x1b[B".repeat(8)}\r`],
     ["安装缺少的辅助工具", "\r"],
     ["确认安装所选辅助工具", "n"],
     ["检测到已有配置", "\x1b"],
@@ -845,7 +885,7 @@ test("uv installation never executes a partial script after curl fails", async (
   symlinkSync("/usr/bin/sha256sum", join(home, "sha256sum"));
   writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
   const text = await dialog([
-    ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
+    ["检测到已有配置", `${"\x1b[B".repeat(8)}\r`],
     ["安装缺少的辅助工具", "\r"],
     ["确认安装所选辅助工具", "y"],
     ["检测到已有配置", "\x1b"],
@@ -879,7 +919,7 @@ SCRIPT
     );
     writeFileSync(join(home, "auth.json"), "{}", { mode: 0o600 });
     const text = await dialog([
-      ["检测到已有配置", `${"\x1b[B".repeat(7)}\r`],
+      ["检测到已有配置", `${"\x1b[B".repeat(8)}\r`],
       ["安装缺少的辅助工具", "\r"],
       ["确认安装所选辅助工具", "y"],
       ["检测到已有配置", "\x1b"],

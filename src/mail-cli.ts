@@ -29,14 +29,15 @@ export async function mailCLI(home: string, args: string[]) {
     }
   }
   if (cmd === "remove") {
-    if (
-      (await ui.confirm({
-        message: "删除本地邮箱配置？服务器邮件不受影响。",
-        initialValue: false,
-      })) === true
-    ) {
+    const confirmed = await ui.confirm({
+      message: "删除本地邮箱配置？服务器邮件不受影响。",
+      initialValue: false,
+    });
+    if (ui.isCancel(confirmed)) return "cancelled";
+    if (confirmed) {
       rmSync(join(home, "mail.json"), { force: true });
       console.log("已移除配置，请重启服务生效。");
+      return "changed";
     }
     return;
   }
@@ -108,7 +109,9 @@ export async function mailCLI(home: string, args: string[]) {
     await verify(next);
     save(next);
     console.log("邮箱配置已保存，请重启服务生效。");
+    return "changed";
   } catch (e) {
     if (e !== cancelled) throw e;
+    return "cancelled";
   }
 }

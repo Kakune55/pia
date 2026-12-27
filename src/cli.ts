@@ -395,7 +395,8 @@ if (action === "--version") {
   }
 } else if (action === "mail") {
   try {
-    await (await import("./mail-cli")).mailCLI(home, args.slice(1));
+    const result = await (await import("./mail-cli")).mailCLI(home, args.slice(1));
+    if (result === "changed") await (await import("./setup")).offerMailRestart(home);
   } catch {
     console.error("邮箱操作失败，请检查 mail.json 权限（600）、服务器、TLS 和授权码。");
     process.exitCode = 1;

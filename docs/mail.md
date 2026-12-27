@@ -4,7 +4,9 @@
 
 ## 接入
 
-在私人终端运行 `pia mail setup`，输入邮箱地址、IMAP 服务器、可选 SMTP 服务器、登录用户名、密码或应用授权码，选择新邮件投递渠道或不监听。向导验证 IMAP 和 SMTP 登录，不发送测试邮件。使用 IMAP 993、SMTP 465 时直接连接 TLS；IMAP 143 和 SMTP 587 强制 STARTTLS。暂不支持仅允许 OAuth 的账号。
+在私人终端运行 `pia mail setup`，或进入 `pia setup` →「共享邮箱」。输入邮箱地址、IMAP 服务器、可选 SMTP 服务器、登录用户名、密码或应用授权码，选择新邮件投递渠道或不监听。向导验证 IMAP 和 SMTP 登录，不发送测试邮件。使用 IMAP 993、SMTP 465 时直接连接 TLS；IMAP 143 和 SMTP 587 强制 STARTTLS。暂不支持仅允许 OAuth 的账号。
+
+保存或移除后，已安装的后台服务会提示是否重启。选择稍后时，先用 `pia status` 确认各渠道空闲，再执行 `systemctl restart pia`（用户服务用 `systemctl --user restart pia`）。前台运行时请重新启动 `pia serve`。只重载会话不能应用邮箱配置。
 
 `pia mail status` 查看配置摘要，`pia mail test` 重新验证，`pia mail remove` 移除本地配置。设置或移除后请重启服务。凭据保存在数据目录的 `mail.json`（权限 600），请保护好本机和备份。只配置 IMAP 时应用只开放查询、读取和附件下载。需要严格限制权限时也应在服务端限制账号权限。
 
