@@ -5,6 +5,7 @@ import type { TaskManager } from "./tasks";
 
 export const eventName = /^[a-z][a-z0-9._-]{0,63}$/;
 export const eventLimit = 16 * 1024;
+export const mailEvent = "mail.received";
 // Unlike scheduler IDs this sentinel cannot be addressed by /unschedule.
 export const eventReport = Number.MIN_SAFE_INTEGER;
 type Action = "notify" | "assistant" | "worker" | "resume";
@@ -71,7 +72,7 @@ export class Events {
         `INSERT INTO event_rules(name,action,instructions,target,generation) VALUES (?,?,?,?,?)`,
         [name, action, instructions.trim(), task?.id ?? null, task?.generation ?? null],
       );
-      if (webhook) this.token(name);
+      if (webhook && name !== mailEvent) this.token(name);
       const created = this.rule(name);
       if (!created) throw Error("入口保存失败。");
       return this.describe(created);
@@ -139,6 +140,7 @@ export class Events {
     const name = url.pathname.slice("/events/".length);
     if (!url.pathname.startsWith("/events/") || !eventName.test(name))
       return error(404, "invalid event path");
+    if (name === mailEvent) return error(403, "internal event");
     if (request.method !== "POST") return error(405, "POST required");
     const rule = this.rule(name);
     if (!local) {
@@ -169,6 +171,19 @@ export class Events {
     const current = this.rule(name);
     if (!current || current.id !== rule.id || (!local && current.secret !== rule.secret))
       return error(403, "event changed");
+    return this.enqueue(current, body, key);
+  }
+
+  emit(name: string, data: unknown, key: string) {
+    const rule = this.rule(name);
+    if (!rule || rule.consumed) return true;
+    const body = JSON.stringify(data);
+    if (Buffer.byteLength(body) > eventLimit) return false;
+    return this.enqueue(rule, body, key).ok;
+  }
+
+  private enqueue(rule: Rule, body: string, key: string | null) {
+    const { name } = rule;
     const now = Date.now();
     if (key) {
       const old = this.db
@@ -178,7 +193,7 @@ export class Events {
         .get(rule.id, key);
       if (old) return Response.json({ id: old.id, duplicate: true });
     }
-    if (current.consumed) return error(410, "one-shot event consumed");
+    if (rule.consumed) return error(410, "one-shot event consumed");
     if (
       this.db
         .query("SELECT 1 FROM arrivals WHERE rule=? AND received>? LIMIT 1 OFFSET 29")

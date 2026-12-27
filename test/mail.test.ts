@@ -1,0 +1,362 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import type { ImapFlow } from "imapflow";
+import { eventTools } from "../src/event-tools";
+import { Events, mailEvent } from "../src/events";
+import { credentialPath } from "../src/guard";
+import { Inbox } from "../src/inbox";
+import { type MailAccount, mailAccount, messageId } from "../src/mail";
+import { compose, mailTools, manageMail, readMail, searchMail } from "../src/mail-tools";
+import { MailWatch } from "../src/mail-watch";
+import { localSession, openRuntime, prepareHome } from "../src/session";
+import { TaskManager } from "../src/tasks";
+
+const a: MailAccount = {
+  address: "pia@example.org",
+  user: "pia",
+  password: "private-for-test",
+  imap: { host: "127.0.0.1", port: 993 },
+  smtp: { host: "127.0.0.1", port: 465 },
+  channel: "telegram",
+  paused: true,
+};
+const prev = process.env.PI_CODING_AGENT_DIR;
+let home: string;
+function target(name: string) {
+  const inbox = new Inbox(join(home, `${name}.sqlite`), 42);
+  const tasks = new TaskManager(home, inbox);
+  const events = new Events(inbox, tasks);
+  return {
+    inbox,
+    events,
+    async close() {
+      await tasks.close();
+      inbox.close();
+    },
+  };
+}
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "pia-mail-"));
+  process.env.PI_CODING_AGENT_DIR = home;
+  prepareHome(home);
+  mailAccount(home).save(a);
+});
+afterEach(() => {
+  if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = prev;
+  rmSync(home, { recursive: true, force: true });
+});
+test("mail credentials are private, protected and omitted from status", () => {
+  const path = join(home, "mail.json");
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(credentialPath(home, path)).toBe(true);
+  expect(credentialPath(home, `${path}.123.tmp`)).toBe(true);
+  expect(JSON.stringify(new MailWatch(home, a).status())).not.toContain(a.password);
+  chmodSync(path, 0o644);
+  expect(() => mailAccount(home)).toThrow("600");
+});
+
+test("server search and section reads use UIDs, prefer plain text, and only download requested parts", async () => {
+  const calls: string[] = [];
+  const html = '<p>欢迎</p><img src="https://invalid.example/test">';
+  const structure = {
+    type: "multipart/mixed",
+    childNodes: [
+      { type: "text/html", part: "1" },
+      { type: "text/plain", part: "2" },
+      {
+        type: "application/pdf",
+        part: "3",
+        dispositionParameters: { filename: "../../secret.pdf" },
+      },
+    ],
+  };
+  const client = {
+    mailboxOpen: async (_: string, options: unknown) => {
+      expect(options).toEqual({ readOnly: true });
+      return { uidValidity: 99n };
+    },
+    search: async (q: unknown, opts: unknown) => {
+      expect(q).toEqual({ subject: "abc", seen: false, flagged: true });
+      expect(opts).toEqual({ uid: true });
+      return [2, 5];
+    },
+    fetchAll: async (ids: number[]) =>
+      ids.map((uid) => ({ uid, flags: new Set(), envelope: { subject: "abc" } })),
+    fetchOne: async () => ({ uid: 5, bodyStructure: structure }),
+    download: async (_: string, part: string) => {
+      calls.push(part);
+      return {
+        content: Readable.from([
+          Buffer.from(part === "1" ? html : part === "2" ? "x".repeat(12001) : "pdf"),
+        ]),
+      };
+    },
+  } as unknown as ImapFlow;
+  const id = "A:B:99:5";
+  expect(messageId(id).folder).toBe("A:B");
+  expect(
+    await searchMail(client, {
+      folder: "A:B",
+      subject: "abc",
+      unread: true,
+      starred: true,
+      limit: 1,
+    }),
+  ).toMatchObject({ total: 2, messages: [{ id, unread: true }] });
+  const first = await readMail(client, home, { id });
+  expect(first.nextOffset).toBe(12000);
+  expect(calls).toEqual(["2"]);
+  const second = await readMail(client, home, { id, offset: 12000, attachments: ["3"] });
+  expect(second.text).toBe("x");
+  expect(calls).toEqual(["2", "2", "3"]);
+  const file = second.attachments[0] as { path?: string };
+  expect(file.path).toStartWith(join(home, "workspace", "mail-"));
+  expect(readFileSync(file.path ?? "", "utf8")).toBe("pdf");
+  structure.childNodes.splice(1, 1);
+  expect((await readMail(client, home, { id })).text.trim()).toBe("欢迎");
+  await expect(readMail(client, home, { id: "INBOX:98:5" })).rejects.toThrow("编号已变化");
+});
+
+test("replies follow Reply-To and thread headers; file access and moves are scoped", async () => {
+  const client = {
+    mailboxOpen: async () => ({ uidValidity: 1n }),
+    fetchOne: async () => ({
+      headers: Buffer.from("References: <root@x>\r\n"),
+      envelope: {
+        subject: "test",
+        messageId: "<original@x>",
+        from: [{ address: "from@x" }],
+        replyTo: [{ address: "reply@x" }],
+        to: [{ address: a.address }, { address: "other@x" }],
+        cc: [{ address: "other@x" }],
+      },
+    }),
+    search: async () => [2],
+    list: async () => [{ specialUse: "\\Trash", path: "Trash" }],
+    capabilities: new Map([["MOVE", true]]),
+    messageMove: async (ids: number[], folder: string, opts: unknown) => {
+      expect([ids, folder, opts]).toEqual([[2], "Trash", { uid: true }]);
+      return true;
+    },
+  } as unknown as ImapFlow;
+  const id = "INBOX:1:2";
+  const args = { replyTo: id, replyAll: true, text: "ok" };
+  expect(await compose(client, home, a, args)).toMatchObject({
+    to: ["reply@x"],
+    cc: ["other@x"],
+    subject: "Re: test",
+    inReplyTo: "<original@x>",
+    references: ["<root@x>", "<original@x>"],
+  });
+  await expect(
+    compose(client, home, a, { ...args, attachments: ["../mail.json"] }),
+  ).rejects.toThrow("凭据");
+  writeFileSync(join(home, "workspace", "file.txt"), "file");
+  const mail = await compose(client, home, a, { ...args, attachments: ["file.txt"] });
+  expect(mail.attachments[0]?.content.toString()).toBe("file");
+  await manageMail(client, { action: "trash", ids: [id] });
+  await expect(
+    manageMail(client, { action: "move", folder: "test", ids: [id, "else:1:2"] }),
+  ).rejects.toThrow("文件夹");
+});
+
+test("mail cursor skips history, survives restart and retries backpressure without duplicate events", async () => {
+  const signal = new AbortController().signal;
+  let next = 40,
+    validity = 3n;
+  const c = {
+    status: async () => ({ uidNext: next, uidValidity: validity }),
+    search: async ({ uid }: { uid: string }) =>
+      Array.from({ length: next - Number(uid.split(":")[0]) }, (_, i) => next - 1 - i),
+    fetchAll: async (ids: number[]) =>
+      ids.map((uid) => ({
+        uid,
+        envelope: { subject: `msg${uid}` },
+        source: Buffer.from("private body"),
+      })),
+  } as unknown as ImapFlow;
+  let t = target("one");
+  let w = new MailWatch(home, a);
+  w.register("telegram", t.inbox, t.events);
+  try {
+    expect(t.events.create(mailEvent, "notify", "新邮件").webhook).toBeNull();
+    expect(
+      (
+        await t.events.handle(
+          new Request("http://localhost/events/mail.received", { method: "POST" }),
+          true,
+        )
+      ).status,
+    ).toBe(403);
+    await w.sync(t, c, signal);
+    expect(t.events.history()).toHaveLength(0);
+    await t.close();
+    t = target("one");
+    w = new MailWatch(home, a);
+    w.register("telegram", t.inbox, t.events);
+    next = 42;
+    await w.sync(t, c, signal);
+    t.inbox.db.run("UPDATE mail_cursor SET uid=39");
+    await w.sync(t, c, signal);
+    expect(t.events.history()).toHaveLength(2);
+    expect(t.inbox.db.serialize().includes(Buffer.from("private body"))).toBe(false);
+    t.events.fire(Date.now() + 3000);
+    expect(t.inbox.nextOutput()?.body).toContain("INBOX:3:40");
+    next = 71;
+    expect(await w.sync(t, c, signal)).toBe(false);
+    expect(t.inbox.db.query("SELECT uid FROM mail_cursor").get()).toEqual({ uid: 69 });
+    t.inbox.db.run("UPDATE arrivals SET received=0");
+    expect(await w.sync(t, c, signal)).toBe(true);
+    expect(t.inbox.db.query("SELECT uid FROM mail_cursor").get()).toEqual({ uid: 70 });
+    validity = 4n;
+    await w.sync(t, c, signal);
+    expect(t.inbox.db.query("SELECT count(*) AS n FROM arrivals").get()).toEqual({ n: 31 });
+    expect(
+      t.inbox.db.query("SELECT body FROM outbox WHERE body LIKE '%UIDVALIDITY%'").get(),
+    ).toBeTruthy();
+  } finally {
+    await t.close();
+  }
+});
+
+test("an IDLE disconnect reconnects, catches up without IDLE, and closes on shutdown", async () => {
+  const t = target("listen");
+  const listening = Promise.withResolvers<void>();
+  const caughtUp = Promise.withResolvers<void>();
+  let attempts = 0,
+    closed = 0;
+  const watch = new MailWatch(home, { ...a, paused: false }, () => {
+    const first = ++attempts === 1;
+    const c = Object.assign(new EventEmitter(), {
+      usable: true,
+      capabilities: new Map(first ? [["IDLE", true]] : []),
+      async connect() {},
+      async mailboxOpen() {},
+      async status() {
+        return { uidValidity: 9n, uidNext: first ? 1 : 2 };
+      },
+      async search() {
+        return [1];
+      },
+      async fetchAll() {
+        return [{ uid: 1, envelope: { subject: "offline mail" } }];
+      },
+      async idle() {
+        listening.resolve();
+        queueMicrotask(() => c.close());
+      },
+      close() {
+        if (c.usable) {
+          closed++;
+          c.usable = false;
+          c.emit("close");
+        }
+      },
+    });
+    return c as unknown as ImapFlow;
+  });
+  t.events.create(mailEvent, "notify", "notice");
+  t.events.onChange = () => caughtUp.resolve();
+  const stop = watch.register("telegram", t.inbox, t.events);
+  try {
+    await listening.promise;
+    expect(watch.status().state).toBe("IDLE");
+    await caughtUp.promise;
+    await Promise.resolve();
+    expect(watch.status().state).toBe("轮询");
+    expect(t.events.history()).toHaveLength(1);
+    expect(attempts).toBe(2);
+  } finally {
+    stop();
+    await t.close();
+  }
+  expect(closed).toBe(2);
+}, 8000);
+
+test("private chat can switch the shared event rule and cursor; workers only receive read tools", async () => {
+  const tg = target("tg"),
+    wx = target("wx");
+  const watch = new MailWatch(
+    home,
+    a,
+    () =>
+      ({
+        connect: async () => {
+          throw Object.assign(Error("offline"), { authenticationFailed: true });
+        },
+        close() {},
+      }) as unknown as ImapFlow,
+  );
+  const off = watch.register("telegram", tg.inbox, tg.events);
+  const off2 = watch.register("wechat", wx.inbox, wx.events);
+  await watch.sync(
+    tg,
+    { status: async () => ({ uidNext: 42, uidValidity: 6n }) } as unknown as ImapFlow,
+    new AbortController().signal,
+  );
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [
+      (pi) => pi.registerProvider(faux.provider),
+      eventTools(tg.events, watch),
+      mailTools(home, a, watch),
+    ],
+  });
+  try {
+    await runtime.session.bindExtensions({});
+    expect(runtime.session.getActiveToolNames()).toContain("mail_send");
+    faux.setResponses([
+      reply(
+        fauxToolCall("event_create", { name: mailEvent, action: "notify", instructions: "new" }),
+        { stopReason: "toolUse" },
+      ),
+      reply(fauxToolCall("mail_manage", { action: "channel", channel: "wechat" }), {
+        stopReason: "toolUse",
+      }),
+      reply("done"),
+    ]);
+    await runtime.session.prompt("将邮件通知改到微信");
+    expect(mailAccount(home).account?.channel).toBe("wechat");
+    expect(wx.inbox.db.query("SELECT uid FROM mail_cursor").get()).toEqual({ uid: 41 });
+    expect(tg.events.list()).toHaveLength(0);
+    expect(wx.events.list()[0]).toMatchObject({ name: mailEvent, webhook: null });
+    expect(wx.inbox.nextOutput()?.body).toContain("认证失败");
+    expect(JSON.stringify(runtime.session.messages)).not.toContain(a.password);
+    expect(watch.route("off").channel).toBe("off");
+    expect(() => watch.route("qq")).toThrow("未连接");
+  } finally {
+    await runtime.dispose();
+    off();
+    off2();
+    await tg.close();
+    await wx.close();
+  }
+  const worker = await openRuntime({
+    home,
+    role: "worker",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider), mailTools(home, a)],
+  });
+  try {
+    await worker.session.bindExtensions({});
+    expect(
+      worker.session
+        .getActiveToolNames()
+        .filter((n) => n.startsWith("mail_"))
+        .sort(),
+    ).toEqual(["mail_read", "mail_search"]);
+  } finally {
+    await worker.dispose();
+  }
+});

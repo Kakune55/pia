@@ -1,6 +1,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type Events, eventName } from "./events";
+import { type Events, eventName, mailEvent } from "./events";
+import type { MailWatch } from "./mail-watch";
 
 const name = Type.String({
   pattern: eventName.source,
@@ -24,7 +25,15 @@ const result = (data: unknown) => ({
   details: data,
 });
 
-export function eventTools(events: Events): ExtensionFactory {
+export function eventTools(events: Events, mail?: MailWatch, telegram = true): ExtensionFactory {
+  function target(name: string) {
+    if (name === mailEvent) {
+      if (!mail) throw Error("未启用邮箱。");
+      return mail.events();
+    }
+    if (!telegram) throw Error("本渠道只支持 mail.received 内部事件。");
+    return events;
+  }
   return (pi) => {
     let userTurn = false;
     pi.on("before_agent_start", async (event) => {
@@ -51,7 +60,9 @@ export function eventTools(events: Events): ExtensionFactory {
         ]),
       }),
       async execute(_, args) {
-        return result(events.create(args.name, args.action, args.instructions, args.webhook));
+        return result(
+          target(args.name).create(args.name, args.action, args.instructions, args.webhook),
+        );
       },
     });
     pi.registerTool({
@@ -61,6 +72,7 @@ export function eventTools(events: Events): ExtensionFactory {
         "为已暂停或完成的任务创建一次性事件入口，接收第一条事件后续做原任务。先核对任务及授权范围。",
       parameters: Type.Object({ ...fields, target: Type.Integer({ minimum: 1 }) }),
       async execute(_, args) {
+        if (target(args.name) !== events) throw Error("请在邮件投递渠道绑定续做任务。");
         return result(
           events.create(args.name, "resume", args.instructions, args.webhook, args.target),
         );
@@ -72,7 +84,9 @@ export function eventTools(events: Events): ExtensionFactory {
       description: "查看事件名、规则、一次性入口状态和本机 Webhook 地址，不含令牌。",
       parameters: Type.Object({}),
       async execute() {
-        return result(events.list());
+        const rules = events.list().filter((r) => r.name !== mailEvent);
+        if (mail) rules.push(...mail.rules());
+        return result(rules);
       },
     });
     pi.registerTool({
@@ -82,25 +96,26 @@ export function eventTools(events: Events): ExtensionFactory {
         "查看最近 20 条事件的接收时间、分发状态、批次和关联任务。已分发不代表已执行或送达。",
       parameters: Type.Object({ name: Type.Optional(name) }),
       async execute(_, args) {
-        return result(events.history(args.name));
+        return result((args.name ? target(args.name) : events).history(args.name));
       },
     });
-    pi.registerTool({
-      name: "event_rotate",
-      label: "轮换事件令牌",
-      description: "撤销旧令牌，宿主将新令牌作为文件单独发给用户。",
-      parameters: Type.Object({ name }),
-      async execute(_, args) {
-        return result(events.rotate(args.name));
-      },
-    });
+    if (telegram)
+      pi.registerTool({
+        name: "event_rotate",
+        label: "轮换事件令牌",
+        description: "撤销旧令牌，宿主将新令牌作为文件单独发给用户。",
+        parameters: Type.Object({ name }),
+        async execute(_, args) {
+          return result(events.rotate(args.name));
+        },
+      });
     pi.registerTool({
       name: "event_delete",
       label: "删除事件入口",
       description: "撤销入口及未分发事件，不停止已分发的任务。",
       parameters: Type.Object({ name }),
       async execute(_, args) {
-        return result(events.remove(args.name));
+        return result(target(args.name).remove(args.name));
       },
     });
   };

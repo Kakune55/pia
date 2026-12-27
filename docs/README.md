@@ -10,6 +10,7 @@
 | 管理 Exa、Tavily、Brave Search，查询技术文档，添加 MCP 服务 | [联网搜索与 MCP](mcp.md) |
 | 设置工作目录、修改长期记忆、添加技能 | [本地配置与扩展](setup.md) · [运行权限](setup.md#运行权限) |
 | 让 pia 在手机上回复我 | [Telegram](channels.md#telegram) · [微信](channels.md#微信) · [QQ](channels.md#qq) |
+| 查收、回复邮件和设置新邮件通知 | [共享邮箱](mail.md) |
 | 交代后台工作、补充要求、找回以前的结果 | [私聊命令与后台任务](tasks.md) |
 | 设置提醒、定期整理资料、接收外部事件 | [提醒与自动化](automation.md) · [Webhook](automation.md#外部事件) |
 | 在服务器上长期运行、更新或查看日志 | [Debian / systemd 常驻部署](deployment.md) |

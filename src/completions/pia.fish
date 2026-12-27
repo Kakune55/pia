@@ -2,10 +2,12 @@ function __pia_candidates
     set -l args (commandline -opc)
     set -e args[1]
     if not count $args >/dev/null
-        string split ' ' 'setup update uninstall serve reload model mcp channel debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+        string split ' ' 'setup update uninstall serve reload model mcp channel mail debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
         return
     end
     switch "$args[1]"
+        case mail
+            test (count $args) -eq 1; and printf '%s\n' setup status test remove
         case debounce
             test (count $args) -eq 1; and printf '%s\n' reset --help
         case clean

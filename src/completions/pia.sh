@@ -4,7 +4,7 @@ _pia_candidates() {
   local cur=$1
   shift
   if (( $# == 0 )); then
-    echo 'setup update uninstall serve reload model mcp channel debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
+    echo 'setup update uninstall serve reload model mcp channel mail debounce completion emit storage backup clean migrate usage doctor logs status mcp-tools tasks jobs schedules runs outbox events event-history --help --version -p'
     return
   fi
   case "$1" in
@@ -13,6 +13,7 @@ _pia_candidates() {
     usage) if [[ ${*##* } == --role ]]; then echo 'assistant worker'; else echo 'today yesterday week month 7d 30d all --role --model --json --help'; fi ;;
     update) if (( $# == 1 )); then echo --check; fi ;;
     completion) if (( $# == 1 )); then echo 'bash zsh fish'; fi ;;
+    mail) if (( $# == 1 )); then echo 'setup status test remove'; fi ;;
     logs)
       case "${*##* }" in
         -n|--lines) echo '80 200 all' ;;

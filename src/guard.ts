@@ -13,6 +13,7 @@ const sensitive = [
   "telegram.env",
   "pia.env",
   "models.json",
+  "mail.json",
   "qq.json",
   "wechat.json",
 ];
@@ -37,7 +38,7 @@ export function credentialPath(home: string, path: string) {
         name,
       ) ||
       /^(qq|wechat|telegram-\d+)\.sqlite(?:-journal|-wal|-shm)?$/.test(name) ||
-      /^(models\.json\.|mcp\.json\.|pia\.env\.|\.pair-)/.test(name)
+      /^(mail\.json\.|models\.json\.|mcp\.json\.|pia\.env\.|\.pair-)/.test(name)
     );
   }
   return (

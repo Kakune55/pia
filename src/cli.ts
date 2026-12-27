@@ -77,6 +77,7 @@ try {
   if (setupCommand && interactive) setupLock = acquire(true);
   else if (
     sessionCommand ||
+    (action === "mail" && args[1] !== "--help") ||
     (action === "debounce" && args[1] !== "--help") ||
     (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
   ) {
@@ -386,6 +387,13 @@ if (action === "--version") {
     );
     process.exitCode = 1;
   }
+} else if (action === "mail") {
+  try {
+    await (await import("./mail-cli")).mailCLI(home, args.slice(1));
+  } catch {
+    console.error("邮箱操作失败，请检查 mail.json 权限（600）、服务器、TLS 和授权码。");
+    process.exitCode = 1;
+  }
 } else if (action === "channel") {
   await channelCLI();
 } else if (action === "emit" && args[1] && args[2] && args.length <= 4) {
@@ -475,6 +483,7 @@ if (action === "--version") {
 
 聊天渠道
 ${channelUsage}
+  pia mail setup | status | test | remove
   ${debounceHelp}
 
 模型与工具

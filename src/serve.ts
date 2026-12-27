@@ -2,7 +2,11 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+  type AgentSession,
+  type ExtensionFactory,
+  SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments, promptWithAttachments } from "./attachments";
 import {
@@ -19,6 +23,7 @@ import { compactIdle, takeCompaction } from "./compaction";
 import { eventTools } from "./event-tools";
 import { Events, eventReport, startWebhook } from "./events";
 import { Inbox, type Report } from "./inbox";
+import type { MailWatch } from "./mail-watch";
 import { ModelControl, modelFailure } from "./models";
 import { paths } from "./paths";
 import { QQ, qqAccount } from "./qq";
@@ -245,6 +250,10 @@ export async function runChannel(
     ["write", "写入文件"],
     ["edit", "编辑文件"],
     ["memory_search", "检索记忆"],
+    ["mail_search", "搜索邮件"],
+    ["mail_read", "读取邮件"],
+    ["mail_send", "撰写邮件"],
+    ["mail_manage", "管理邮箱"],
     ["send_file", "将文件加入发件箱"],
     ["task_create", "安排后台任务"],
   ]);
@@ -700,6 +709,27 @@ export async function serve(home: string, signal: AbortSignal) {
   const stop = new AbortController();
   const closed = AbortSignal.any([stop.signal, signal]);
   const updates = startUpdates(home, closed);
+  let mail: { watch: MailWatch; assistant: ExtensionFactory; worker: ExtensionFactory } | undefined;
+  if (existsSync(join(home, "mail.json"))) {
+    try {
+      const [{ mailAccount }, { MailWatch }, { mailTools }] = await Promise.all([
+        import("./mail"),
+        import("./mail-watch"),
+        import("./mail-tools"),
+      ]);
+      const { account } = mailAccount(home);
+      if (account) {
+        const watch = new MailWatch(home, account);
+        mail = {
+          watch,
+          assistant: mailTools(home, account, watch),
+          worker: mailTools(home, account),
+        };
+      }
+    } catch {
+      console.warn("pia: 邮箱未启用，请检查 mail.json 和权限。");
+    }
+  }
   const restarts =
     process.env.PIA_MANAGED_RESTART === "1" && process.env.INVOCATION_ID
       ? new Restarts(() => {
@@ -737,8 +767,8 @@ export async function serve(home: string, signal: AbortSignal) {
     const inbox = new Inbox(files.database(name, botId), owner, channelLabels[name], offset, home);
     try {
       const api = adapter(inbox);
-      const tasks = new TaskManager(home, inbox);
-      const events = name === "telegram" ? new Events(inbox, tasks) : undefined;
+      const tasks = new TaskManager(home, inbox, mail ? { extensions: [mail.worker] } : {});
+      const events = name === "telegram" || mail ? new Events(inbox, tasks) : undefined;
       const terminal = new Terminal(inbox, cwd);
       const runtime = await openRuntime({
         home,
@@ -748,7 +778,8 @@ export async function serve(home: string, signal: AbortSignal) {
         extensions: [
           assistantTools(tasks),
           scheduleTools(inbox.schedules),
-          ...(events ? [eventTools(events)] : []),
+          ...(events ? [eventTools(events, mail?.watch, name === "telegram")] : []),
+          ...(mail ? [mail.assistant] : []),
           terminalTools(terminal),
           secretTool(inbox.secrets),
           deliveryTools(inbox, cwd),
@@ -759,16 +790,24 @@ export async function serve(home: string, signal: AbortSignal) {
         await session.bindExtensions({});
         if (!session.model)
           throw Error("No model available. Run bun run pia and configure /login and /model.");
-        const webhook = events && listenWebhook(events);
+        const webhook = name === "telegram" && events ? listenWebhook(events) : undefined;
         let stopAdmin: ReturnType<typeof startAdmin> | undefined;
         try {
-          stopAdmin = startAdmin({ home, name }, session, inbox, tasks, terminal, events);
+          stopAdmin = startAdmin(
+            { home, name },
+            session,
+            inbox,
+            tasks,
+            terminal,
+            name === "telegram" ? events : undefined,
+          );
         } catch (error) {
           if (name !== "telegram") throw error;
           console.warn(
             "pia: local status socket unavailable; check run/ permissions and path length",
           );
         }
+        const unregister = events && mail?.watch.register(name, inbox, events);
         try {
           console.info(
             name === "telegram"
@@ -788,6 +827,7 @@ export async function serve(home: string, signal: AbortSignal) {
             updates,
           );
         } finally {
+          unregister?.();
           await Promise.allSettled([stopAdmin?.(), webhook?.stop(true)]);
         }
       } finally {
