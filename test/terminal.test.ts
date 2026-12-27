@@ -115,6 +115,24 @@ test("private credential entry, confirmation and selected bash stay out of Pi hi
   }
 }, 10000);
 
+test("restart during secret entry drops only the next direct input and never stores it", async () => {
+  inbox.secrets.begin([1]);
+  inbox.secrets.run({ action: "request", name: "TOKEN", reason: "demo" });
+  await terminal.close();
+  inbox.close();
+  setup();
+  expect(inbox.secrets.run({ action: "list" })).toEqual([]);
+  inbox.accept(
+    [message(2, "other", 7), message(3, "fake-secret-after-restart"), message(4, "hello")],
+    0,
+  );
+  expect(inbox.db.serialize().includes(Buffer.from("fake-secret-after-restart"))).toBe(false);
+  expect(inbox.db.query("SELECT 1 FROM secret_input").get()).toBeNull();
+  const batch = JSON.stringify(inbox.nextBatch());
+  expect(batch).toContain("已拦截");
+  expect(batch).toContain("hello");
+});
+
 test("only owner text is captured; quoted secrets and pending state stay out of reopened inbox", async () => {
   const s = inbox.secrets;
   const value = "fake-restart-token";

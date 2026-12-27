@@ -30,7 +30,13 @@ export class Secrets {
   private late = false;
   private turn: number[] = [];
 
-  constructor(private notify: (text: string) => void) {}
+  constructor(
+    private notify: (text: string) => void,
+    private markInput: (waiting: boolean) => void = () => {},
+    interrupted = false,
+  ) {
+    this.late = interrupted;
+  }
 
   private expire() {
     const now = Date.now();
@@ -88,6 +94,7 @@ export class Secrets {
       return "";
     }
     if (this.late) {
+      this.markInput(false);
       this.late = false;
       return "输入请求已过期，刚才的消息已拦截并丢弃。请询问用户是否重新申请。";
     }
@@ -100,6 +107,7 @@ export class Secrets {
       this.notify("输入不能包含空字符，请重新发送。");
       return "";
     }
+    this.markInput(false);
     p.value = text;
     p.candidate = id;
     p.stage = "confirm";
@@ -127,6 +135,7 @@ export class Secrets {
   }
 
   cancel() {
+    if (this.late || this.pending?.stage === "input") this.markInput(false);
     this.pending = undefined;
     this.late = false;
     this.schedule();
@@ -135,7 +144,10 @@ export class Secrets {
   close() {
     this.values.clear();
     this.turn = [];
-    this.cancel();
+    // Leave the durable guard armed for an input still in transit.
+    this.pending = undefined;
+    this.late = false;
+    clearTimeout(this.timer);
   }
 
   environment(names: string[]) {
@@ -179,7 +191,7 @@ export class Secrets {
     if (action !== "request" && !current && p?.name !== name) throw Error(missing(name));
     if (action === "discard") {
       this.values.delete(name);
-      if (p?.name === name) this.pending = undefined;
+      if (p?.name === name) this.cancel();
       this.schedule();
       return "已丢弃。";
     }
@@ -198,7 +210,10 @@ export class Secrets {
       throw Error(`请先完成 ${p.name} 的输入或确认。`);
     const renew = action === "renew";
     if (renew && !ttl) throw Error("续期需要明确秒数。");
-    if (!renew) this.values.delete(name);
+    if (!renew) {
+      this.markInput(true);
+      this.values.delete(name);
+    } else if (this.late) throw Error("上一次输入请求已过期，请先取消。");
     this.late = false;
     this.pending = {
       name,

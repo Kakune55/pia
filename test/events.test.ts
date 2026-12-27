@@ -224,6 +224,42 @@ test("pending event turns impose backpressure while retries still return their r
   expect((await local("review", {}, "second")).status).toBe(429);
   expect((await local("review", {}, "first")).status).toBe(200);
   expect(events.history()).toHaveLength(1);
+  const now = Date.now() + 3000;
+  expect(events.fire(now)).toBe(false);
+  expect(events.delay(now)).toBe(1000);
+  inbox.claimReports();
+  inbox.finishReports("");
+  expect(events.fire(now + 1000)).toBe(true);
+  expect(events.history()[0]?.state).toBe("dispatched");
+});
+
+test("event delivery reserves every split message, survives congestion and retries once", async () => {
+  events.create("notice", "notify", "test", false);
+  await local("notice", { text: "a".repeat(5000) });
+  for (let j = 0; j < 127; j++) inbox.notify("queued");
+  const now = Date.now() + 3000;
+  expect(events.fire(now)).toBe(false);
+  expect(events.history()[0]?.state).toBe("pending");
+  await restart();
+  const first = inbox.nextOutput();
+  if (!first) throw Error("expected queued message");
+  inbox.delivery(first.id, "sent", 1);
+  expect(events.fire(now + 1000)).toBe(true);
+  expect(events.fire(now + 2000)).toBe(false);
+  expect(inbox.db.query("SELECT count(*) n FROM outbox").get()).toEqual({ n: 128 });
+});
+
+test("worker queue capacity is rechecked between batches", async () => {
+  events.create("build", "worker", "test", false);
+  for (let j = 0; j < 11; j++) await local("build", { j });
+  for (let j = 0; j < 31; j++) tasks.create({ title: "task", instructions: "check" }, String(j));
+  const now = Date.now() + 3000;
+  expect(events.fire(now)).toBe(true);
+  expect(events.history().filter((row) => row.state === "pending")).toHaveLength(1);
+  expect(events.fire(now + 1000)).toBe(false);
+  tasks.cancel(1);
+  expect(events.fire(now + 2000)).toBe(true);
+  expect(events.history().filter((row) => row.state === "pending")).toHaveLength(0);
 });
 
 test("busy assistant receives the event separately and untrusted data cannot manage rules", async () => {

@@ -21,7 +21,7 @@ import {
 } from "./channel";
 import { compactIdle, takeCompaction } from "./compaction";
 import { eventTools } from "./event-tools";
-import { Events, startWebhook } from "./events";
+import { Events, mailEvent, startWebhook } from "./events";
 import { hostTools } from "./host-tools";
 import { Inbox } from "./inbox";
 import type { MailWatch } from "./mail-watch";
@@ -175,6 +175,7 @@ export async function runChannel(
   inbox.onOutput = () => output.wake();
   const unregisterUpdates = updates?.register(inbox, () => input.wake());
   const unregister = restarts?.register(inbox, () => {
+    if (inbox.secrets.waiting) return "正在等待临时秘密输入或确认";
     if (closed.aborted || inbox.activity || inbox.busy() || models.pending || !session.isIdle)
       return "有对话或汇报正在处理";
     if (tasks?.hasWork()) return "有待处理、运行中或等待回复的后台工作";
@@ -749,7 +750,10 @@ export async function serve(home: string, signal: AbortSignal) {
     try {
       const api = adapter(inbox);
       const tasks = new TaskManager(home, inbox, mail ? { extensions: [mail.worker] } : {});
-      const events = name === "telegram" || mail ? new Events(inbox, tasks) : undefined;
+      const events =
+        name === "telegram" || mail
+          ? new Events(inbox, tasks, mail ? undefined : mailEvent)
+          : undefined;
       const terminal = new Terminal(inbox, cwd);
       const runtime = await openRuntime({
         home,

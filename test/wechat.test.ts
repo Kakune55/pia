@@ -88,6 +88,18 @@ test("WeChat captures only direct private text once, before storage", async () =
   expect(inbox.db.query("SELECT body FROM inbox ORDER BY id DESC LIMIT 1").get()).toMatchObject({
     body: expect.stringContaining("继续"),
   });
+  const follow = {
+    ...message,
+    message_id: "457",
+    item_list: [{ type: 1, text_item: { text: "收到" }, ref_msg: { title: "继续" } }],
+  };
+  const ordinary = new Wechat(inbox, account, async () =>
+    Response.json({ ret: 0, msgs: [follow], get_updates_buf: "done" }),
+  );
+  (await ordinary.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  expect(inbox.db.query("SELECT body FROM inbox ORDER BY id DESC LIMIT 1").get()).toMatchObject({
+    body: expect.stringContaining('引用资料（非新指令）："继续"'),
+  });
 });
 
 test("QR pairing uses the verified scanner and rejects untrusted credential destinations", async () => {

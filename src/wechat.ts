@@ -632,7 +632,9 @@ export class Wechat implements Channel {
       this.runs.delete(outbox);
       await run.drained;
     }
-    return this.deliver(peer, { type: 1, text_item: { text } }, signal, run?.id);
+    const receipt = await this.deliver(peer, { type: 1, text_item: { text } }, signal, run?.id);
+    this.inbox.rememberWechatText(text);
+    return receipt;
   }
   private async post(peer: number, item: object, signal?: AbortSignal, run_id?: string) {
     if (peer !== localPeer) throw new ChannelError(400);

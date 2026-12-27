@@ -139,11 +139,24 @@ test("scheduled and event workers both precede overdue wakes on startup", async 
   due("second");
   const events = new Events(inbox, tasks);
   events.create("build", "worker", "check", false);
-  events.emit("build", {}, "one");
+  events.receiver("build")?.({}, "one");
   inbox.db.run("UPDATE arrivals SET received=0");
   inbox.schedules.create({ kind: "worker", body: "scheduled", afterSeconds: 10 }, "timer", 0);
   tasks.start(() => {});
   dispatchDue(inbox, tasks, events);
+  expect(tasks.runningCount()).toBe(2);
+  expect(tasks.wakes.running).toBe(0);
+  await tasks.close();
+});
+
+test("a second due batch for the same event also precedes Wake", async () => {
+  const events = new Events(inbox, tasks);
+  events.create("build", "worker", "check", false);
+  const emit = events.receiver("build");
+  for (let n = 0; n < 11; n++) expect(emit?.({}, String(n))).toBe(true);
+  due("later");
+  tasks.start(() => {});
+  dispatchDue(inbox, tasks, events, Date.now() + 3000);
   expect(tasks.runningCount()).toBe(2);
   expect(tasks.wakes.running).toBe(0);
   await tasks.close();

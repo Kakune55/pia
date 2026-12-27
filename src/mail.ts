@@ -99,13 +99,21 @@ export async function connected<T>(
   }
 }
 
-export function messageId(id: string) {
-  const m = /^(.+):([1-9]\d*):([1-9]\d*)$/.exec(id);
+export function mailboxKey(a: MailAccount) {
+  return new Bun.CryptoHasher("sha256")
+    .update(JSON.stringify([a.imap.host, a.imap.port, a.user, a.address]))
+    .digest("hex");
+}
+
+export function messageId(a: MailAccount, id: string) {
+  const prefix = `${mailboxKey(a).slice(0, 24)}:`;
+  if (!id.startsWith(prefix)) throw new MailError("邮件编号不属于当前邮箱，请重新搜索。");
+  const m = /^(.+):([1-9]\d*):([1-9]\d*)$/.exec(id.slice(prefix.length));
   if (!m?.[1] || !m[2] || !m[3] || Number(m[3]) > 4294967295) throw new MailError("邮件编号无效。");
   return { folder: m[1], validity: m[2], uid: Number(m[3]) };
 }
-export async function select(c: ImapFlow, id: string, write = false) {
-  const ref = messageId(id);
+export async function select(c: ImapFlow, a: MailAccount, id: string, write = false) {
+  const ref = messageId(a, id);
   const box = await c.mailboxOpen(ref.folder, { readOnly: !write });
   if (String(box.uidValidity) !== ref.validity)
     throw new MailError("文件夹编号已变化，请重新搜索。");
@@ -113,9 +121,9 @@ export async function select(c: ImapFlow, id: string, write = false) {
 }
 export const addresses = (list?: MessageAddressObject[]) =>
   list?.flatMap((a) => (a.address ? [a.address] : [])) ?? [];
-export function summary(folder: string, validity: string, m: FetchMessageObject) {
+export function summary(a: MailAccount, folder: string, validity: string, m: FetchMessageObject) {
   return {
-    id: `${folder}:${validity}:${m.uid}`,
+    id: `${mailboxKey(a).slice(0, 24)}:${folder}:${validity}:${m.uid}`,
     from: addresses(m.envelope?.from)
       .slice(0, 5)
       .map((x) => x.slice(0, 320)),

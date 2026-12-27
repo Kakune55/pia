@@ -18,7 +18,7 @@ import { eventTools } from "../src/event-tools";
 import { Events, mailEvent } from "../src/events";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
-import { type MailAccount, mailAccount, messageId } from "../src/mail";
+import { type MailAccount, mailAccount, mailboxKey, messageId } from "../src/mail";
 import { compose, mailTools, manageMail, readMail, searchMail } from "../src/mail-tools";
 import { MailWatch } from "../src/mail-watch";
 import { localSession, openRuntime, prepareHome } from "../src/session";
@@ -34,11 +34,12 @@ const a: MailAccount = {
   paused: true,
 };
 const prev = process.env.PI_CODING_AGENT_DIR;
+const prefix = `${mailboxKey(a).slice(0, 24)}:`;
 let home: string;
-function target(name: string) {
+function target(name: string, pausedSource?: string) {
   const inbox = new Inbox(join(home, `${name}.sqlite`), 42);
   const tasks = new TaskManager(home, inbox);
-  const events = new Events(inbox, tasks);
+  const events = new Events(inbox, tasks, pausedSource);
   return {
     inbox,
     events,
@@ -106,10 +107,10 @@ test("server search and section reads use UIDs, prefer plain text, and only down
       };
     },
   } as unknown as ImapFlow;
-  const id = "A:B:99:5";
-  expect(messageId(id).folder).toBe("A:B");
+  const id = `${prefix}A:B:99:5`;
+  expect(messageId(a, id).folder).toBe("A:B");
   expect(
-    await searchMail(client, {
+    await searchMail(client, a, {
       folder: "A:B",
       subject: "abc",
       unread: true,
@@ -117,18 +118,21 @@ test("server search and section reads use UIDs, prefer plain text, and only down
       limit: 1,
     }),
   ).toMatchObject({ total: 2, messages: [{ id, unread: true }] });
-  const first = await readMail(client, home, { id });
+  const first = await readMail(client, a, home, { id });
   expect(first.nextOffset).toBe(12000);
   expect(calls).toEqual(["2"]);
-  const second = await readMail(client, home, { id, offset: 12000, attachments: ["3"] });
+  const second = await readMail(client, a, home, { id, offset: 12000, attachments: ["3"] });
   expect(second.text).toBe("x");
   expect(calls).toEqual(["2", "2", "3"]);
   const file = second.attachments[0] as { path?: string };
   expect(file.path).toStartWith(join(home, "workspace", "mail-"));
   expect(readFileSync(file.path ?? "", "utf8")).toBe("pdf");
   structure.childNodes.splice(1, 1);
-  expect((await readMail(client, home, { id })).text.trim()).toBe("欢迎");
-  await expect(readMail(client, home, { id: "INBOX:98:5" })).rejects.toThrow("编号已变化");
+  expect((await readMail(client, a, home, { id })).text.trim()).toBe("欢迎");
+  await expect(readMail(client, a, home, { id: `${prefix}INBOX:98:5` })).rejects.toThrow(
+    "编号已变化",
+  );
+  await expect(readMail(client, a, home, { id: "INBOX:99:5" })).rejects.toThrow("当前邮箱");
 });
 
 test("replies follow Reply-To and thread headers; file access and moves are scoped", async () => {
@@ -153,7 +157,14 @@ test("replies follow Reply-To and thread headers; file access and moves are scop
       return true;
     },
   } as unknown as ImapFlow;
-  const id = "INBOX:1:2";
+  const id = `${prefix}INBOX:1:2`;
+  const other = { ...a, user: "another" };
+  await expect(manageMail(client, other, { action: "trash", ids: [id] })).rejects.toThrow(
+    "当前邮箱",
+  );
+  await expect(compose(client, home, other, { replyTo: id, text: "ok" })).rejects.toThrow(
+    "当前邮箱",
+  );
   const args = { replyTo: id, replyAll: true, text: "ok" };
   expect(await compose(client, home, a, args)).toMatchObject({
     to: ["reply@x"],
@@ -177,9 +188,9 @@ test("replies follow Reply-To and thread headers; file access and moves are scop
   await expect(compose(client, home, a, { ...args, attachments: ["file.txt"] })).rejects.toThrow(
     "普通文件",
   );
-  await manageMail(client, { action: "trash", ids: [id] });
+  await manageMail(client, a, { action: "trash", ids: [id] });
   await expect(
-    manageMail(client, { action: "move", folder: "test", ids: [id, "else:1:2"] }),
+    manageMail(client, a, { action: "move", folder: "test", ids: [id, `${prefix}else:1:2`] }),
   ).rejects.toThrow("文件夹");
 });
 
@@ -242,6 +253,132 @@ test("mail cursor skips history, survives restart and retries backpressure witho
   }
 });
 
+test("replacing a mailbox retires its rule and cancels pending arrivals", async () => {
+  let t = target("replace");
+  try {
+    const original = new MailWatch(home, a);
+    original.register("telegram", t.inbox, t.events);
+    t.events.create(mailEvent, "notify", "old");
+    t.events.receiver(mailEvent)?.({ subject: "old" }, "one");
+    await t.close();
+    t = target("replace", mailEvent);
+    t.events.create("build", "notify", "unrelated", false);
+    t.events.receiver("build")?.({}, "two");
+    expect(t.events.fire(Date.now() + 3000)).toBe(true);
+    expect(t.events.delay()).toBeUndefined();
+    expect(t.events.history().find((r) => r.name === mailEvent)?.state).toBe("pending");
+    const output = t.inbox.nextOutput();
+    if (!output) throw Error("missing build notice");
+    expect(output.body).toContain("unrelated");
+    t.inbox.delivery(output.id, "sent", 1);
+    await t.close();
+    t = target("replace");
+    const replacement = new MailWatch(home, { ...a, address: "other@example.org" });
+    replacement.register("telegram", t.inbox, t.events);
+    expect(replacement.rules()).toEqual([]);
+    expect(t.events.history().find((r) => r.name === mailEvent)?.state).toBe("cancelled");
+    expect(t.events.list().map((r) => r.name)).toEqual(["build"]);
+    expect(t.events.fire(Date.now() + 3000)).toBe(false);
+    expect(t.inbox.nextOutput()?.body).toContain("停用原邮件规则");
+  } finally {
+    await t.close();
+  }
+});
+
+test("mail in flight cannot be delivered under a replacement rule", async () => {
+  const t = target("changed");
+  const w = new MailWatch(home, a);
+  w.register("telegram", t.inbox, t.events);
+  let next = 1;
+  const signal = new AbortController().signal;
+  const client = {
+    status: async () => ({ uidValidity: 1n, uidNext: next }),
+    search: async ({ uid }: { uid: string }) => {
+      const start = Number(uid.split(":")[0]);
+      return Array.from({ length: next - start }, (_, i) => start + i);
+    },
+    fetchAll: async (ids: number[]) => {
+      if (next === 32) {
+        expect(ids).toHaveLength(30);
+        t.events.remove(mailEvent);
+        t.events.create(mailEvent, "assistant", "new");
+      }
+      return ids.map((uid) => ({ uid, envelope: { subject: "test" } }));
+    },
+  } as unknown as ImapFlow;
+  try {
+    t.events.create(mailEvent, "notify", "old");
+    await w.sync(t, client, signal);
+    next = 32;
+    expect(await w.sync(t, client, signal)).toBe(true);
+    expect(t.inbox.db.query("SELECT uid FROM mail_cursor").get()).toEqual({ uid: 31 });
+    expect(t.events.history()).toEqual([]);
+    next++;
+    await w.sync(t, client, signal);
+    t.events.fire(Date.now() + 3000);
+    const reports = t.inbox.claimReports();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.body).toContain("INBOX:1:32");
+    expect(reports[0]?.body).not.toContain("INBOX:1:31");
+  } finally {
+    await t.close();
+  }
+});
+
+test("failed destination writes preserve the source; failed cleanup recovers on restart", async () => {
+  let source = target("source"),
+    dest = target("dest");
+  const offline = () =>
+    ({
+      connect: async () => {
+        throw Object.assign(Error("offline"), { authenticationFailed: true });
+      },
+      close() {},
+    }) as unknown as ImapFlow;
+  const w = new MailWatch(home, a, offline);
+  const unregister = w.register("telegram", source.inbox, source.events);
+  const off = w.register("qq", dest.inbox, dest.events);
+  try {
+    source.events.create(mailEvent, "notify", "new mail");
+    dest.inbox.db.exec(
+      `CREATE TRIGGER fail BEFORE INSERT ON event_rules BEGIN SELECT RAISE(ABORT,'copy failed'); END;`,
+    );
+    expect(() => w.route("qq")).toThrow("copy failed");
+    expect(mailAccount(home).account?.channel).toBe("telegram");
+    expect(source.events.list()).toHaveLength(1);
+    dest.inbox.db.exec("DROP TRIGGER fail");
+    source.inbox.db.exec(
+      `CREATE TRIGGER fail BEFORE DELETE ON event_rules BEGIN SELECT RAISE(ABORT,'cleanup failed'); END;`,
+    );
+    expect(w.route("qq").channel).toBe("qq");
+    expect(mailAccount(home).account?.channel).toBe("qq");
+    expect(source.events.list()).toHaveLength(1);
+    expect(dest.events.list()).toHaveLength(1);
+    source.inbox.db.exec("DROP TRIGGER fail");
+    unregister();
+    off();
+    await source.close();
+    await dest.close();
+    source = target("source");
+    dest = target("dest");
+    const saved = mailAccount(home).account;
+    if (!saved) throw Error("account missing");
+    const restored = new MailWatch(home, saved, offline);
+    const stop = restored.register("qq", dest.inbox, dest.events);
+    const stop2 = restored.register("telegram", source.inbox, source.events);
+    expect(source.events.list()).toEqual([]);
+    expect(restored.rules()).toHaveLength(1);
+    expect(restored.route("telegram").channel).toBe("telegram");
+    expect(dest.events.list()).toEqual([]);
+    expect(source.events.list()).toHaveLength(1);
+    stop2();
+    stop();
+  } finally {
+    await source.close();
+    await dest.close();
+  }
+});
+
 test("an IDLE disconnect reconnects, catches up without IDLE, and closes on shutdown", async () => {
   const t = target("listen");
   const listening = Promise.withResolvers<void>();
@@ -278,9 +415,9 @@ test("an IDLE disconnect reconnects, catches up without IDLE, and closes on shut
     });
     return c as unknown as ImapFlow;
   });
-  t.events.create(mailEvent, "notify", "notice");
   t.events.onChange = () => caughtUp.resolve();
   const stop = watch.register("telegram", t.inbox, t.events);
+  t.events.create(mailEvent, "notify", "notice");
   try {
     await listening.promise;
     expect(watch.status().state).toBe("IDLE");

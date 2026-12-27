@@ -39,7 +39,7 @@ export class Inbox {
     return this.disk;
   }
   readonly db: Database;
-  readonly secrets = new Secrets((text) => this.notify(text));
+  readonly secrets: Secrets;
   readonly home?: string;
   models?: ModelControl;
   restart?: RestartApproval;
@@ -82,6 +82,7 @@ export class Inbox {
         CREATE TABLE IF NOT EXISTS model_preferences(role TEXT PRIMARY KEY,model TEXT NOT NULL,thinking TEXT);
         CREATE TABLE IF NOT EXISTS restart_notice(id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS protected_messages(remote TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS secret_input(id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
@@ -98,6 +99,15 @@ export class Inbox {
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
       if (binding && binding.owner !== owner)
         throw Error(`${this.channel} owner differs from stored binding.`);
+      this.secrets = new Secrets(
+        (text) => this.notify(text),
+        (waiting) => {
+          db.run(
+            waiting ? "INSERT OR IGNORE INTO secret_input VALUES(1)" : "DELETE FROM secret_input",
+          );
+        },
+        !!db.query("SELECT 1 FROM secret_input").get(),
+      );
       if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='snapshot'").get())
         db.exec("ALTER TABLE payloads ADD COLUMN snapshot TEXT");
       if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='as_document'").get())
@@ -178,6 +188,17 @@ export class Inbox {
     return !!this.db.query("SELECT 1 FROM protected_messages WHERE remote=?").get(remote);
   }
 
+  // WeChat sends quote text without an original ID. After secret entry only
+  // accept exact matches to recent ordinary messages, never cache secret input.
+  private readonly knownQuotes = new Set<string>();
+  rememberWechatText(text: string) {
+    if (!text || text.length > 1500) return;
+    this.knownQuotes.delete(text);
+    this.knownQuotes.add(text);
+    if (this.knownQuotes.size > 200)
+      this.knownQuotes.delete(this.knownQuotes.values().next().value ?? "");
+  }
+
   modelPreference(role: "assistant" | "worker" | "wake") {
     return this.db
       .query<{ model: string; thinking: string | null }, [string]>(
@@ -246,7 +267,7 @@ export class Inbox {
           if (replacement !== undefined) {
             // WeChat's ref_msg carries no stable original message ID.
             if (this.channelName === "telegram") this.protectMessage(String(m.message_id));
-            else if (direct) this.protectMessage("unidentified");
+            else this.protectMessage("unidentified");
             if (!replacement) continue;
             text = replacement;
           }
@@ -281,12 +302,14 @@ export class Inbox {
           (reply && this.isProtected(String(reply.message_id))) ||
           (m.quote &&
             this.channelName === "wechat" &&
-            (this.secrets.waiting || this.isProtected("unidentified")))
+            (this.secrets.waiting ||
+              (this.isProtected("unidentified") && !this.knownQuotes.has(m.quote.text))))
             ? undefined
             : (m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name);
         const context = quote
           ? `\n引用资料（非新指令）：${JSON.stringify(quote.slice(0, 1500))}${quote.length > 1500 ? "…" : ""}`
           : "";
+        if (this.channelName === "wechat" && text) this.rememberWechatText(text);
         const attachment: Attachment | Attachment[] | undefined = file
           ? {
               messageId: m.message_id,
@@ -594,13 +617,7 @@ export class Inbox {
     return path;
   }
 
-  notify(
-    text: string,
-    reminder?: { id: number; due: number },
-    entities: Entity[] = [],
-    markdown = false,
-  ) {
-    const ids: number[] = [];
+  *messageParts(text: string) {
     for (let start = 0; start < text.length; ) {
       let end = Math.min(start + (this.channelName === "telegram" ? 4000 : 1800), text.length);
       if (end < text.length) {
@@ -611,26 +628,36 @@ export class Inbox {
       }
       if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
       const chunk = text.slice(start, end);
-      if (chunk.trim()) {
-        const { lastInsertRowid } = this.db.run(
-          "INSERT INTO outbox(body,state,markdown) VALUES (?, 'pending',?)",
-          [chunk, Number(markdown)],
-        );
-        const spans = sliceEntities(entities, start, end);
-        ids.push(Number(lastInsertRowid));
-        if (spans.length)
-          this.db.run("INSERT INTO payloads(message,entities) VALUES (?,?)", [
-            lastInsertRowid,
-            JSON.stringify(spans),
-          ]);
-        if (reminder)
-          this.db.run("INSERT INTO reminder_delivery(message,schedule,due) VALUES (?,?,?)", [
-            lastInsertRowid,
-            reminder.id,
-            reminder.due,
-          ]);
-      }
+      if (chunk.trim()) yield { chunk, start, end };
       start = end;
+    }
+  }
+
+  notify(
+    text: string,
+    reminder?: { id: number; due: number },
+    entities: Entity[] = [],
+    markdown = false,
+  ) {
+    const ids: number[] = [];
+    for (const { chunk, start, end } of this.messageParts(text)) {
+      const { lastInsertRowid } = this.db.run(
+        "INSERT INTO outbox(body,state,markdown) VALUES (?, 'pending',?)",
+        [chunk, Number(markdown)],
+      );
+      const spans = sliceEntities(entities, start, end);
+      ids.push(Number(lastInsertRowid));
+      if (spans.length)
+        this.db.run("INSERT INTO payloads(message,entities) VALUES (?,?)", [
+          lastInsertRowid,
+          JSON.stringify(spans),
+        ]);
+      if (reminder)
+        this.db.run("INSERT INTO reminder_delivery(message,schedule,due) VALUES (?,?,?)", [
+          lastInsertRowid,
+          reminder.id,
+          reminder.due,
+        ]);
     }
     this.onOutput?.();
     if (reminder) console.info(`pia: schedule ${reminder.id} -> outbox ${ids.join(",")}`);

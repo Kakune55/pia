@@ -90,7 +90,7 @@ const manage = Type.Object({
   ),
 });
 
-export async function searchMail(c: ImapFlow, args: Static<typeof search>) {
+export async function searchMail(c: ImapFlow, a: MailAccount, args: Static<typeof search>) {
   const { folder = "INBOX", limit = 20, unread, starred, ...terms } = args;
   const box = await c.mailboxOpen(folder, { readOnly: true });
   const q: SearchObject = { ...terms };
@@ -106,17 +106,18 @@ export async function searchMail(c: ImapFlow, args: Static<typeof search>) {
     total: ids.length,
     messages: rows
       .sort((a, b) => b.uid - a.uid)
-      .map((m) => summary(folder, String(box.uidValidity), m)),
+      .map((m) => summary(a, folder, String(box.uidValidity), m)),
   };
 }
 
 export async function readMail(
   c: ImapFlow,
+  a: MailAccount,
   home: string,
   args: Static<typeof read>,
   signal?: AbortSignal,
 ) {
-  const { folder, validity, uid } = await select(c, args.id);
+  const { folder, validity, uid } = await select(c, a, args.id);
   const m = await c.fetchOne(String(uid), { all: true, bodyStructure: true }, { uid: true });
   if (m === false || !m.bodyStructure) throw new MailError("邮件已移动、无法解析或不存在。");
   const { body, attachments } = parts(m.bodyStructure);
@@ -167,7 +168,7 @@ export async function readMail(
     }
   }
   return {
-    ...summary(folder, validity, m),
+    ...summary(a, folder, validity, m),
     to: addresses(m.envelope?.to),
     cc: addresses(m.envelope?.cc),
     replyTo: addresses(m.envelope?.replyTo),
@@ -177,14 +178,14 @@ export async function readMail(
   };
 }
 
-export async function manageMail(c: ImapFlow, args: Static<typeof manage>) {
+export async function manageMail(c: ImapFlow, a: MailAccount, args: Static<typeof manage>) {
   const { action, ids, folder } = args;
   if (action === "folders")
     return (await c.list()).map(({ path, specialUse }) => ({ path, specialUse }));
   if (!ids?.[0]) throw new MailError("请提供同一文件夹内的邮件编号 ids。");
-  const box = await select(c, ids[0], true);
+  const box = await select(c, a, ids[0], true);
   const uids = ids.map((id) => {
-    const ref = messageId(id);
+    const ref = messageId(a, id);
     if (ref.folder !== box.folder || ref.validity !== box.validity)
       throw new MailError("请按文件夹分别操作。");
     return ref.uid;
@@ -243,7 +244,7 @@ export async function compose(
   let { to = [], subject, cc = [] } = args;
   let inReplyTo: string | undefined, references: string[] | undefined;
   if (args.replyTo && c) {
-    const { uid } = await select(c, args.replyTo);
+    const { uid } = await select(c, a, args.replyTo);
     const m = await c.fetchOne(
       String(uid),
       { envelope: true, headers: ["references"] },
@@ -348,7 +349,8 @@ export function mailTools(home: string, a: MailAccount, watch?: MailWatch): Exte
       description:
         "服务器搜索，默认 INBOX 最新 20 封。since 含当天，before 不含当天，日期 YYYY-MM-DD。不标已读。",
       parameters: search,
-      execute: (_, args, signal) => result(() => connected(a, signal, (c) => searchMail(c, args))),
+      execute: (_, args, signal) =>
+        result(() => connected(a, signal, (c) => searchMail(c, a, args))),
     });
     pi.registerTool({
       name: "mail_read",
@@ -357,7 +359,7 @@ export function mailTools(home: string, a: MailAccount, watch?: MailWatch): Exte
         "按搜索返回的 id 读取，不标已读。翻页传 nextOffset 作为 offset；仅下载 attachments 指定编号的附件到工作区。",
       parameters: read,
       execute: (_, args, signal) =>
-        result(() => connected(a, signal, (c) => readMail(c, home, args, signal))),
+        result(() => connected(a, signal, (c) => readMail(c, a, home, args, signal))),
     });
     if (!watch) return;
     if (a.smtp)
@@ -382,7 +384,7 @@ export function mailTools(home: string, a: MailAccount, watch?: MailWatch): Exte
             return watch.route(args.channel);
           }
           if (!a.smtp && args.action !== "folders") throw new MailError("只读邮箱不允许修改邮件。");
-          return connected(a, signal, (c) => manageMail(c, args));
+          return connected(a, signal, (c) => manageMail(c, a, args));
         }),
     });
   };

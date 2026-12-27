@@ -4,7 +4,7 @@ import type { ImapFlow } from "imapflow";
 import type { ChannelName } from "./channel";
 import { type Events, mailEvent } from "./events";
 import type { Inbox } from "./inbox";
-import { imap, type MailAccount, MailError, mailAccount, summary } from "./mail";
+import { imap, type MailAccount, MailError, mailAccount, mailboxKey, summary } from "./mail";
 
 type Target = { events: Events; inbox: Inbox };
 type Cursor = { validity: string; uid: number };
@@ -19,9 +19,7 @@ export class MailWatch {
     private account: MailAccount,
     private client = imap,
   ) {
-    this.key = new Bun.CryptoHasher("sha256")
-      .update(JSON.stringify([account.imap.host, account.imap.port, account.user, account.address]))
-      .digest("hex");
+    this.key = mailboxKey(account);
   }
   status() {
     const { address, channel, paused, smtp } = this.account;
@@ -45,14 +43,40 @@ export class MailWatch {
   }
   register(channel: ChannelName, inbox: Inbox, events: Events) {
     inbox.db.exec(
-      "CREATE TABLE IF NOT EXISTS mail_cursor(account TEXT PRIMARY KEY,validity TEXT,uid INTEGER)",
+      `CREATE TABLE IF NOT EXISTS mail_cursor(account TEXT PRIMARY KEY,validity TEXT,uid INTEGER);
+       CREATE TABLE IF NOT EXISTS mail_binding(id INTEGER PRIMARY KEY, account TEXT NOT NULL)`,
     );
-    this.targets.set(channel, { inbox, events });
+    const target = { inbox, events };
+    this.reconcile(target, channel === this.account.channel ? "active" : "inactive");
+    this.targets.set(channel, target);
     if (channel === this.account.channel) this.start();
     return () => {
       this.targets.delete(channel);
       if (channel === this.account.channel) this.start();
     };
+  }
+  // mail.json is the commit point. On either side of a crash only the
+  // configured channel may keep a rule, regardless of registration order.
+  private reconcile(t: Target, mode: "active" | "inactive" | "prepare") {
+    const db = t.inbox.db;
+    db.transaction(() => {
+      const bound = db
+        .query<{ account: string }, []>("SELECT account FROM mail_binding WHERE id=1")
+        .get();
+      if (
+        (mode !== "active" || bound?.account !== this.key) &&
+        t.events.list().some((r) => r.name === mailEvent)
+      ) {
+        t.events.remove(mailEvent);
+        if (mode === "active")
+          t.inbox.notify(
+            "邮箱账号已变化或旧规则缺少账号标识，已停用原邮件规则。请重新确认新邮件处理方式。",
+          );
+      }
+      if (mode !== "inactive")
+        db.run("INSERT OR REPLACE INTO mail_binding VALUES(1,?)", [this.key]);
+      else db.run("DELETE FROM mail_binding");
+    })();
   }
   route(channel: ChannelName | "off") {
     const old = this.target;
@@ -72,23 +96,34 @@ export class MailWatch {
       const rule = old.events.list().find((r) => r.name === mailEvent);
       if (rule?.action === "resume" && !rule.consumed)
         throw new MailError("续做任务绑定原渠道，请先处理等待规则。");
-      if (next.events.list().some((r) => r.name === mailEvent))
-        throw new MailError("目标渠道已有邮件规则，请先核对。");
       if (
         old.inbox.db.query("SELECT 1 FROM arrivals WHERE name=? AND state='pending'").get(mailEvent)
       )
         throw new MailError("还有邮件事件等待分发，请稍后切换。");
       next.inbox.db.transaction(() => {
+        this.reconcile(next, "prepare");
         const cursor = this.cursor(old);
         if (cursor) this.save(next, cursor);
+        else next.inbox.db.run("DELETE FROM mail_cursor WHERE account=?", [this.key]);
         if (rule && !rule.consumed)
           next.events.create(mailEvent, rule.action, rule.instructions, false);
-        stored.save(updated);
       })();
-      if (rule) old.events.remove(mailEvent);
-    } else stored.save(updated);
-    this.account = mailAccount(this.home).account ?? updated;
+    } else if (next && !old) this.reconcile(next, "prepare");
+    try {
+      stored.save(updated);
+    } catch (error) {
+      if (next && next !== old) this.reconcile(next, "inactive");
+      throw error;
+    }
+    this.account = updated;
     this.start();
+    if (next && old && old !== next) {
+      try {
+        this.reconcile(old, "inactive");
+      } catch {
+        console.warn("pia: 邮件投递已切换，旧规则将在重新连接时清理。");
+      }
+    }
     return this.status();
   }
   private cursor(t: Target) {
@@ -168,6 +203,7 @@ export class MailWatch {
     }
   }
   async sync(t: Target, c: ImapFlow, signal: AbortSignal) {
+    const emit = t.events.receiver(mailEvent);
     const status = await c.status("INBOX", { uidValidity: true, uidNext: true });
     signal.throwIfAborted();
     if (status === false || !status.uidNext || !status.uidValidity) throw Error("无效邮箱进度");
@@ -182,7 +218,7 @@ export class MailWatch {
       return true;
     }
     if (last <= prev.uid) return true;
-    if (t.events.list().some((r) => r.name === mailEvent && !r.consumed)) {
+    if (emit) {
       const ids = await c.search({ uid: `${prev.uid + 1}:${last}` }, { uid: true });
       signal.throwIfAborted();
       if (!ids) throw Error("邮箱同步失败");
@@ -197,17 +233,19 @@ export class MailWatch {
         if (messages.length !== batch.length) throw Error("邮件列表已变化，请重新同步。");
         for (const m of messages.sort((a, b) => a.uid - b.uid)) {
           const ok = t.inbox.db.transaction(() => {
-            if (
-              !t.events.emit(
-                mailEvent,
-                summary("INBOX", validity, m),
-                `mail:${this.key}:${validity}:${m.uid}`,
-              )
-            )
-              return false;
+            const accepted = emit(
+              summary(this.account, "INBOX", validity, m),
+              `mail:${this.key}:${validity}:${m.uid}`,
+            );
+            if (accepted !== true) return accepted;
             this.save(t, { validity, uid: m.uid });
             return true;
           })();
+          if (ok === "retired") {
+            // Drop the entire observed window, including later IMAP batches.
+            this.save(t, { validity, uid: last });
+            return true;
+          }
           if (!ok) return false;
         }
         if (ids.length > batch.length) return false;
