@@ -2,7 +2,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configText, discover, endpoint, modelFields, saveCustom } from "../src/model-wizard";
+import {
+  appendModel,
+  configText,
+  discover,
+  endpoint,
+  modelFields,
+  saveCustom,
+} from "../src/model-wizard";
 import { catalog } from "../src/models";
 
 let home: string;
@@ -132,6 +139,38 @@ test("Codex can cancel before authorization and API key login uses Pi without ch
   expect(auth.anthropic.type).toBe("api_key");
   expect(existsSync(join(home, "settings.json"))).toBe(false);
 }, 18000);
+
+test("noninteractive model add reuses an existing provider without changing credentials or defaults", async () => {
+  writeFileSync(
+    join(home, "models.json"),
+    `{ // keep
+    "providers":{"demo":{"baseUrl":"https://example.invalid/v1","api":"openai-responses","apiKey":"$TEST_KEY","models":[{"id":"first","name":"old"}]}}}`,
+  );
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--no-env-file",
+      "src/cli.ts",
+      "model",
+      "add",
+      "demo/org/new",
+      '{"reasoning":true,"maxTokens":8192}',
+    ],
+    { env: { HOME: home, PIA_HOME: home, PI_OFFLINE: "1", PATH: process.env.PATH } },
+  );
+  expect(await child.exited).toBe(0);
+  expect(await new Response(child.stdout).text()).not.toContain("TEST_KEY");
+  expect((await appendModel(home, "demo/plain")).ok).toBe(true);
+  const saved = configText(home);
+  for (const part of ["// keep", "$TEST_KEY", "old", "org/new", "8192", "plain"])
+    expect(saved).toContain(part);
+  expect((await appendModel(home, "demo/plain")).ok).toBe(false);
+  expect((await appendModel(home, "missing/new")).ok).toBe(false);
+  expect((await appendModel(home, "demo/other", '{"apiKey":"dummy"}')).ok).toBe(false);
+  expect(configText(home)).toBe(saved);
+  expect(existsSync(join(home, "auth.json"))).toBe(false);
+  expect(existsSync(join(home, "settings.json"))).toBe(false);
+});
 
 test("appending models preserves comments and metadata, rejects duplicates and stale writes", async () => {
   const original = `{\n // keep\n "providers":{"demo":{"baseUrl":"https://example.invalid/v1","api":"openai-responses","apiKey":"$TEST_KEY","models":[{"id":"a","name":"keep"}]}}}`;

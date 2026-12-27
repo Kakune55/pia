@@ -5,6 +5,7 @@ import { channelNames } from "./channel";
 import { helperStatus } from "./dependencies";
 import { type Events, eventLimit, eventName } from "./events";
 import type { Inbox } from "./inbox";
+import { liveMcp, registered } from "./mcp-runtime";
 import type { ModelResult } from "./models";
 import { modern, paths, pending } from "./paths";
 import { processStatus } from "./resources";
@@ -33,7 +34,8 @@ const socket = (target: Target) =>
 // contend with its exclusive lock and run crash recovery.
 export function startAdmin(
   home: Target,
-  session: Pick<AgentSession, "model" | "sessionId"> & Partial<Pick<AgentSession, "getAllTools">>,
+  session: Pick<AgentSession, "model" | "sessionId"> &
+    Partial<Pick<AgentSession, "getAllTools" | "extensionRunner">>,
   inbox: Inbox,
   tasks: TaskManager,
   terminal: Terminal,
@@ -50,12 +52,35 @@ export function startAdmin(
     if (!old.isSocket()) throw Error("unexpected admin socket path");
     unlinkSync(unix);
   }
+  let reconnecting = false;
   const server = Bun.serve({
     unix,
     development: false,
     maxRequestBodySize: eventLimit,
-    async fetch(request) {
+    async fetch(request, server) {
       const path = new URL(request.url).pathname;
+      if (path === "/mcp" && request.method === "POST") {
+        const [action, name, ...extra] = (await request.text()).split(" ");
+        if (
+          (action !== "status" && action !== "reconnect") ||
+          extra.length ||
+          (name !== undefined && !/^[\w-]+$/.test(name)) ||
+          (action === "reconnect" && !name)
+        )
+          return new Response(null, { status: 400 });
+        const reconnect = action === "reconnect";
+        if (reconnect && reconnecting)
+          return Response.json({ ok: false, text: "当前渠道正在重连 MCP。" });
+        server.timeout(request, 60);
+        if (reconnect) reconnecting = true;
+        try {
+          return Response.json(await liveMcp(session, name, reconnect));
+        } catch {
+          return Response.json({ ok: false, text: "MCP 操作未完成，请核对会话状态。" });
+        } finally {
+          if (reconnect) reconnecting = false;
+        }
+      }
       if (path === "/model" && request.method === "POST") {
         const command = await request.text();
         if (!inbox.models || command.length > 512 || /[\r\n]/.test(command))
@@ -73,12 +98,7 @@ export function startAdmin(
             ? Response.json({ pid: process.pid, blocked: inbox.restart.blocked() ?? null })
             : new Response(null, { status: 409 });
         case "/mcp-tools": {
-          const names =
-            session
-              .getAllTools?.()
-              .map((t) => t.name)
-              .filter((n) => /^mcp__[a-zA-Z0-9_]+__[\w]+$/.test(n)) ?? [];
-          return new Response(names.sort().join(", ") || "暂无工具");
+          return new Response(registered(session));
         }
         case "/status": {
           const counts = inbox.queueStatus();
@@ -162,6 +182,22 @@ export async function requestModel(home: Target, command: string): Promise<Model
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw Error("模型管理不可用");
+  return response.json();
+}
+
+export async function requestMcp(
+  home: Target,
+  action: "status" | "reconnect",
+  name?: string,
+): Promise<ModelResult> {
+  const response = await fetch("http://localhost/mcp", {
+    unix: socket(home),
+    method: "POST",
+    body: name ? `${action} ${name}` : action,
+    redirect: "error",
+    signal: AbortSignal.timeout(action === "status" ? 5000 : 55000),
+  });
+  if (!response.ok) throw Error("MCP 管理不可用");
   return response.json();
 }
 

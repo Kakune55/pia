@@ -42,6 +42,7 @@ Telegram、微信和 QQ 分别保存选择。切换主助理不会改变 Worker�
 
 ```sh
 pia model add                   # 交互式添加供应商或追加模型
+pia model add demo/org/large '{"contextWindow":128000,"reasoning":true}'
 pia model list                  # 查看本地已配置认证的模型
 pia model list large            # 按关键词筛选
 pia model inspect demo/org/large  # 查看自定义聊天模型的显式参数
@@ -59,6 +60,8 @@ pia model use demo/org/large --role wake
 pia model use demo/org/large --channel qq
 pia model status --channel wechat
 ```
+
+带模型 ID 的 `add` 只向已设置 `baseUrl` 和 `api` 的自定义供应商追加模型，沿用原有凭据，不切换模型。参数 JSON 可省略，支持 `contextWindow`、`maxTokens`、`reasoning`、`input` 和 `thinkingLevelMap`。保存时由 Pi 离线检查配置；用 `inspect` 核对参数，用 `list` 核对已配置认证的目录。供应商是否实际提供该模型仍需调用验证。
 
 `list` 按 ID 和显示名搜索，例如 `pia model list "K2.8 Preview"`。切换使用完整 ID。`list`、`refresh` 和 `default` 无需启动服务。`status` 和不带等级的 `thinking` 分渠道显示。只有一个渠道时自动选中；多个渠道时切换模型或思考等级须加 `--channel telegram|wechat|qq`。主会话忙时请稍后重试。
 

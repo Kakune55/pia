@@ -23,7 +23,7 @@ const help =
   "用法：/model [list 关键词 | status | 供应商/模型 | worker 供应商/模型 | wake 供应商/模型 | worker auto | wake auto]，/thinking [等级]";
 const channelOption = `[--channel ${channelNames.join("|")}]`;
 export const modelUsage = `  pia model                     # 交互管理；use、default、refresh 可省略目标搜索选择
-  pia model add
+  pia model add [已有供应商/模型 [参数JSON]]
   pia model list [关键词]
   pia model inspect <供应商/模型>                 # 自定义聊天模型的显式参数
   pia model set <供应商/模型> <字段> <JSON值>    # contextWindow、maxTokens、reasoning、input、thinkingLevelMap

@@ -47,7 +47,17 @@ function __pia_candidates
             end
         case mcp
             if test (count $args) -eq 1
-                printf '%s\n' list status add enable disable remove --help
+                printf '%s\n' list status inspect reconnect import add enable disable remove --help
+            else if test (count $args) -eq 2; and contains -- "$args[2]" status inspect reconnect
+                command pia __complete remove 2>/dev/null
+            else if test (count $args) -eq 3; and test "$args[2]" = reconnect
+                echo --channel
+            else if test (count $args) -eq 3; and test "$args[2]" = import
+                echo --replace
+            else if test "$args[-1]" = --channel
+                printf '%s\n' telegram qq wechat
+            else if test "$args[-1]" = --replace
+                command pia __complete remove 2>/dev/null
             else if test (count $args) -eq 2; and contains -- "$args[2]" enable disable remove
                 command pia __complete "$args[2]" 2>/dev/null
             end

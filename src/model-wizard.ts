@@ -22,7 +22,7 @@ type Custom = {
   api: "openai-completions" | "openai-responses";
   models?: ({ id: string; type?: string } & Record<string, unknown>)[];
 };
-type Entry = { id: string; contextWindow: number; input: string[]; reasoning: boolean };
+type Entry = { id: string; contextWindow?: number; input?: string[]; reasoning?: boolean };
 class WizardError extends Error {}
 const cancelled = Symbol("cancelled");
 function answer<T>(value: T): Exclude<T, symbol>;
@@ -249,6 +249,40 @@ export async function modelFields(
     return {
       ok: false,
       text: error instanceof WizardError ? error.message : "请检查模型配置和 JSON 参数，未保存。",
+    };
+  }
+}
+
+export async function appendModel(home: string, fullId: string, raw = "{}"): Promise<ModelResult> {
+  const slash = fullId.indexOf("/");
+  const name = fullId.slice(0, slash),
+    id = fullId.slice(slash + 1);
+  if (slash < 1 || !validName(name) || !validId(id))
+    return { ok: false, text: "请指定已有供应商/模型。" };
+  try {
+    const original = configText(home);
+    const provider = providers(original)[name];
+    if (!provider?.baseUrl || !provider.api)
+      return { ok: false, text: "请先在私人终端配置自定义供应商和接口。" };
+    let options: unknown;
+    try {
+      options = JSON.parse(raw);
+    } catch {
+      return { ok: false, text: "模型参数必须是 JSON 对象。" };
+    }
+    if (
+      !options ||
+      typeof options !== "object" ||
+      Array.isArray(options) ||
+      Object.entries(options).some(([field, value]) => !validField(field, value))
+    )
+      return { ok: false, text: `请检查模型参数，仅支持：${fields.join("、")}。` };
+    await saveCustom(home, original, name, undefined, [{ id, ...options }]);
+    return { ok: true, text: `已追加 ${fullId}，未切换模型。用 pia model list ${fullId} 核对。` };
+  } catch (error) {
+    return {
+      ok: false,
+      text: error instanceof WizardError ? error.message : "无法保存模型，请检查配置和文件权限。",
     };
   }
 }

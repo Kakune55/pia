@@ -10,8 +10,8 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
-import { inspect } from "./admin";
-import { channelNames } from "./channel";
+import { mcpNamespace as namespace, validateMcpServerConfig } from "@earendil-works/pi-mcp";
+import { channels, requestMcp } from "./admin";
 import { saveSearchKeys } from "./env";
 import { paths } from "./paths";
 import { searchProviders } from "./search";
@@ -187,7 +187,9 @@ async function installBrave(home: string) {
     throw new McpInstallError("Brave Search 安装失败，请检查网络和目录权限。");
 }
 export const mcpUsage = `  pia mcp                       # 交互勾选服务
-  pia mcp list | status
+  pia mcp list | status [名称] | inspect <名称>
+  pia mcp reconnect <名称> [--channel telegram|qq|wechat]
+  pia mcp import <文件> [--replace 名称]
   pia mcp enable <名称> | disable <名称>
   pia mcp add [名称 URL] | remove <名称>`;
 const pathOf = (home: string) => join(home, "mcp.json");
@@ -243,7 +245,6 @@ function validUrl(s: string) {
   }
 }
 const validName = (s: string) => /^[a-zA-Z0-9_-]+$/.test(s) && s !== "__proto__";
-const namespace = (s: string) => s.replaceAll("-", "_");
 function offerBrowser(home: string, servers: Record<string, unknown>) {
   if (!Object.keys(servers).some((key) => namespace(key) === namespace(browser)))
     servers[browser] = browserPreset(home);
@@ -278,17 +279,60 @@ async function wizard() {
     return;
   return { name, url, exposure };
 }
-async function live(home: string) {
+async function live(home: string, name?: string) {
   const results = await Promise.all(
-    channelNames.map(async (channel) => {
+    channels(home).map(async ({ name: channel, root }) => {
       try {
-        return `${channel} · ${await inspect({ home, name: channel }, "mcp-tools")}`;
+        return `[${channel}]\n${(await requestMcp(root, "status", name)).text}`;
       } catch {
-        return undefined;
+        return `${channel} · 无法查询 MCP，请检查服务和版本。`;
       }
     }),
   );
-  return results.filter(Boolean).join("\n") || "未连接到常驻服务。";
+  return results.join("\n") || "未连接到常驻服务。";
+}
+const labels = { direct: "直接加载", deferred: "按需发现", codemode: "代码调用", hidden: "隐藏" };
+function exposure(value: unknown): value is keyof typeof labels {
+  return typeof value === "string" && Object.hasOwn(labels, value);
+}
+function importServers(file: string, servers: Record<string, unknown>, replace?: string) {
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    throw new McpInstallError("无法读取导入文件，请检查路径和 JSON 格式。");
+  }
+  if (!object(data) || !object(data.mcpServers) || !Object.keys(data.mcpServers).length)
+    throw new McpInstallError("需要非空的 mcpServers 对象。");
+  const names = Object.keys(data.mcpServers);
+  if (
+    replace !== undefined &&
+    (names.length !== 1 || names[0] !== replace || !Object.hasOwn(servers, replace))
+  )
+    throw new McpInstallError("--replace 仅允许替换指定的单个已有服务。");
+  for (const [name, entry] of Object.entries(data.mcpServers)) {
+    if (!validName(name)) throw new McpInstallError("服务名称仅支持字母、数字、- 和 _。");
+    if (Object.keys(servers).some((key) => key !== replace && namespace(key) === namespace(name)))
+      throw new McpInstallError(`${name} 名称已存在或冲突。`);
+    const result = validateMcpServerConfig(name, entry);
+    if (result.kind === "invalid") throw new McpInstallError(result.error);
+    const { exposure: mode, toolExposure, auth } = result.config;
+    if (
+      (mode !== undefined && !exposure(mode)) ||
+      (toolExposure !== undefined &&
+        (!object(toolExposure) || !Object.values(toolExposure).every(exposure)))
+    )
+      throw new McpInstallError(`${name} 的 exposure 或 toolExposure 无效。`);
+    if (
+      auth !== undefined &&
+      (!object(auth) || typeof auth.provider !== "string" || !auth.provider)
+    )
+      throw new McpInstallError(`${name} 的 auth.provider 无效。`);
+    if (auth !== undefined && (result.kind !== "http" || !validUrl(result.config.url)))
+      throw new McpInstallError(`${name} 使用 auth 时需要 HTTPS 或本机 HTTP 地址。`);
+    servers[name] = entry;
+  }
+  return names.join("、");
 }
 export async function mcpCLI(home: string, args: string[]) {
   const fail = (text: string) => ({ ok: false, text });
@@ -297,28 +341,63 @@ export async function mcpCLI(home: string, args: string[]) {
     initMcp(home);
     const { original, config, servers } = readMcp(home);
     const [action = "", id = "", address = ""] = args;
-    if (args.length === 1 && (action === "list" || action === "status")) {
-      const entries = Object.entries(servers);
+    if (action === "reconnect") {
+      if (
+        !validName(id) ||
+        !(args.length === 2 || (args.length === 4 && address === "--channel" && args[3]))
+      )
+        return fail(mcpUsage);
+      const targets = channels(home).filter((t) => !args[3] || args[3] === t.name);
+      if (targets.length > 1) return fail("发现多个渠道，请用 --channel 指定重连渠道。");
+      if (!targets[0]) return fail("未连接到指定渠道的常驻服务。");
+      try {
+        return await requestMcp(targets[0].root, "reconnect", id);
+      } catch {
+        return fail("无法确认重连结果，请用 pia mcp status 核对。");
+      }
+    }
+    if (
+      (args.length === 1 && action === "list") ||
+      (action === "status" && args.length <= 2) ||
+      (action === "inspect" && args.length === 2)
+    ) {
+      if (args.length === 2 && (!validName(id) || !Object.hasOwn(servers, id)))
+        return fail("找不到服务。");
+      const entries = Object.entries(servers).filter(([key]) => !id || key === id);
       const nameWidth = entries.reduce(
         (width, [name]) => (validName(name) ? Math.max(width, name.length) : width),
         0,
       );
       const transportWidth = entries.some(([, c]) => object(c) && "command" in c) ? 5 : 4;
-      const labels = { direct: "直接加载", deferred: "按需发现", codemode: "代码调用" };
       const rows = entries.map(([name, c]) => {
         if (!validName(name) || !object(c) || !("url" in c || "command" in c))
           return "无效条目，请检查 mcp.json";
         const mode = c.exposure ?? "codemode";
-        const label =
-          mode === "direct" || mode === "deferred" || mode === "codemode" ? labels[mode] : "未知";
+        const label = exposure(mode) ? labels[mode] : "未知";
         const transport = "url" in c ? "HTTP" : "stdio";
         return `${name.padEnd(nameWidth)} · ${c.enabled === false ? "停用" : "启用"} · ${transport.padEnd(transportWidth)} · ${label}`;
       });
-      if (action === "status") rows.push(`主助理已注册的 MCP 工具：\n${await live(home)}`);
+      const entry = servers[id];
+      if (action === "inspect" && object(entry)) {
+        if (typeof entry.command === "string" && /^[\w./@+-]+$/.test(entry.command))
+          rows.push(`command: ${entry.command}`);
+        for (const field of ["env", "headers"]) {
+          const values = entry[field];
+          if (object(values))
+            rows.push(`${field}: ${Object.keys(values).filter(validName).join(", ")}`);
+        }
+      }
+      if (action === "status") rows.push(await live(home, id || undefined));
       return { ok: true, text: rows.join("\n") || "未配置 MCP。" };
     }
     let name = id;
-    if (action === "add" && (args.length === 1 || args.length === 3)) {
+    if (
+      action === "import" &&
+      id &&
+      (args.length === 2 || (args.length === 4 && address === "--replace"))
+    ) {
+      name = importServers(id, servers, args[3]);
+    } else if (action === "add" && (args.length === 1 || args.length === 3)) {
       if (!id && (!process.stdin.isTTY || !process.stdout.isTTY)) return fail(mcpUsage);
       const value =
         args.length === 3 ? { name: id, url: address, exposure: "deferred" } : await wizard();

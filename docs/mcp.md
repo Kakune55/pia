@@ -32,7 +32,12 @@
 
 ```sh
 pia mcp list                 # 只看文件配置
-pia mcp status               # 同时查看各在线渠道主助理已注册的工具
+pia mcp status               # 各在线渠道主助理的实际连接和工具注册情况
+pia mcp status docs          # 只查一个服务
+pia mcp inspect docs         # 查看配置摘要，省略 URL、参数、环境变量值和请求头值
+pia mcp reconnect docs --channel telegram  # 只有一个在线渠道时可省略 --channel telegram
+pia mcp import services.json
+pia mcp import fixed.json --replace docs
 pia mcp disable exa
 pia mcp enable context7
 pia mcp add                  # 交互添加 HTTP 服务
@@ -46,7 +51,11 @@ pia mcp remove docs
 
 重载会保留对话和当前模型，通过 Pi 重新读取设置、加载已发现的扩展并重新连接 MCP。现有 Worker 保持原配置，新 Worker 读取新配置。新增扩展入口、更新 pia 代码或修改进程环境变量仍需重启。
 
-禁用的服务不会连接。`status` 显示已注册的工具，不主动测试远端是否可用；连接中、认证失败或没有工具时可能为空。可在本地 pia 终端输入 `/mcp` 查看该终端的连接状态、登录或重连。
+禁用的服务不会连接。`status` 通过 Pi 的 `/mcp` 读取主会话状态，归纳常见错误，省略原始错误输出。它不会主动请求远端。临时断线或补齐依赖后可单独 `reconnect`，再查状态并试一次只读调用。重连沿用已加载的配置。需要登录时可在本地 pia 终端输入 `/mcp`。
+
+`import` 接受下方格式的 `mcpServers` JSON，也支持 stdio，例如 `{"mcpServers":{"demo":{"command":"uvx","args":["example-mcp"],"exposure":"deferred"}}}`。整批校验后保存，导入时不启动程序。同名或工具命名冲突会拒绝导入。`--replace docs` 要求文件中只有已存在的 `docs`，会替换整个条目，包括认证设置。
+
+只导入可信配置。stdio 程序继承服务环境，Pi 的部分配置值支持执行 `!命令`，`auth.provider` 可将供应商凭据发送给指定地址。核对来源和接收方，文件中用 `${变量名}` 引用密钥。
 
 ## 手动配置
 

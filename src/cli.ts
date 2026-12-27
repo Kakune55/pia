@@ -79,7 +79,8 @@ try {
     sessionCommand ||
     (action === "mail" && args[1] !== "--help") ||
     ((action === "debounce" || action === "wake") && args[1] !== "--help") ||
-    (action === "mcp" && (!args[1] || ["add", "enable", "disable", "remove"].includes(args[1])))
+    (action === "mcp" &&
+      (!args[1] || ["add", "import", "enable", "disable", "remove"].includes(args[1])))
   ) {
     acquire(true);
   } else if (["usage", "model", "mcp"].includes(action) && args[1] !== "--help") {
@@ -112,6 +113,10 @@ async function modelCLI(args: string[]) {
     prepareHome(home);
     const { addModel } = await import("./model-wizard");
     return addModel(home);
+  }
+  if (args[0] === "add" && args[1] && args.length <= 3) {
+    const { appendModel } = await import("./model-wizard");
+    return appendModel(home, args[1], args[2]);
   }
   let parsed: { values: { role?: string; channel?: string }; positionals: string[] };
   try {

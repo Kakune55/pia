@@ -3,11 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { startAdmin } from "../src/admin";
 import { credentialPath } from "../src/guard";
 import { Inbox } from "../src/inbox";
 import { browserEnabled, initMcp, mcpChoices, mcpCLI } from "../src/mcp";
 import { ModelControl } from "../src/models";
 import { localSession, openRuntime } from "../src/session";
+import { TaskManager } from "../src/tasks";
+import { Terminal } from "../src/terminal";
 
 let home: string, file: string;
 const old = process.env.PI_CODING_AGENT_DIR;
@@ -22,6 +25,113 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 const read = () => JSON.parse(readFileSync(file, "utf8"));
+test("import validates a whole fragment, protects existing entries and inspects names only", async () => {
+  const path = join(home, "fragment.json");
+  const load = (mcpServers: unknown, ...args: string[]) => {
+    writeFileSync(path, JSON.stringify({ mcpServers }));
+    return mcpCLI(home, ["import", path, ...args]);
+  };
+  const demo = {
+    command: "uvx",
+    args: ["private-argument"],
+    env: { KEY: "private-value" },
+    exposure: "direct",
+  };
+  const web = {
+    url: "https://example.invalid/?key=private-query",
+    headers: { Authorization: "private-header" },
+  };
+  expect((await load({ "some-demo": demo, web })).ok).toBe(true);
+  expect(read().mcpServers["some-demo"]).toEqual(demo);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  const info = (await mcpCLI(home, ["inspect", "some-demo"])).text;
+  expect(info).toContain("uvx");
+  expect(info).toContain("KEY");
+  const http = (await mcpCLI(home, ["inspect", "web"])).text;
+  expect(http).toContain("Authorization");
+  expect(info + http).not.toContain("private");
+  const original = readFileSync(file, "utf8");
+  for (const invalid of [
+    { some_demo: web },
+    { web: demo },
+    { new: demo, bad: { command: "x", args: [1] } },
+    { bad: { ...demo, exposure: "invalid" } },
+    { bad: { ...demo, toolExposure: { x: false } } },
+  ]) {
+    expect((await load(invalid)).ok).toBe(false);
+  }
+  expect((await load({ web: demo, new: demo }, "--replace", "web")).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect((await load({ web: demo }, "--replace", "web")).ok).toBe(true);
+  expect(read().mcpServers.web).toEqual(demo);
+  expect(read().mcpServers.exa.enabled).toBe(true);
+});
+
+test("live Pi MCP diagnostics and targeted reconnect use no chat or model calls", async () => {
+  const script = join(home, "private-fixture.js");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      mcpServers: {
+        demo: { command: process.execPath, args: ["--no-env-file", script], exposure: "direct" },
+        badbin: { command: "pia-nonexistent-private-binary" },
+        noenv: { command: process.execPath, env: { KEY: `\${PIA_TEST_MISSING_VAR}` } },
+        invalid: { command: "unused", exposure: "wrong" },
+        off: { command: "unused", enabled: false },
+      },
+    }),
+  );
+  const { rt, faux } = await runtime("assistant");
+  const inbox = new Inbox(join(home, "test.sqlite"), 42);
+  const tasks = new TaskManager(home, inbox),
+    terminal = new Terminal(inbox, home);
+  const stop = startAdmin(home, rt.session, inbox, tasks, terminal);
+  const cli = (...args: string[]) => mcpCLI(home, args);
+  try {
+    const status = (await cli("status")).text;
+    expect(status).toContain("找不到启动程序");
+    expect(status).toContain("缺少环境变量 PIA_TEST_MISSING_VAR");
+    expect(status).toContain("invalid · 配置错误");
+    expect(status).toContain("off · disabled");
+    expect(status).not.toContain("private");
+    const failed = await cli("reconnect", "demo");
+    expect(failed.ok).toBe(false);
+    expect(failed.text).not.toContain("private");
+    writeFileSync(
+      script,
+      `for await(const line of console){
+      const {id,method}=JSON.parse(line);
+      if(id===undefined)continue;
+      const result=method==="initialize"?{protocolVersion:"2025-03-26",capabilities:{tools:{}},serverInfo:{name:"fake",version:"1"}}:{tools:[{name:"check",inputSchema:{type:"object",properties:{}}}]};
+      console.log(JSON.stringify({id,jsonrpc:"2.0",result}));
+    }`,
+    );
+    const other = startAdmin(
+      { home, name: "qq" },
+      { model: undefined, sessionId: "other" },
+      inbox,
+      tasks,
+      terminal,
+    );
+    try {
+      expect((await cli("reconnect", "demo")).text).toContain("--channel");
+      expect((await cli("reconnect", "demo", "--channel", "telegram")).ok).toBe(true);
+    } finally {
+      await other();
+    }
+    const result = await cli("status", "demo");
+    expect(result.text).toContain("demo · connected · 1 个工具");
+    expect(result.text).toContain("mcp__demo__check");
+    expect(result.text).not.toContain("badbin");
+    expect(rt.session.getActiveToolNames()).toContain("mcp__demo__check");
+    expect(faux.state.callCount).toBe(0);
+    expect(rt.session.messages).toHaveLength(0);
+  } finally {
+    await stop();
+    inbox.close();
+    await rt.dispose();
+  }
+});
 test("Brave coexists with Exa and preserves a custom Tavily", async () => {
   initMcp(home);
   const conf = read();

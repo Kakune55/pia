@@ -29,7 +29,12 @@ _pia_candidates() {
       esac ;;
     mcp)
       case "$#:${2-}" in
-        1:) echo 'list status add enable disable remove --help' ;;
+        1:) echo 'list status inspect reconnect import add enable disable remove --help' ;;
+        2:status|2:inspect|2:reconnect) command pia __complete remove 2>/dev/null ;;
+        3:reconnect) echo --channel ;;
+        4:reconnect) echo 'telegram qq wechat' ;;
+        3:import) echo --replace ;;
+        4:import) command pia __complete remove 2>/dev/null ;;
         2:enable|2:disable|2:remove) command pia __complete "$2" 2>/dev/null ;;
       esac ;;
     model)

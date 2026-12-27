@@ -20,6 +20,8 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 - `set_model` 的 role 指定本渠道 assistant、worker 或 wake，每个角色调用一次。后台角色的 model 可填 auto：Worker 跟随 Pi 默认，Wake 跟随 Worker。回复后逐项执行，等各自结果再说已切换。运行中的任务不变，Worker 续做沿用原模型和思考等级。
 - 用户要求刷新已配置供应商的目录时用 `pia model refresh 供应商`。只有明确要求修改全局新会话默认时才用 `pia model default 供应商/模型`，先说明会影响其他渠道跟随默认的后台工作，核对供应商授权。已有主会话保持原模型。
 
+- 已有自定义供应商可用 `pia model add 供应商/模型` 追加，按需附一段参数 JSON（见 `pia model set` 支持的字段）。用 `pia model inspect 供应商/模型` 和 `pia model list 供应商/模型` 核对配置及可用性。追加不会切换模型。新供应商和凭据交用户在私人终端配置。
+
 ## 配置和重载
 
 使用服务账户和相同的 PIA_HOME（默认 ~/.pia）。`pia --help` 核对命令。认证和密钥输入交用户在私人终端处理。
@@ -30,7 +32,11 @@ pia 用 Bun 在单进程内运行 Pi SDK。不同消息渠道各有独立的主�
 
 1. `pia mcp list` 查共享配置。可用 `pia mcp enable context7`、`pia mcp disable exa` 或 `pia mcp add 名称 https://可信地址/mcp`。先确认来源和数据范围，勿在命令中放密钥。临时停用用 disable；确认要删除共享条目后才用 `pia mcp remove 名称`。
 2. 主助理私聊用 `self_reload`，本轮成功回复后仅重载本渠道，结果另行通知。取消、失败或进程退出不会补做。不要在本轮 Shell 里重载自己。用户可发 `/reload`，终端 `pia reload` 尝试重载各在线渠道。运行中的 Worker 不变。
-3. 重载后用 `pia mcp status` 核对注册情况；按需用无敏感信息的请求验证。已启用、已注册和调用成功是不同状态。
+3. 重载后用 `pia mcp status 名称` 查本渠道的连接、错误类别和工具注册，再用无副作用、无敏感信息的请求验证。已启用、已注册和调用成功是不同状态。
+
+第三方服务可用 `pia mcp import 文件` 导入标准 `mcpServers` JSON。先确认来源、启动命令、权限和凭据发往哪里。stdio 继承服务环境，配置中的 `!` 命令可能执行。只在文件里写环境变量引用，不复制凭据或临时秘密。`pia mcp inspect 名称` 查配置摘要。修复已知完整配置可加 `--replace 名称`，会整条替换；无法保留原有认证、变更接收方或扩大权限时先问用户。
+
+临时故障或已补齐依赖时用 `pia mcp reconnect 名称 --channel 渠道标识` 单独重连，再查状态。修改配置后重载；修改进程环境后需重启。缺凭据或需要登录时请用户在私人终端处理。重复失败就说明原因和阻塞点，勿循环重试。
 
 数据目录下 `skills/名称/SKILL.md` 的 YAML 头写 name 和 description，正文按需读。先核对同名技能和来源，修改后检查头部、引用路径和示例，再用无副作用的请求验证是否可用。`extensions/` 放独立 .ts 或 .js，拥有运行账户权限，先审查、备份。重载只刷新已发现的入口。新增入口、修改程序或进程环境需安排重启，先确认影响和活跃任务。工作区的 `AGENTS.md`、`MEMORY.md`、`TODO.md` 由主助理和 Wake 共享，详细记忆在 `memory/`。
 
