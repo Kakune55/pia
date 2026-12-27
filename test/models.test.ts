@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { queryChannels, reloadChannels, requestModel, startAdmin } from "../src/admin";
+import { hostTools } from "../src/host-tools";
 import { Inbox } from "../src/inbox";
 import { catalog, ModelControl, selectWorker, updateCatalog } from "../src/models";
 import { Restarts } from "../src/restart";
@@ -41,7 +42,11 @@ async function open(faux: ReturnType<typeof provider>, resume = false) {
     role: "assistant",
     manager: localSession(home),
     model: resume ? undefined : faux.getModel(),
-    extensions: [(pi) => pi.registerProvider(faux.provider), scheduleTools(inbox.schedules)],
+    extensions: [
+      (pi) => pi.registerProvider(faux.provider),
+      hostTools(inbox),
+      scheduleTools(inbox.schedules),
+    ],
   });
   await runtime.session.bindExtensions({});
   return runtime;
@@ -451,7 +456,7 @@ test("restart needs fresh direct owner consent and checks other channels again a
   const service = new Restarts(() => {
     stops++;
   });
-  const other = new Inbox(":memory:", 42, "QQ");
+  const other = new Inbox(":memory:", 42, "qq");
   const remove = service.register(inbox, () => undefined);
   const close = service.register(other, () => (busy ? "有任务" : undefined));
   const send = () => {
@@ -729,7 +734,7 @@ test("wake follows new worker selection until independently overridden", async (
         undefined,
         Date.parse("2020-01-01T09:00:00Z"),
       );
-      tasks.schedule();
+      tasks.runWakes();
       await done.promise;
       done = Promise.withResolvers<void>();
     }

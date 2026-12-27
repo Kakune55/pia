@@ -175,8 +175,10 @@ export class QQ implements Channel {
               )
             : undefined;
           const idx = m.msgIdx ?? m.messageId;
-          if (replacement !== undefined) this.remember(idx, { text: "[临时秘密]", files: [] });
-          else this.remember(idx, current);
+          if (replacement !== undefined) {
+            this.inbox.protectMessage(idx);
+            if (idx !== m.messageId) this.inbox.protectMessage(m.messageId);
+          } else this.remember(idx, current);
           if (replacement === "") return;
           db.run("UPDATE qq_input SET body=?,quote=?,files=? WHERE seq=?", [
             replacement ?? current.text,
@@ -208,6 +210,7 @@ export class QQ implements Channel {
     idx: string,
     element?: NonNullable<QQBotInboundMessage["msgElements"]>[number],
   ): Parts {
+    if (this.inbox.isProtected(idx)) return { text: "[临时秘密]", files: [] };
     const pushed = parts(element?.content, element?.attachments, true);
     const row = this.inbox.db
       .query<{ content: string }, [string]>("SELECT content FROM qq_refs WHERE idx=?")

@@ -1,15 +1,15 @@
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { timing, timingSchema } from "./calendar";
+import { deadlineDelay, localTime, timing, timingSchema } from "./calendar";
 import type { Inbox } from "./inbox";
 import { selectWorker } from "./models";
-import { localTime } from "./schedules";
+import { wakeReport } from "./reports";
 import { openRuntime } from "./session";
 import { wakeEnabled } from "./settings";
+import { jsonResult, requestKey } from "./tool-utils";
 import { saveSessionUsage } from "./usage-index";
 
-export const wakeReport = Number.MIN_SAFE_INTEGER + 2;
 type Wake = { id: number; due: number; note: string; state: string; ended: number | null };
 type Options = Pick<Parameters<typeof openRuntime>[0], "model" | "tools" | "extensions">;
 const describe = ({ id, due, note, state, ended }: Wake) => ({
@@ -58,7 +58,7 @@ export class Wakes {
       )
       .get();
     if (!row) return;
-    return this.enabled() ? Math.max(1, Math.min(60000, row.due - now)) : 60000;
+    return this.enabled() ? deadlineDelay(row.due, now) : 60000;
   }
   list() {
     const rows = this.db
@@ -240,18 +240,13 @@ export function wakeTool(wakes: Wakes, stop?: AbortSignal): ExtensionFactory {
         const { action, id } = args;
         if ((action === "update" || action === "cancel") && !id) throw Error("请指定唤醒编号。");
         if (action === "update" && !args.at && !args.note) throw Error("请指定新时间或便签。");
-        const m = ctx.sessionManager;
         const details =
           action === "list"
             ? wakes.list()
             : action === "cancel" && id
               ? wakes.cancel(id)
-              : wakes.save(
-                  `${m.getSessionId()}:${m.getLeafId()}:${call}`,
-                  args,
-                  action === "update" ? id : undefined,
-                );
-        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+              : wakes.save(requestKey(ctx, call), args, action === "update" ? id : undefined);
+        return jsonResult(details);
       },
     });
 }

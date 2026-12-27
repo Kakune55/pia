@@ -5,9 +5,9 @@ import { setTimeout as pause } from "node:timers/promises";
 import { parse } from "jsonc-parser";
 import type { Inbox } from "./inbox";
 import { paths } from "./paths";
+import { updateReport } from "./reports";
 import { piaSettings } from "./settings";
 
-export const updateReport = Number.MIN_SAFE_INTEGER + 1;
 const releases = "https://github.com/Kakune55/pia/releases";
 const stable = /^v(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 const hour = 3600000;

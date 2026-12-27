@@ -1,5 +1,5 @@
-import { constants, createWriteStream, readFileSync } from "node:fs";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { createWriteStream, readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
@@ -23,7 +23,9 @@ import {
   summary,
 } from "./mail";
 import type { MailWatch } from "./mail-watch";
+import { readAttachment } from "./media";
 import { attachmentLimits, MiB, requireSpace } from "./resources";
+import { jsonResult } from "./tool-utils";
 
 const optional = Type.Optional(Type.String({ minLength: 1 }));
 const flag = Type.Optional(Type.Boolean());
@@ -215,24 +217,18 @@ export async function manageMail(c: ImapFlow, args: Static<typeof manage>) {
   return { action, ids };
 }
 
-async function files(home: string, paths: string[]) {
+async function files(home: string, paths: string[], signal?: AbortSignal) {
   let remaining = attachmentLimits(home).maxSendMiB * MiB;
   const result = [];
   for (const path of paths) {
     const file = resolve(home, "workspace", path);
     if (credentialPath(home, file)) throw new MailError("不能发送 pia 凭据配置。");
-    const f = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const stat = await f.stat();
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > remaining)
-        throw new MailError("附件不是普通文件或合计超过发送上限。");
-      const content = await f.readFile();
-      remaining -= content.length;
-      if (remaining < 0) throw new MailError("附件合计超过发送上限。");
-      result.push({ filename: basename(file), content });
-    } finally {
-      await f.close();
-    }
+    const content = await readAttachment(file, remaining, signal).catch(() => {
+      signal?.throwIfAborted();
+      throw new MailError("请检查附件是否为非空普通文件、仍在变化或合计超过发送上限。");
+    });
+    remaining -= content.length;
+    result.push({ filename: basename(file), content });
   }
   return result;
 }
@@ -242,6 +238,7 @@ export async function compose(
   home: string,
   a: MailAccount,
   args: Static<typeof send>,
+  signal?: AbortSignal,
 ) {
   let { to = [], subject, cc = [] } = args;
   let inReplyTo: string | undefined, references: string[] | undefined;
@@ -284,7 +281,7 @@ export async function compose(
     text: args.text,
     inReplyTo,
     references,
-    attachments: await files(home, args.attachments ?? []),
+    attachments: await files(home, args.attachments ?? [], signal),
     disableFileAccess: true,
     disableUrlAccess: true,
   };
@@ -297,7 +294,7 @@ export async function submit(
   signal?: AbortSignal,
 ) {
   const build = async (c?: ImapFlow) => {
-    const mail = await compose(c, home, a, args);
+    const mail = await compose(c, home, a, args, signal);
     signal?.throwIfAborted();
     if (args.draft && c) {
       const folder = args.folder ?? (await specialFolder(c, "Drafts"));
@@ -326,8 +323,7 @@ export async function submit(
 
 async function result(run: () => Promise<unknown>) {
   try {
-    const details = await run();
-    return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+    return jsonResult(await run());
   } catch (e) {
     if (e instanceof MailError) throw e;
     throw Error("邮箱操作失败，请检查连接、权限和邮件编号。写入结果不明时先核查，不自动重试。");

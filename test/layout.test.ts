@@ -100,7 +100,7 @@ test("0.1 data moves once, preserves bindings, queued snapshots and tasks; both 
   await Bun.write(join(old.tool, "node_modules", "test"), "binary");
   await Bun.write(join(old.browser, "config.json"), "{}");
   const cwd = join(home, "workspace");
-  const inbox = new Inbox(old.database("telegram", 123), 42, "Telegram", 71);
+  const inbox = new Inbox(old.database("telegram", 123), 42, "telegram", 71);
   writeFileSync(join(cwd, "exports", "example.txt"), "snapshot");
   const id = await snapshotExport(inbox, cwd, "example.txt");
   inbox.schedules.create({ kind: "reminder", afterSeconds: 3600, body: "later" }, "one");
@@ -119,7 +119,7 @@ test("0.1 data moves once, preserves bindings, queued snapshots and tasks; both 
     env: { HOME: next.tool, AGENT_BROWSER_PROFILE: join(next.browser, "profile") },
   });
   expect(existsSync(join(next.tool, "node_modules/test"))).toBe(true);
-  const reopened = new Inbox(next.database("telegram", 123), 42, "Telegram", 0, home);
+  const reopened = new Inbox(next.database("telegram", 123), 42, "telegram", 0, home);
   try {
     expect(reopened.offset).toBe(71);
     expect(reopened.modelPreference("worker")?.model).toBe("demo/alpha");
@@ -201,7 +201,7 @@ test("migration resumes a partial move, rejects conflicts, symlinks and concurre
 
 test("clean preview only includes old regular files, never active or scheduled Worker histories", async () => {
   migrate(home);
-  const inbox = new Inbox(paths(home).database("qq"), 1, "QQ", 0, home);
+  const inbox = new Inbox(paths(home).database("qq"), 1, "qq", 0, home);
   const old = new Date(Date.now() - 32 * 86400000);
   try {
     new TaskManager(home, inbox);

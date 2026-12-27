@@ -12,8 +12,9 @@ import {
   ModelRuntime,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { applyEdits, modify, parse } from "jsonc-parser";
+import { parse } from "jsonc-parser";
 import { catalog, type ModelResult, updateCatalog } from "./models";
+import { edit } from "./settings";
 
 type Interaction = Parameters<ModelRuntime["login"]>[2];
 type Custom = {
@@ -151,13 +152,6 @@ function providers(text: string): Record<string, Custom> {
   )
     throw new WizardError("请先修复 models.json。");
   return data.providers;
-}
-
-function edit(text: string, path: (string | number)[], value: unknown) {
-  return applyEdits(
-    text,
-    modify(text, path, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
-  );
 }
 
 const fields = ["contextWindow", "maxTokens", "reasoning", "input", "thinkingLevelMap"];

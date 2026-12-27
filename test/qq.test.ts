@@ -17,7 +17,7 @@ const account = { appId: "123", appSecret: "test", userOpenid: "owner" };
 const original = process.env.PI_CODING_AGENT_DIR;
 let home: string;
 let inbox: Inbox;
-const open = () => new Inbox(join(home, "qq.sqlite"), localPeer, "QQ");
+const open = () => new Inbox(join(home, "qq.sqlite"), localPeer, "qq");
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "pia-qq-"));
   process.env.PI_CODING_AGENT_DIR = home;
@@ -128,7 +128,10 @@ test("QQ intercepts before gateway persistence, duplicate delivery and quote cac
       send(input("x", value));
       send(input("x", value));
       const msg = input("next", "继续");
-      send({ ...msg, d: { ...msg.d, message_scene: { ext: ["ref_msg_idx=x"] } } });
+      send({
+        ...msg,
+        d: { ...msg.d, message_type: 103, msg_elements: [{ msg_idx: "x", content: value }] },
+      });
     },
     () => Response.error(),
   );
@@ -147,6 +150,8 @@ test("QQ intercepts before gateway persistence, duplicate delivery and quote cac
     batch.accept((rows) => inbox.accept(rows, 0));
     const text = JSON.stringify(inbox.nextBatch());
     expect(text).toContain("已收到 TOKEN 的临时秘密");
+    expect(text).toContain("[临时秘密]");
+    expect(inbox.db.query("SELECT 1 FROM qq_refs WHERE idx='x'").get()).toBeNull();
     expect(text).not.toContain(value);
   } finally {
     stop.abort();

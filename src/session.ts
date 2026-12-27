@@ -22,10 +22,10 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { attachmentContext } from "./attachments";
+import { localTime } from "./calendar";
 import { guard } from "./guard";
 import { browserEnabled, usableMcp } from "./mcp";
 import { memoryTools } from "./memory";
-import { localTime } from "./schedules";
 import { usageTool } from "./usage";
 import { visionTools } from "./vision";
 
@@ -75,7 +75,7 @@ interface SessionOptions {
   model?: CreateAgentSessionOptions["model"];
   tools?: string[];
   extensions?: ExtensionFactory[];
-  channel?: { name: string; textOnly: boolean };
+  channel?: string;
 }
 
 export function openRuntime({
@@ -97,24 +97,20 @@ export function openRuntime({
       .filter(existsSync)
       .map((path) => {
         const content = readFileSync(path, "utf8");
-        if (path.endsWith("TODO.md") && content.length > 12000)
-          return {
-            path,
-            content: `${content.slice(0, 12000)}\n[待办较长，按需读取 TODO.md 后续内容。]`,
-          };
-        if (path.endsWith("MEMORY.md") && content.length > 12000)
-          return {
-            path,
-            content: `${content.slice(0, 12000)}\n[长期记忆摘要过长，仅显示开头。请用 memory_search 或 read 查询完整文件。]`,
-          };
-        return { path, content };
+        if (content.length <= 12000 || path.endsWith("AGENTS.md")) return { path, content };
+        const hint = path.endsWith("TODO.md")
+          ? "待办较长，按需读取 TODO.md 后续内容。"
+          : role === "assistant"
+            ? "长期记忆摘要过长，仅显示开头。请用 memory_search 或 read 查询完整文件。"
+            : "长期记忆摘要过长，按需读取 MEMORY.md 后续内容。";
+        return { path, content: `${content.slice(0, 12000)}\n[${hint}]` };
       });
   const refresh: ExtensionFactory = (pi) => {
     const guides = new Map<string, string>();
     pi.on("before_agent_start", async (event) => {
       event.systemPromptOptions.contextFiles = loadContext();
       if (channel)
-        event.systemPromptOptions.appendSystemPrompt += `\n当前渠道：${channel.name} 私聊。${channel.textOnly ? "仅支持文字。" : ""}任务和提醒回到当前渠道，主动消息受平台权限和会话有效期限制。`;
+        event.systemPromptOptions.appendSystemPrompt += `\n当前渠道：${channel} 私聊。任务和提醒回到当前渠道，主动消息受平台权限和会话有效期限制。`;
       if (role === "assistant") {
         if (event.messageType === "custom")
           event.systemPromptOptions.appendSystemPrompt +=

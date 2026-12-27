@@ -1,5 +1,14 @@
 import { Type } from "typebox";
 
+export function localTime(ms: number) {
+  return new Date(ms).toLocaleString("sv-SE", { timeZoneName: "shortOffset" });
+}
+
+// Recheck wall-clock deadlines at least once a minute after clock changes.
+export function deadlineDelay(due: number, now: number) {
+  return Math.max(1, Math.min(60000, due - now));
+}
+
 export const timingSchema = {
   at: Type.Optional(
     Type.String({ description: "一次性或固定间隔的首次时间，ISO 8601，必须带时区" }),

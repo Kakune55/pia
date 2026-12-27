@@ -9,11 +9,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { startAdmin } from "./admin";
 import { deliveryTools, prepareAttachments, promptWithAttachments } from "./attachments";
+import { localTime } from "./calendar";
 import {
   type Channel,
   ChannelError,
   type ChannelName,
-  channelLabels,
   channelNames,
   localPeer,
   type ReplyProgress,
@@ -21,15 +21,17 @@ import {
 } from "./channel";
 import { compactIdle, takeCompaction } from "./compaction";
 import { eventTools } from "./event-tools";
-import { Events, eventReport, startWebhook } from "./events";
-import { Inbox, type Report } from "./inbox";
+import { Events, startWebhook } from "./events";
+import { hostTools } from "./host-tools";
+import { Inbox } from "./inbox";
 import type { MailWatch } from "./mail-watch";
 import { ModelControl, modelFailure } from "./models";
 import { paths } from "./paths";
 import { QQ, qqAccount } from "./qq";
+import { type Report, reportFailure, reportKind, reportLabel, updateReport } from "./reports";
 import { LowSpace } from "./resources";
 import { Restarts } from "./restart";
-import { localTime, scheduleTools } from "./schedules";
+import { scheduleTools } from "./schedules";
 import { secretTool } from "./secrets";
 import { openRuntime, prepareHome } from "./session";
 import { disabledChannels } from "./settings";
@@ -37,9 +39,9 @@ import { assistantTools } from "./task-tools";
 import { TaskManager } from "./tasks";
 import { Telegram, telegramConfig, telegramFile } from "./telegram";
 import { Terminal, terminalTools } from "./terminal";
-import { startUpdates, type UpdateChecks, updateNotice, updateReport } from "./updates";
+import { startUpdates, type UpdateChecks, updateNotice } from "./updates";
 import { usageCommand } from "./usage";
-import { wakeReport, wakeTool } from "./wakes";
+import { wakeTool } from "./wakes";
 import { Wechat, wechatAccount } from "./wechat";
 
 // One consumer per queue. SQLite holds the work; a wakeup only asks us to check again.
@@ -75,22 +77,13 @@ async function answer(session: AgentSession, input: string | Report[], images?: 
         input = `[上次用户消息记录于 ${localTime(previous.timestamp)}，本轮已跨日。]\n${input}`;
       await promptWithAttachments(session, input, images);
     } else {
-      const kind =
-        input[0]?.taskId === wakeReport
-          ? "wake"
-          : input[0]?.taskId === eventReport
-            ? "event"
-            : input[0]?.taskId === 0
-              ? "terminal"
-              : input.some((r) => r.taskId < 0)
-                ? "check"
-                : "worker";
+      const first = input[0];
+      if (!first) throw Error("空汇报");
+      const kind = reportKind(first.taskId);
       await session.sendCustomMessage(
         {
           customType:
-            kind === "check" && !JSON.parse(input[0]?.body ?? "{}").scoped
-              ? "pia:scheduled"
-              : `pia:${kind}`,
+            kind === "check" && !JSON.parse(first.body).scoped ? "pia:scheduled" : `pia:${kind}`,
           display: false,
           content: input.map((report) => `[pia:${kind}] ${report.body}`).join("\n"),
           details: input.map(({ id, taskId }) => ({ id, taskId })),
@@ -152,6 +145,14 @@ export async function channelRead<T>(
   }
 }
 
+export function dispatchDue(inbox: Inbox, tasks?: TaskManager, events?: Events, now = Date.now()) {
+  const scheduled = inbox.schedules.fire(now);
+  const arrived = events?.fire(now);
+  if (scheduled || arrived) tasks?.schedule();
+  tasks?.runWakes(now);
+  return scheduled || arrived;
+}
+
 export async function runChannel(
   api: Channel,
   owner: number,
@@ -189,9 +190,7 @@ export async function runChannel(
   if (events) events.onChange = () => clock.wake();
   async function schedule() {
     while (!closed.aborted) {
-      const fired = inbox.schedules.fire();
-      if (tasks?.wakeDelay() === 1) tasks.schedule();
-      if (events?.fire() || fired) {
+      if (dispatchDue(inbox, tasks, events)) {
         input.wake();
         output.wake();
       }
@@ -413,21 +412,7 @@ export async function runChannel(
         continue;
       }
       const user = batch && "id" in batch ? batch : undefined;
-      source = user
-        ? `update ${user.id}`
-        : `reports ${reports
-            .map(({ taskId, body }) => {
-              if (taskId > 0) return `task ${taskId}`;
-              if (taskId === wakeReport) return `wake ${JSON.parse(body).id}`;
-              if (taskId === eventReport) return `event ${JSON.parse(body).id}`;
-              if (taskId < 0) return `schedule ${-taskId}`;
-              try {
-                const id = JSON.parse(body).id;
-                if (Number.isSafeInteger(id)) return `job ${id}`;
-              } catch {}
-              return "job";
-            })
-            .join(",")}`;
+      source = user ? `update ${user.id}` : `reports ${reports.map(reportLabel).join(",")}`;
       console.info(`pia: ${source} -> session ${session.sessionId}`);
       const started = performance.now();
       inbox.activity = {
@@ -518,16 +503,7 @@ export async function runChannel(
             consumed,
           )
         : inbox.finishReports(
-            reply ??
-              (reports[0]?.taskId === 0
-                ? "后台命令汇报失败，请用 /jobs 查看状态。"
-                : reports[0]?.taskId === wakeReport
-                  ? "自主跟进汇报失败，请用 /wakes 核对。"
-                  : reports[0]?.taskId === eventReport
-                    ? "外部事件处理失败，请核对执行情况。"
-                    : reports.some((r) => r.taskId < 0)
-                      ? "定时检查或后台汇报未正常完成，请核实执行情况。"
-                      : "有后台任务更新，汇报失败。请用 /tasks 查看。"),
+            reply ?? reportFailure[reportKind(reports[0]?.taskId ?? 0)],
             reply === undefined,
           );
       progress?.finish(ids ?? []);
@@ -769,7 +745,7 @@ export async function serve(home: string, signal: AbortSignal) {
     const connection = await connect(name);
     if (!connection || closed.aborted) return;
     const { owner, offset, botId, dir, adapter } = connection;
-    const inbox = new Inbox(files.database(name, botId), owner, channelLabels[name], offset, home);
+    const inbox = new Inbox(files.database(name, botId), owner, name, offset, home);
     try {
       const api = adapter(inbox);
       const tasks = new TaskManager(home, inbox, mail ? { extensions: [mail.worker] } : {});
@@ -779,10 +755,11 @@ export async function serve(home: string, signal: AbortSignal) {
         home,
         role: "assistant",
         manager: SessionManager.continueRecent(cwd, join(sessions, dir)),
-        channel: { name: inbox.channel, textOnly: false },
+        channel: inbox.channel,
         extensions: [
           assistantTools(tasks),
           wakeTool(tasks.wakes),
+          hostTools(inbox),
           scheduleTools(inbox.schedules),
           ...(events ? [eventTools(events, mail?.watch, name === "telegram")] : []),
           ...(mail ? [mail.assistant] : []),

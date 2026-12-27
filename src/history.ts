@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { localTime } from "./schedules";
+import { localTime } from "./calendar";
 
 interface Filters {
   query?: string;

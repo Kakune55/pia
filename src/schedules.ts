@@ -1,11 +1,17 @@
-import { statfsSync } from "node:fs";
-import { loadavg, uptime } from "node:os";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { calendarNext, type Timing, timing, timingSchema } from "./calendar";
-import { compactionTool } from "./compaction";
+import {
+  calendarNext,
+  deadlineDelay,
+  localTime,
+  type Timing,
+  timing,
+  timingSchema,
+} from "./calendar";
 import type { Inbox } from "./inbox";
+import { maxScheduleId } from "./reports";
 import type { TaskManager } from "./tasks";
+import { requestKey, textResult as result } from "./tool-utils";
 
 interface Plan extends Timing {
   kind: "reminder" | "check" | "worker";
@@ -22,10 +28,6 @@ interface Schedule {
   timezone: string | null;
   target: number | null;
   generation: number | null;
-}
-
-export function localTime(ms: number) {
-  return new Date(ms).toLocaleString("sv-SE", { timeZoneName: "shortOffset" });
 }
 
 function describe(s: Schedule) {
@@ -54,7 +56,7 @@ export class Schedules {
     const due = this.db
       .query<{ due: number }, []>("SELECT due FROM schedules ORDER BY due LIMIT 1")
       .get()?.due;
-    return due === undefined ? undefined : Math.max(1, Math.min(60000, due - now));
+    return due === undefined ? undefined : deadlineDelay(due, now);
   }
   private readonly db;
   constructor(readonly inbox: Inbox) {
@@ -281,9 +283,7 @@ export class Schedules {
   }
 
   cancel(id: number) {
-    // The three most negative safe report IDs belong to events, updates and Wake.
-    if (!Number.isSafeInteger(id) || id <= 0 || id >= Number.MAX_SAFE_INTEGER - 2)
-      return "无效的定时安排编号。";
+    if (!Number.isSafeInteger(id) || id <= 0 || id > maxScheduleId) return "无效的定时安排编号。";
     return this.db.transaction(() => {
       const removed = this.db.run("DELETE FROM schedules WHERE id=?", [id]);
       this.onChange?.();
@@ -334,15 +334,12 @@ export class Schedules {
         } else this.db.run("DELETE FROM schedules WHERE id=?", [s.id]);
       }
     })();
-    if (due.some((s) => s.kind === "worker")) this.tasks?.schedule();
     return true;
   }
 }
 
-const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 export function scheduleTools(plans: Schedules): ExtensionFactory {
   return (pi) => {
-    compactionTool(pi);
     let legacyCheck = false;
     let background = false;
     const allowed = new Set([
@@ -372,96 +369,6 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
         return { block: true, reason: "只能在用户对话轮次创建、修改或取消安排。" };
     });
     pi.registerTool({
-      name: "system_status",
-      label: "查看系统状态",
-      description:
-        "查询当前渠道、模型、思考等级、上下文占用、会话累计 Token、磁盘和负载。可选 models 传关键词或空串列出至多 20 个可用模型。",
-      parameters: Type.Object({ models: Type.Optional(Type.String({ maxLength: 200 })) }),
-      async execute(_, args) {
-        const disk = statfsSync("/");
-        const used = disk.blocks - disk.bfree;
-        return result(
-          JSON.stringify({
-            session: legacyCheck ? undefined : plans.inbox.models?.status(args.models),
-            root: {
-              availableBytes: disk.bavail * disk.bsize,
-              totalBytes: disk.blocks * disk.bsize,
-              usedPercent: (100 * used) / (used + disk.bavail),
-            },
-            loadAverage: loadavg(),
-            uptimeSeconds: uptime(),
-          }),
-        );
-      },
-    });
-    pi.registerTool({
-      name: "set_thinking",
-      label: "调整思考等级",
-      description:
-        "调整本渠道主助理会话的思考等级，从下一次模型请求起持续生效，保留模型。可选等级见 system_status。",
-      parameters: Type.Object({ level: Type.String({ minLength: 1 }) }),
-      async execute(_, { level }) {
-        const control = plans.inbox.models;
-        if (!control || background) throw Error("仅当前私聊可用");
-        return result(`思考等级：${control.thinking(level)}`);
-      },
-    });
-    pi.registerTool({
-      name: "set_model",
-      label: "回复后切换主模型",
-      description:
-        "仅用户明确要求时使用。成功回复后切换当前私聊主模型，保留历史，结果另行通知。换供应商会将后续上下文发给新供应商，先确认授权。",
-      parameters: Type.Object({ model: Type.String({ minLength: 3, maxLength: 512 }) }),
-      async execute(_, { model }) {
-        const control = plans.inbox.models;
-        if (!control || background) throw Error("仅当前私聊可用");
-        control.requestSwitch(model);
-        return result(`已安排回复后切换到 ${model}，尚未切换。`);
-      },
-    });
-    pi.registerTool({
-      name: "self_restart",
-      label: "请求用户确认重启",
-      description:
-        "仅用户要求重启 pia 时调用。本轮成功回复后由宿主向本人单独询问，确认后检查所有渠道，忙时取消。不能代用户确认。更新完成后宿主会自动询问，无须重复请求。",
-      parameters: Type.Object({}),
-      async execute() {
-        const control = plans.inbox.models;
-        if (!control || background) throw Error("仅当前私聊可用");
-        if (!plans.inbox.restart)
-          throw Error("当前服务不支持自助重启，请管理员检查 systemd 服务。");
-        control.restartRequested = true;
-        return result("已安排询问，尚未确认或重启。");
-      },
-    });
-    pi.registerTool({
-      name: "self_update",
-      label: "回复后安装 pia 更新",
-      description:
-        "仅用户明确要求安装 pia 最新正式版时使用。成功回复入队后后台安装，全渠道共用，不重启服务。结果另行汇报。",
-      parameters: Type.Object({}),
-      async execute() {
-        const control = plans.inbox.models;
-        if (!control || background) throw Error("仅当前私聊可用");
-        if (!["user", "system"].includes(process.env.PIA_SERVICE_SCOPE ?? ""))
-          throw Error("请由原安装账户执行 pia update，不要尝试提权。");
-        control.updateRequested = true;
-        return result("已安排回复后检查并安装最新正式版，尚未执行。不会重启服务。");
-      },
-    });
-    pi.registerTool({
-      name: "self_reload",
-      label: "回复后重载",
-      description: "本轮成功回复后重载当前渠道的 Pi 配置、已发现的资源和 MCP。结果另行通知。",
-      parameters: Type.Object({}),
-      async execute() {
-        const control = plans.inbox.models;
-        if (!control || background) throw Error("仅当前私聊可用");
-        control.reloadRequested = true;
-        return result("已安排，尚未重载。");
-      },
-    });
-    pi.registerTool({
       name: "schedule_create",
       label: "创建定时安排",
       description:
@@ -478,8 +385,7 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
         ...timingSchema,
       }),
       async execute(id, args, _signal, _update, ctx) {
-        const manager = ctx.sessionManager;
-        const saved = plans.create(args, `${manager.getSessionId()}:${manager.getLeafId()}:${id}`);
+        const saved = plans.create(args, requestKey(ctx, id));
         return { ...result(describe(saved)), details: { id: saved.id } };
       },
     });
@@ -489,7 +395,7 @@ export function scheduleTools(plans: Schedules): ExtensionFactory {
       description:
         "按原安排编号修改 reminder 的完整时间规则，保留编号与正文。先 schedule_list 核对。重复提醒须传完整重复规则。无需取消或新建。",
       parameters: Type.Object({
-        id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        id: Type.Integer({ minimum: 1, maximum: maxScheduleId }),
         ...timingSchema,
       }),
       async execute(_, args) {

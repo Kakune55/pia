@@ -214,7 +214,7 @@ test("Markdown formatting keeps UTF-16 ranges, preserves code and ignores raw HT
 });
 
 test("QQ keeps Markdown while WeChat renders readable plain text; both split on paragraphs", () => {
-  for (const channel of ["QQ", "微信"] as const) {
+  for (const channel of ["qq", "wechat"] as const) {
     const chat = new Inbox(":memory:", owner, channel);
     try {
       chat.accept([message(1, "example")], 0);
@@ -223,7 +223,7 @@ test("QQ keeps Markdown while WeChat renders readable plain text; both split on 
         "## 资料\n\n[来源](https://example.org)\n\n|任务|日期|\n|---|---|\n|复查|**周一**|\n\n`x_y`";
       chat.finish(1, source);
       const out = chat.nextOutput();
-      if (channel === "QQ") {
+      if (channel === "qq") {
         expect(out).toMatchObject({ body: source, markdown: 1 });
       } else {
         expect(out?.body).toContain("【资料】");

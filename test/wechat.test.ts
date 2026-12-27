@@ -31,7 +31,7 @@ const original = process.env.PI_CODING_AGENT_DIR;
 let home: string;
 let inbox: Inbox;
 function open() {
-  return new Inbox(join(home, "wechat.sqlite"), localPeer, "微信");
+  return new Inbox(join(home, "wechat.sqlite"), localPeer, "wechat");
 }
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "pia-wechat-"));
@@ -66,6 +66,28 @@ test("WeChat captures only direct private text once, before storage", async () =
   expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
   expect(JSON.stringify(inbox.nextBatch())).toContain("已收到 TOKEN 的临时秘密");
   expect(inbox.secrets.run({ action: "list" })).toMatchObject([{ state: "confirm" }]);
+  inbox.secrets.cancel();
+  inbox.close();
+  inbox = open();
+  const quoted = {
+    ...message,
+    message_id: "456",
+    item_list: [
+      {
+        type: 1,
+        text_item: { text: "继续" },
+        ref_msg: { message_item: { text_item: { text: value } } },
+      },
+    ],
+  };
+  const restarted = new Wechat(inbox, account, async () =>
+    Response.json({ ret: 0, msgs: [quoted], get_updates_buf: "next" }),
+  );
+  (await restarted.poll(0, signal)).accept((rows) => inbox.accept(rows, 0));
+  expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
+  expect(inbox.db.query("SELECT body FROM inbox ORDER BY id DESC LIMIT 1").get()).toMatchObject({
+    body: expect.stringContaining("继续"),
+  });
 });
 
 test("QR pairing uses the verified scanner and rejects untrusted credential destinations", async () => {

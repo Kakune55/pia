@@ -824,7 +824,7 @@ test("channel and capability guidance follows the active tools in the actual mod
     role: "assistant",
     manager: localSession(home),
     model: faux.getModel(),
-    channel: { name: "测试渠道", textOnly: true },
+    channel: "测试渠道",
     extensions: [(pi) => pi.registerProvider(faux.provider)],
   });
   active.add(runtime);
@@ -837,7 +837,7 @@ test("channel and capability guidance follows the active tools in the actual mod
     },
   ]);
   await runtime.session.prompt("hello");
-  expect(prompt).toContain("测试渠道 私聊。仅支持文字");
+  expect(prompt).toContain("测试渠道 私聊。任务和提醒回到当前渠道");
   expect(prompt).not.toMatch(
     /Telegram|微信|QQ|send_file|event_create|event_wait|task_create|terminal_read|schedule_create/,
   );

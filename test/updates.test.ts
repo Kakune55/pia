@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { Inbox } from "../src/inbox";
+import { updateReport } from "../src/reports";
 import { scheduleTools } from "../src/schedules";
 import { runChannel } from "../src/serve";
 import { localSession, openRuntime } from "../src/session";
-import { startUpdates, UpdateChecks, updateReport } from "../src/updates";
+import { startUpdates, UpdateChecks } from "../src/updates";
 
 let home: string, inbox: Inbox;
 const day = 86400000;
@@ -37,7 +38,7 @@ function input(id: number, owner = 42) {
 
 test("one daily check selects the latest owner channel and survives restarts and pending upgrades", async () => {
   const signal = new AbortController().signal;
-  const other = new Inbox(":memory:", 42, "QQ");
+  const other = new Inbox(":memory:", 42, "qq");
   let requests = 0,
     latest = "v0.1.10",
     installed = "v0.1.9";

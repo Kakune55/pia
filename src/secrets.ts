@@ -1,5 +1,6 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { jsonResult } from "./tool-utils";
 
 type Request = {
   action: string;
@@ -234,8 +235,7 @@ export function secretTool(secrets: Secrets): ExtensionFactory {
         ),
       }),
       async execute(_, args) {
-        const details = secrets.run(args);
-        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+        return jsonResult(secrets.run(args));
       },
     });
 }

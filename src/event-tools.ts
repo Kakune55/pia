@@ -2,6 +2,7 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type Events, eventName, mailEvent } from "./events";
 import type { MailWatch } from "./mail-watch";
+import { jsonResult as result } from "./tool-utils";
 
 const name = Type.String({
   pattern: eventName.source,
@@ -20,10 +21,6 @@ const fields = {
     }),
   ),
 };
-const result = (data: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(data) }],
-  details: data,
-});
 
 export function eventTools(events: Events, mail?: MailWatch, telegram = true): ExtensionFactory {
   function target(name: string) {

@@ -2,12 +2,12 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { compactionTool } from "./compaction";
 import type { TaskManager } from "./tasks";
+import { jsonResult, requestKey } from "./tool-utils";
 
 const taskId = Type.Integer({ minimum: 1 });
 const text = Type.String({ minLength: 1, maxLength: 4000 });
 const result = (data: unknown, terminate = false) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(data) }],
-  details: data,
+  ...jsonResult(data),
   terminate,
 });
 
@@ -81,8 +81,7 @@ export function assistantTools(tasks: TaskManager): ExtensionFactory {
         ),
       }),
       async execute(callId, args, _signal, _update, ctx) {
-        const key = `${ctx.sessionManager.getSessionId()}:${ctx.sessionManager.getLeafId()}:${callId}`;
-        return result(tasks.create(args, key));
+        return result(tasks.create(args, requestKey(ctx, callId)));
       },
     });
     pi.registerTool({

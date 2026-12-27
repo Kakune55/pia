@@ -6,8 +6,9 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { localTime } from "./calendar";
 import type { Inbox } from "./inbox";
-import { localTime } from "./schedules";
+import { requestKey, jsonResult as result } from "./tool-utils";
 import { installedVersion } from "./updates";
 
 type State = "running" | "completed" | "failed" | "cancelled" | "timeout" | "interrupted";
@@ -311,10 +312,6 @@ export class Terminal {
   }
 }
 
-const result = (data: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(data) }],
-  details: data,
-});
 export function terminalTools(terminal: Terminal): ExtensionFactory {
   return (pi) => {
     pi.on("before_agent_start", async (event) => {
@@ -338,10 +335,7 @@ export function terminalTools(terminal: Terminal): ExtensionFactory {
         timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 86400 })),
       }),
       async execute(callId, args, signal, _update, ctx) {
-        const m = ctx.sessionManager;
-        return result(
-          await terminal.start(`${m.getSessionId()}:${m.getLeafId()}:${callId}`, args, signal),
-        );
+        return result(await terminal.start(requestKey(ctx, callId), args, signal));
       },
     });
     pi.registerTool({

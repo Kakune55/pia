@@ -282,11 +282,20 @@ export class TaskManager {
           this.wakes.onChange?.();
         });
     }
-    this.wakes.fire(maxWorkers - this.active.size - this.wakes.running, () => {
-      this.wake?.();
-      this.schedule();
-      this.wakes.onChange?.();
-    });
+  }
+
+  // Only the channel clock starts wakes, after all due Worker sources have fired.
+  runWakes(now = Date.now()) {
+    if (!this.wake || this.closing) return;
+    this.wakes.fire(
+      maxWorkers - this.active.size - this.wakes.running,
+      () => {
+        this.wake?.();
+        this.schedule();
+        this.wakes.onChange?.();
+      },
+      now,
+    );
   }
 
   private report(id: number, state: string, detail: string) {

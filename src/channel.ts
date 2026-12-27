@@ -2,7 +2,6 @@ import type { Entity } from "./format";
 
 export const channelLabels = { telegram: "Telegram", wechat: "微信", qq: "QQ" } as const;
 export type ChannelName = keyof typeof channelLabels;
-export type ChannelLabel = (typeof channelLabels)[ChannelName];
 export const channelNames = Object.keys(channelLabels) as ChannelName[];
 export function isChannelName(value: string): value is ChannelName {
   return Object.hasOwn(channelLabels, value);

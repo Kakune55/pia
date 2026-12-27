@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
 import { emit, inspect, startAdmin } from "../src/admin";
 import { eventTools } from "../src/event-tools";
-import { Events, eventReport, startWebhook } from "../src/events";
+import { Events, startWebhook } from "../src/events";
 import { Inbox } from "../src/inbox";
-import { runChannel } from "../src/serve";
+import { eventReport } from "../src/reports";
+import { dispatchDue, runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { TaskManager } from "../src/tasks";
 import { Terminal } from "../src/terminal";
@@ -185,7 +186,7 @@ test("event launches a worker, then one-shot resume uses its original session an
     },
   ]);
   tasks.start(() => done.resolve());
-  events.fire(Date.now() + 3000);
+  dispatchDue(inbox, tasks, events, Date.now() + 3000);
   await done.promise;
   expect(input).toContain("wait for next build");
   expect(input).toContain("b2");

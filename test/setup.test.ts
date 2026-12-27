@@ -408,7 +408,7 @@ test("channel CLI pauses without logging in and unbind archives only the selecte
   const root = join(home, "channels/qq");
   const account = join(root, "qq.json");
   writeFileSync(account, "invalid-for-network", { mode: 0o600 });
-  const db = new Inbox(join(root, "qq.sqlite"), 1, "QQ", 0, home);
+  const db = new Inbox(join(root, "qq.sqlite"), 1, "qq", 0, home);
   db.notify("old reply");
   db.close();
   await Bun.write(join(home, "sessions/qq/test.jsonl"), "private");
@@ -990,14 +990,14 @@ test("pairing only accepts a direct private challenge, and the cursor is applied
   expect(result).toEqual({ owner: 42, offset: 8 });
   expect(offsets).toEqual([0, 7]);
   const file = join(home, "bot.sqlite");
-  const inbox = new Inbox(file, 42, "Telegram", result.offset);
+  const inbox = new Inbox(file, 42, "telegram", result.offset);
   try {
     inbox.accept([msg(7), msg(8, { text: "next" })], 0);
     expect(inbox.nextBatch(10000)).toMatchObject({ id: 8, text: "[#8] next" });
   } finally {
     inbox.close();
   }
-  const reopened = new Inbox(file, 42, "Telegram", 100);
+  const reopened = new Inbox(file, 42, "telegram", 100);
   try {
     expect(reopened.offset).toBe(9);
   } finally {

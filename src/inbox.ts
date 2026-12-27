@@ -2,11 +2,14 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Attachment, ChannelLabel, Update } from "./channel";
+import { deadlineDelay } from "./calendar";
+import { type Attachment, type ChannelName, channelLabels, type Update } from "./channel";
+import { chatCommand, type TaskControls } from "./chat-commands";
 import { type Entity, formatReply, sliceEntities } from "./format";
 import { fileDigest } from "./media";
 import type { ModelControl } from "./models";
-import { attachmentLimits, defaults, type Limits, processStatus } from "./resources";
+import type { Report } from "./reports";
+import { attachmentLimits, defaults, type Limits } from "./resources";
 import type { RestartApproval } from "./restart";
 import { Schedules } from "./schedules";
 import { Secrets } from "./secrets";
@@ -21,14 +24,6 @@ type Input = {
   command: string | null;
 };
 type Output = { id: number; body: string; markdown: number };
-export type Report = { id: number; taskId: number; body: string };
-interface TaskControls {
-  wakes?: { summary(): string; cancel(id: number): string };
-  runningCount?(): number;
-  summary(query?: string): string;
-  history?: { describe(id: number): string };
-  cancel(id: number): string;
-}
 
 // One private conversation per database. Keep the polling cursor and its inputs atomic.
 export class Inbox {
@@ -45,7 +40,6 @@ export class Inbox {
   }
   readonly db: Database;
   readonly secrets = new Secrets((text) => this.notify(text));
-  private protectedMessages = new Set<number>();
   readonly home?: string;
   models?: ModelControl;
   restart?: RestartApproval;
@@ -57,17 +51,21 @@ export class Inbox {
   lastPoll?: number;
   pollFailures = 0;
 
+  get channel() {
+    return channelLabels[this.channelName];
+  }
+
   constructor(
     file: string,
     private readonly owner: number,
-    readonly channel: ChannelLabel = "Telegram",
+    readonly channelName: ChannelName = "telegram",
     initialOffset = 0,
     home?: string,
   ) {
     this.home = file === ":memory:" ? undefined : (home ?? dirname(file));
     const limits = this.home ? attachmentLimits(this.home) : defaults;
     this.limits =
-      channel === "Telegram"
+      channelName === "telegram"
         ? {
             ...limits,
             maxReceiveMiB: Math.min(20, limits.maxReceiveMiB),
@@ -83,6 +81,7 @@ export class Inbox {
         BEGIN EXCLUSIVE;
         CREATE TABLE IF NOT EXISTS model_preferences(role TEXT PRIMARY KEY,model TEXT NOT NULL,thinking TEXT);
         CREATE TABLE IF NOT EXISTS restart_notice(id INTEGER PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS protected_messages(remote TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS channel (owner INTEGER PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, body TEXT, received INTEGER, state TEXT);
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, state TEXT);
@@ -98,7 +97,7 @@ export class Inbox {
       `);
       const binding = db.query<{ owner: number }, []>("SELECT owner FROM channel").get();
       if (binding && binding.owner !== owner)
-        throw Error(`${channel} owner differs from stored binding.`);
+        throw Error(`${this.channel} owner differs from stored binding.`);
       if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='snapshot'").get())
         db.exec("ALTER TABLE payloads ADD COLUMN snapshot TEXT");
       if (!db.query("SELECT 1 FROM pragma_table_info('payloads') WHERE name='as_document'").get())
@@ -170,6 +169,15 @@ export class Inbox {
     }
   }
 
+  // Keep only remote identifiers, independent of quote cache eviction and secret expiry.
+  protectMessage(remote: string) {
+    this.db.run("INSERT OR IGNORE INTO protected_messages(remote) VALUES(?)", [remote]);
+  }
+
+  isProtected(remote: string) {
+    return !!this.db.query("SELECT 1 FROM protected_messages WHERE remote=?").get(remote);
+  }
+
   modelPreference(role: "assistant" | "worker" | "wake") {
     return this.db
       .query<{ model: string; thinking: string | null }, [string]>(
@@ -233,10 +241,12 @@ export class Inbox {
           !m.reply_to_message;
         // QQ has already intercepted the message in its gateway callback.
         const raw = m.text || m.caption;
-        if (this.channel !== "QQ" && raw?.trim()) {
+        if (this.channelName !== "qq" && raw?.trim()) {
           const replacement = this.secrets.capture(id, raw, direct && !!m.text);
           if (replacement !== undefined) {
-            if (this.channel === "Telegram") this.protectedMessages.add(m.message_id);
+            // WeChat's ref_msg carries no stable original message ID.
+            if (this.channelName === "telegram") this.protectMessage(String(m.message_id));
+            else if (direct) this.protectMessage("unidentified");
             if (!replacement) continue;
             text = replacement;
           }
@@ -261,15 +271,17 @@ export class Inbox {
           continue;
         }
         if (text.startsWith("/")) {
-          const result = this.control(text, replyText, tasks, terminal);
+          const result = chatCommand(this, text, replyText, tasks, terminal);
           if (result === "stop") stop = true;
           if (result) continue;
         }
         const reply = m.reply_to_message;
         const ref = reply ? `，回复 #${reply.message_id}` : "";
         const quote =
-          (reply && this.protectedMessages.has(reply.message_id)) ||
-          (this.channel === "微信" && this.secrets.waiting)
+          (reply && this.isProtected(String(reply.message_id))) ||
+          (m.quote &&
+            this.channelName === "wechat" &&
+            (this.secrets.waiting || this.isProtected("unidentified")))
             ? undefined
             : (m.quote?.text ?? reply?.text ?? reply?.caption ?? reply?.document?.file_name);
         const context = quote
@@ -301,75 +313,33 @@ export class Inbox {
     })();
   }
 
-  // Synchronous controls run inside accept's transaction; unknown commands go to Pi.
-  private control(
-    text: string,
-    replyText: (body: string) => void,
-    tasks?: TaskControls,
-    terminal?: Terminal,
-  ) {
-    if (text === "/outbox") {
-      const messages = this.db
-        .query<
-          { id: number; state: string; preview: string },
-          []
-        >(`SELECT id,state,substr(body,1,80) AS preview
+  failedOutputs() {
+    const messages = this.db
+      .query<
+        { id: number; state: string; preview: string },
+        []
+      >(`SELECT id,state,substr(body,1,80) AS preview
           FROM outbox WHERE state IN ('failed','unknown') ORDER BY id DESC LIMIT 15`)
-        .all();
-      replyText(
-        messages.length
-          ? `最近未确认或失败的消息，补发可能重复。用 /resend 编号 补发原文。\n${messages.map((m) => `#${m.id} ${m.state === "unknown" ? "未确认" : "失败"} · ${m.preview}`).join("\n")}`
-          : "没有未确认或失败的消息。",
-      );
-    } else if (/^\/resend [1-9]\d*$/.test(text)) {
-      const id = Number(text.slice(8));
-      const { changes } = this.db.run(
-        "UPDATE outbox SET state='pending' WHERE id=? AND state IN ('failed','unknown')",
-        [id],
-      );
-      if (!changes) replyText("该消息已送达、正在发送或不存在。用 /outbox 查看可补发的消息。");
-    } else if (/^\/runs(?: [1-9]\d*)?$/.test(text)) {
-      replyText(this.schedules.runs(text === "/runs" ? undefined : Number(text.slice(6))));
-    } else if (text === "/wakes" && tasks?.wakes) {
-      replyText(tasks.wakes.summary());
-    } else if (/^\/unwake [1-9]\d*$/.test(text) && tasks?.wakes) {
-      replyText(tasks.wakes.cancel(Number(text.slice(8))));
-    } else if (text === "/schedules") {
-      replyText(this.schedules.list());
-    } else if (/^\/unschedule [1-9]\d*$/.test(text)) {
-      replyText(this.schedules.cancel(Number(text.split(" ")[1])));
-    } else if (text === "/jobs" && terminal) {
-      replyText(terminal.summary());
-    } else if (/^\/kill [1-9]\d*$/.test(text) && terminal) {
-      replyText(terminal.stop(Number(text.slice(6))));
-    } else if ((text === "/tasks" || text.startsWith("/tasks ")) && tasks) {
-      replyText(tasks.summary(text.slice(6).trim()));
-    } else if (/^\/task [1-9]\d*$/.test(text) && tasks?.history) {
-      replyText(tasks.history.describe(Number(text.slice(6))));
-    } else if (/^\/cancel \d+$/.test(text) && tasks) {
-      replyText(tasks.cancel(Number(text.slice(8))));
-    } else if (text === "/stop" || text === "/cancel") {
-      this.secrets.cancel();
-      const cleared = this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
-      const reports = this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
-      const stopped = cleared.changes || reports.changes || this.activity;
-      replyText(
-        (stopped ? "已请求停止，待处理消息已清空。" : "当前没有需要停止的回复。") +
-          this.background(tasks, terminal),
-      );
-      return "stop";
-    } else if (text === "/status") {
-      replyText(`${this.status()}${this.background(tasks, terminal)}\n${processStatus()}`);
-    } else if (text === "/usage") {
-      replyText(
-        `${this.models?.usageText() ?? "会话用量暂不可用。"}\n全局用量：/usage today · /usage 7d · /usage all`,
-      );
-    } else if (text === "/start" || text === "/help") {
-      replyText(
-        "我是 pia。可以让我记住偏好、后台调研，或说「十分钟后提醒我喝水」。\n\n对话\n/status 查看进度 · /stop 停止回复\n/usage 上下文和用量 · /model 模型 · /thinking 思考等级\n/reload 重载配置和 MCP\n\n后台\n/tasks 查看任务，可加关键词搜索\n/task 3 查看历程 · /cancel 3 取消任务\n/jobs 查看命令 · /kill 1 停止命令\n/wakes 查看自主唤醒 · /unwake 2 取消唤醒\n\n定时与投递\n/schedules 查看安排 · /runs 执行历史\n/unschedule 2 取消安排\n/outbox 投递异常 · /resend 5 补发消息",
-      );
-    } else return;
-    return "handled";
+      .all();
+    return messages.length
+      ? `最近未确认或失败的消息，补发可能重复。用 /resend 编号 补发原文。\n${messages.map((m) => `#${m.id} ${m.state === "unknown" ? "未确认" : "失败"} · ${m.preview}`).join("\n")}`
+      : "没有未确认或失败的消息。";
+  }
+
+  resend(id: number) {
+    const { changes } = this.db.run(
+      "UPDATE outbox SET state='pending' WHERE id=? AND state IN ('failed','unknown')",
+      [id],
+    );
+    return changes > 0;
+  }
+
+  stopReply() {
+    this.secrets.cancel();
+    const cleared = this.db.run("DELETE FROM inbox WHERE state IN ('pending','running')");
+    const reports = this.db.run("UPDATE reports SET state='interrupted' WHERE state='running'");
+    const stopped = cleared.changes || reports.changes || this.activity;
+    return stopped ? "已请求停止，待处理消息已清空。" : "当前没有需要停止的回复。";
   }
 
   busy() {
@@ -378,15 +348,6 @@ export class Inbox {
       UNION ALL SELECT state FROM reports WHERE state IN ('pending','running')
       ORDER BY state DESC LIMIT 1`)
       .get()?.state;
-  }
-
-  private background(tasks?: TaskControls, terminal?: Terminal) {
-    const workers = tasks?.runningCount?.() ?? 0;
-    const jobs = terminal?.runningCount() ?? 0;
-    return (
-      (workers ? `\n${workers} 个后台任务运行中（/tasks）。` : "") +
-      (jobs ? `\n${jobs} 条后台命令运行中（/jobs）。` : "")
-    );
   }
 
   status() {
@@ -573,8 +534,8 @@ export class Inbox {
   }
 
   private reply(markdown: string) {
-    if (this.channel === "QQ") return this.notify(markdown, undefined, [], true);
-    const { text, entities } = formatReply(markdown, this.channel !== "Telegram");
+    if (this.channelName === "qq") return this.notify(markdown, undefined, [], true);
+    const { text, entities } = formatReply(markdown, this.channelName !== "telegram");
     return this.notify(text, undefined, entities);
   }
 
@@ -641,7 +602,7 @@ export class Inbox {
   ) {
     const ids: number[] = [];
     for (let start = 0; start < text.length; ) {
-      let end = Math.min(start + (this.channel === "Telegram" ? 4000 : 1800), text.length);
+      let end = Math.min(start + (this.channelName === "telegram" ? 4000 : 1800), text.length);
       if (end < text.length) {
         const min = start + Math.floor((end - start) * 0.75);
         const paragraph = text.lastIndexOf("\n\n", end - 2);
@@ -694,7 +655,7 @@ export class Inbox {
          FROM outbox LEFT JOIN reminder_delivery ON message=id WHERE state='pending' ORDER BY retryAt LIMIT 1`,
       )
       .get();
-    return row ? Math.max(1, Math.min(60000, row.retryAt - now)) : undefined;
+    return row ? deadlineDelay(row.retryAt, now) : undefined;
   }
 
   // A 429 is an explicit refusal, not an ambiguous transport failure.

@@ -1,13 +1,12 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { deadlineDelay, localTime } from "./calendar";
 import type { Inbox } from "./inbox";
-import { localTime } from "./schedules";
+import { eventReport } from "./reports";
 import type { TaskManager } from "./tasks";
 
 export const eventName = /^[a-z][a-z0-9._-]{0,63}$/;
 export const eventLimit = 16 * 1024;
 export const mailEvent = "mail.received";
-// Unlike scheduler IDs this sentinel cannot be addressed by /unschedule.
-export const eventReport = Number.MIN_SAFE_INTEGER;
 type Action = "notify" | "assistant" | "worker" | "resume";
 interface Rule {
   id: number;
@@ -229,7 +228,7 @@ export class Events {
         "SELECT received FROM arrivals WHERE state='pending' ORDER BY received LIMIT 1",
       )
       .get();
-    return first ? Math.max(1, Math.min(60000, first.received + 2000 - now)) : undefined;
+    return first ? deadlineDelay(first.received + 2000, now) : undefined;
   }
   fire(now = Date.now()) {
     const rules = this.db
@@ -292,7 +291,6 @@ export class Events {
         );
       })();
     this.db.run("DELETE FROM arrivals WHERE received<? AND state!='pending'", [now - 7 * 86400000]);
-    this.tasks.schedule();
     return true;
   }
 }

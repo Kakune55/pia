@@ -3,9 +3,10 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { hostTools } from "../src/host-tools";
 import { Inbox } from "../src/inbox";
 import { scheduleTools } from "../src/schedules";
-import { runChannel } from "../src/serve";
+import { dispatchDue, runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { assistantTools } from "../src/task-tools";
 import { TaskManager } from "../src/tasks";
@@ -128,7 +129,7 @@ test("recurring worker coalesces downtime, skips overlaps and retains execution 
   tasks.cancel(1);
   event = Promise.withResolvers<void>();
   worker.appendResponses([tool("task_complete", { summary: "done" })]);
-  inbox.schedules.fire(1501000);
+  dispatchDue(inbox, tasks, undefined, 1501000);
   await event.promise;
   expect(tasks.get(2).state).toBe("completed");
   expect(control("/runs 1")).toContain("完成 · 任务 #2");
@@ -158,7 +159,7 @@ test("scheduled continuation uses original Pi history and stale plans never reop
     },
   ]);
   start();
-  inbox.schedules.fire(5000);
+  dispatchDue(inbox, tasks, undefined, 5000);
   await event.promise;
   expect(input).toContain("first result");
   expect(input).toContain("continue review");
@@ -529,6 +530,7 @@ test("legacy checks remain read-only; new checks can write but cannot schedule f
     extensions: [
       (pi) => pi.registerProvider(main.provider),
       assistantTools(tasks),
+      hostTools(inbox),
       scheduleTools(inbox.schedules),
     ],
   });

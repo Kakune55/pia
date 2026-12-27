@@ -3,13 +3,15 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { Events } from "../src/events";
 import { Inbox } from "../src/inbox";
-import { runChannel } from "../src/serve";
+import { wakeReport } from "../src/reports";
+import { dispatchDue, runChannel } from "../src/serve";
 import { localSession, openRuntime, prepareHome } from "../src/session";
 import { wakeCommand } from "../src/settings";
 import { TaskManager } from "../src/tasks";
 import { buildReport } from "../src/usage-index";
-import { wakeReport, wakeTool } from "../src/wakes";
+import { wakeTool } from "../src/wakes";
 
 const prev = process.env.PI_CODING_AGENT_DIR;
 let home: string, inbox: Inbox, tasks: TaskManager, faux: ReturnType<typeof fauxProvider>;
@@ -67,6 +69,7 @@ test("one-shot wake management, global pause, explicit time zone and owner cance
   due("two");
   wakeCommand(home, ["off"]);
   tasks.start(() => {});
+  dispatchDue(inbox, tasks);
   expect(w.running).toBe(0);
   expect(w.list().items).toHaveLength(2);
   expect(() => due("three")).toThrow("关闭");
@@ -107,6 +110,7 @@ test("late wake after restart sees shared context, can reschedule and finish sil
     reply("[silent]"),
   ]);
   tasks.start(() => done.resolve());
+  dispatchDue(inbox, tasks);
   await done.promise;
   expect(prompt).toContain("pending report");
   expect(prompt).toContain("known fact");
@@ -130,11 +134,27 @@ test("late wake after restart sees shared context, can reschedule and finish sil
   ).toEqual([]);
 });
 
+test("scheduled and event workers both precede overdue wakes on startup", async () => {
+  due("first");
+  due("second");
+  const events = new Events(inbox, tasks);
+  events.create("build", "worker", "check", false);
+  events.emit("build", {}, "one");
+  inbox.db.run("UPDATE arrivals SET received=0");
+  inbox.schedules.create({ kind: "worker", body: "scheduled", afterSeconds: 10 }, "timer", 0);
+  tasks.start(() => {});
+  dispatchDue(inbox, tasks, events);
+  expect(tasks.runningCount()).toBe(2);
+  expect(tasks.wakes.running).toBe(0);
+  await tasks.close();
+});
+
 test("queued workers take priority over overdue wakes within the shared limit", async () => {
   due("first");
   due("second");
   tasks.create({ title: "worker", instructions: "check" }, "job");
   tasks.start(() => {});
+  dispatchDue(inbox, tasks);
   expect(tasks.runningCount()).toBe(1);
   expect(tasks.wakes.running).toBe(1);
   expect(
@@ -162,6 +182,8 @@ test("wake shares the two worker slots and cancellation frees a slot", async () 
   tasks.start(() => {
     if (!tasks.wakes.list().items.length) finished.resolve();
   });
+  tasks.wakes.onChange = () => dispatchDue(inbox, tasks);
+  dispatchDue(inbox, tasks);
   await entered.promise;
   expect(tasks.wakes.running).toBe(2);
   expect(tasks.wakeDelay()).toBeUndefined();
@@ -184,6 +206,7 @@ test("an interrupted wake is reported once, and model errors do not replay or le
   const done = Promise.withResolvers<void>();
   faux.setResponses([reply("", { stopReason: "error", errorMessage: "private-error" })]);
   tasks.start(() => done.resolve());
+  dispatchDue(inbox, tasks);
   await done.promise;
   const reports = inbox.claimReports();
   expect(reports).toHaveLength(1);

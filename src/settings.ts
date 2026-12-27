@@ -99,7 +99,7 @@ export function setChannelEnabled(home: string, name: ChannelName, enabled: bool
   save(file, raw, edit(raw, ["pia", "disabledChannels"], [...disabled]));
 }
 
-function edit(raw: string, path: string[], value: unknown) {
+export function edit(raw: string, path: (string | number)[], value: unknown) {
   return applyEdits(
     raw,
     modify(raw, path, value, { formattingOptions: { insertSpaces: true, tabSize: 2 } }),

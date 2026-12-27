@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -160,6 +168,15 @@ test("replies follow Reply-To and thread headers; file access and moves are scop
   writeFileSync(join(home, "workspace", "file.txt"), "file");
   const mail = await compose(client, home, a, { ...args, attachments: ["file.txt"] });
   expect(mail.attachments[0]?.content.toString()).toBe("file");
+  const file = join(home, "workspace", "file.txt");
+  const data = Buffer.alloc(300000, 42);
+  writeFileSync(file, data);
+  const large = await compose(client, home, a, { ...args, attachments: ["file.txt"] });
+  expect(large.attachments[0]?.content.equals(data)).toBe(true);
+  linkSync(file, `${file}.copy`);
+  await expect(compose(client, home, a, { ...args, attachments: ["file.txt"] })).rejects.toThrow(
+    "普通文件",
+  );
   await manageMail(client, { action: "trash", ids: [id] });
   await expect(
     manageMail(client, { action: "move", folder: "test", ids: [id, "else:1:2"] }),

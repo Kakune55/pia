@@ -136,6 +136,24 @@ test("only owner text is captured; quoted secrets and pending state stay out of 
   inbox.close();
   setup();
   expect(inbox.secrets.run({ action: "list" })).toEqual([]);
+  const later = message(5, "再看看");
+  inbox.accept(
+    [
+      {
+        ...later,
+        message: {
+          ...later.message,
+          reply_to_message: { message_id: 2, text: value },
+          quote: { text: value },
+        },
+      },
+    ],
+    0,
+  );
+  expect(inbox.db.serialize().includes(Buffer.from(value))).toBe(false);
+  expect(inbox.db.query("SELECT body FROM inbox WHERE id=5").get()).toEqual({
+    body: "[#5，回复 #2] 再看看",
+  });
   expect(JSON.stringify(inbox.nextBatch())).not.toContain(value);
 });
 

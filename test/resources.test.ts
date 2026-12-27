@@ -20,7 +20,7 @@ test("attachment settings keep defaults, respect channel ceilings and reject inv
     '{"attachments":{"maxSendMiB":1},"pia":{"attachments":{"maxReceiveMiB":90,"maxSendMiB":92,"previewMaxEdge":900,},},}',
   );
   const telegram = new Inbox(join(home, "t.sqlite"), 1);
-  const qq = new Inbox(join(home, "qq.sqlite"), 1, "QQ");
+  const qq = new Inbox(join(home, "qq.sqlite"), 1, "qq");
   try {
     expect(telegram.limits).toMatchObject({
       maxReceiveMiB: 20,
