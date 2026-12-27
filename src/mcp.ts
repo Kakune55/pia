@@ -523,6 +523,7 @@ export function mcpChoices(home: string) {
         saveSearchKeys(home, tokens);
       }
       if (changed) saveMcp(home, original, config);
+      return changed || Object.keys(tokens).length > 0;
     },
   };
 }

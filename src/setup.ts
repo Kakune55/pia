@@ -27,6 +27,8 @@ import {
   readSettings,
   setProxy,
   validDebounceInput,
+  wakeCommand,
+  wakeEnabled,
 } from "./settings";
 
 async function proxy(home: string) {
@@ -132,7 +134,8 @@ export async function mcp(
     : [];
   if (ui.isCancel(selected)) return cancel();
   selected.push(...search);
-  await save(selected, tokens, section);
+  const changed = await save(selected, tokens, section);
+  if (!changed) return ui.log.info("MCP 配置未变更。");
   ui.log.success(
     `已启用 ${selected.length} 项。${Object.keys(tokens).length ? "密钥已保存到 pia.env，重启常驻服务和终端会话后生效。" : "常驻服务重载后生效。可用 pia reload。"}`,
   );
@@ -162,7 +165,7 @@ function mailState(home: string) {
     return "配置异常";
   }
 }
-function dashboard(home: string, scope: string | undefined, install: boolean) {
+function dashboard(home: string, scope: string | undefined, install: boolean, focus: string) {
   const { settings } = readSettings(home);
   const model = [settings.defaultProvider, settings.defaultModel]
     .filter((v) => typeof v === "string")
@@ -191,20 +194,29 @@ function dashboard(home: string, scope: string | undefined, install: boolean) {
     { value: "mail", label: `共享邮箱 · ${mailState(home)}` },
     { value: "search", label: `联网搜索 · ${search}` },
     { value: "mcp", label: `其他 MCP · ${other}` },
-    { value: "messages", label: `消息防抖 · ${currentDebounce(home)} 秒` },
+    {
+      value: "messages",
+      label: `消息防抖 · ${currentDebounce(home)} 秒`,
+      hint: "连续消息合并等待时间",
+    },
+    {
+      value: "wake",
+      label: `自主唤醒 · ${wakeEnabled(home) ? "已开启" : "已暂停"}`,
+      hint: "管理所有渠道的后台跟进",
+    },
     { value: "proxy", label: `网络代理 · ${settings.httpProxy ? "已配置" : "未设置"}` },
     { value: "data", label: "数据管理", hint: "用量、备份与清理" },
     ...(!install && scope
       ? [{ value: "service", label: "后台服务", hint: "状态、重启、重载与启用" }]
       : []),
     { value: "doctor", label: "环境检查", hint: "检查配置、补装辅助工具" },
-    { value: "all", label: "继续初始化", hint: "保留已有配置" },
+    { value: "all", label: "继续初始化", hint: "重新走一遍设置向导" },
     { value: "quit", label: "退出" },
   ];
   return ui.select({
     message: "检测到已有配置 · pia 管理面板",
     options,
-    initialValue: install ? "all" : "model",
+    initialValue: focus,
     maxItems: 12,
   });
 }
@@ -223,12 +235,19 @@ export async function setup(home: string, install: boolean, lock: Database | und
   process.stdin.on("keypress", keypress);
   try {
     const files = paths(home);
+    const panel = { focus: install ? "all" : "model" };
     let menu =
       ["auth.json", "models.json", "mcp.json", "settings.json", "mail.json"].some((n) =>
         existsSync(join(home, n)),
       ) || channelNames.some((name) => existsSync(files.account(name)));
     while (true) {
-      const result = await setupRun(home, install, menu, () => pressedEscape, lock);
+      const result = await setupRun(
+        home,
+        install,
+        menu ? panel : undefined,
+        () => pressedEscape,
+        lock,
+      );
       if (result !== undefined) return result;
       menu = true;
     }
@@ -277,6 +296,21 @@ async function manage(home: string, action: string, lock: Database) {
     await mcp(home, false, action);
   }
   if (action === "proxy") await proxy(home);
+  if (action === "wake") {
+    const enabled = wakeEnabled(home);
+    ui.log.info(
+      "有安排时才调用模型，可能产生费用。暂停会保留待执行项，不影响进行中的检查、定时提醒和事件。",
+    );
+    const next = answer(
+      await ui.confirm({
+        message: "允许所有渠道自主唤醒跟进待办？",
+        active: "开启",
+        inactive: "暂停",
+        initialValue: enabled,
+      }),
+    );
+    if (next !== enabled) ui.log.success(wakeCommand(home, [next ? "on" : "off"]));
+  }
   if (action === "messages") {
     const value = answer(
       await ui.text({
@@ -479,15 +513,16 @@ async function initialize(home: string, escaped: () => boolean) {
 async function setupRun(
   home: string,
   install: boolean,
-  menu: boolean,
+  menu: { focus: string } | undefined,
   escaped: () => boolean,
   lock: Database,
 ) {
   const scope = home === join(homedir(), ".pia") ? process.env.PIA_SERVICE_SCOPE : undefined;
-  let atMenu = menu;
+  let atMenu = !!menu;
   try {
     prepareHome(home);
-    const action = menu ? answer(await dashboard(home, scope, install)) : "all";
+    const action = menu ? answer(await dashboard(home, scope, install, menu.focus)) : "all";
+    if (menu) menu.focus = action;
     if (action === "quit") {
       ui.outro("设置已结束。");
       return install ? 2 : 0;

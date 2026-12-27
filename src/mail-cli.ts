@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import * as ui from "@clack/prompts";
-import { channelLabels, channelNames } from "./channel";
+import { type ChannelName, channelLabels, channelNames } from "./channel";
 import { addressPattern, connected, type MailAccount, mailAccount, smtp } from "./mail";
 
 async function verify(a: MailAccount) {
@@ -61,12 +61,12 @@ export async function mailCLI(home: string, args: string[]) {
   }
   const text = (message: string, initialValue?: string) =>
     ask(ui.text({ message, initialValue, validate: (v) => (!v?.trim() ? "不能为空" : undefined) }));
-  async function server(protocol: string, port: number) {
-    const host = await text(`${protocol} 服务器`);
+  async function server(protocol: string, port: number, previous?: MailAccount["imap"]) {
+    const host = await text(`${protocol} 服务器`, previous?.host);
     const n = await ask(
       ui.text({
         message: `${protocol} 端口`,
-        initialValue: String(port),
+        initialValue: String(previous?.port ?? port),
         validate: (v) =>
           !v || !/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 65535 ? "端口无效" : undefined,
       }),
@@ -81,17 +81,26 @@ export async function mailCLI(home: string, args: string[]) {
         validate: (v) => (!v || !addressPattern.test(v) ? "请输入邮箱地址" : undefined),
       }),
     );
-    const imap = await server("IMAP", 993);
-    const outgoing = (await ask(ui.confirm({ message: "启用 SMTP 发送？", initialValue: false })))
-      ? await server("SMTP", 465)
+    const previous = account?.address === address ? account : undefined;
+    const imap = await server("IMAP", 993, previous?.imap);
+    const outgoing = (await ask(
+      ui.confirm({
+        message: "启用 SMTP 发送？",
+        initialValue: !!previous?.smtp,
+        active: "启用",
+        inactive: "只读",
+      }),
+    ))
+      ? await server("SMTP", 465, previous?.smtp)
       : undefined;
-    const user = await text("登录用户名", address);
+    const user = await text("登录用户名", previous?.user ?? address);
     const password = await ask(
       ui.password({ message: "密码或应用授权码", validate: (v) => (!v ? "不能为空" : undefined) }),
     );
     const channel = await ask(
-      ui.select({
+      ui.select<ChannelName | "off">({
         message: "新邮件事件投递渠道（规则在聊天中设置）",
+        initialValue: previous?.paused ? "off" : (previous?.channel ?? "off"),
         options: [
           { value: "off" as const, label: "不监听" },
           ...channelNames.map((value) => ({ value, label: channelLabels[value] })),
@@ -109,6 +118,10 @@ export async function mailCLI(home: string, args: string[]) {
     await verify(next);
     save(next);
     console.log("邮箱配置已保存，请重启服务生效。");
+    if (next.channel)
+      console.log(
+        `重启后可在${channelLabels[next.channel]}里设置通知规则，例如「有新邮件就通知我」。`,
+      );
     return "changed";
   } catch (e) {
     if (e !== cancelled) throw e;
