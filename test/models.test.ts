@@ -372,7 +372,7 @@ test("a switch received during generation waits for that turn and blocks subsequ
   }
 });
 
-const call = (name: string, args: Record<string, string> = {}) =>
+const call = (name: string, args: Record<string, string | boolean> = {}) =>
   reply(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 test("session stats and thinking apply on the next model request without changing defaults", async () => {
@@ -390,7 +390,7 @@ test("session stats and thinking apply on the next model request without changin
       call("set_thinking", { level: "high" }),
       (_, opts) => {
         seen.push(opts?.reasoning);
-        return call("system_status", { models: "large" });
+        return call("system_status", { models: "large", service: true });
       },
       call("set_thinking", { level: "invalid" }),
       reply("done"),
@@ -405,12 +405,15 @@ test("session stats and thinking apply on the next model request without changin
     expect(status.tokens.total).toBeGreaterThan(0);
     const messages = JSON.stringify(s.messages.filter((m) => m.role === "toolResult"));
     expect(messages).toContain("cacheRead");
+    expect(messages).toContain("dataDisk");
+    expect(messages).toContain("wakeEnabled");
+    expect(messages).toContain("maxReceiveMiB");
     expect(messages).not.toContain("baseUrl");
     expect(messages).toContain("当前模型可选");
     faux.setResponses([
       call("set_thinking", { level: "low" }),
       call("self_reload"),
-      call("system_status", { models: "" }),
+      call("system_status", { models: "", service: true }),
       reply("done"),
     ]);
     const start = s.messages.length;
@@ -421,6 +424,7 @@ test("session stats and thinking apply on the next model request without changin
     expect(control.reloadRequested).toBe(false);
     expect(s.thinkingLevel).toBe("high");
     expect(JSON.stringify(s.messages.slice(start))).not.toContain('cacheRead\\"');
+    expect(JSON.stringify(s.messages.slice(start))).not.toContain('dataDisk\\"');
     const leaf = s.sessionManager.getLeafId();
     if (!leaf) throw Error("missing history");
     s.sessionManager.appendCompaction("summary", leaf, 123);
@@ -430,6 +434,97 @@ test("session stats and thinking apply on the next model request without changin
     await runtime.dispose();
   }
 });
+
+test("service queues count local activity without exposing private content", async () => {
+  const tasks = new TaskManager(home, inbox);
+  const terminal = new Terminal(inbox, home);
+  try {
+    tasks.create({ title: "private", instructions: "private" }, "one");
+    tasks.wakes.save(
+      "wake",
+      { at: "2030-01-01T10:00:00Z", note: "private" },
+      undefined,
+      Date.parse("2029-12-01T00:00:00Z"),
+    );
+    inbox.notify("private");
+    const row = inbox.nextOutput();
+    if (!row) throw Error("no output");
+    inbox.delivery(row.id, "unknown");
+    inbox.notify("private");
+    const counts = inbox.queueStatus();
+    expect(counts).toMatchObject({
+      workers: 0,
+      queuedWorkers: 1,
+      jobs: 0,
+      wakes: 0,
+      queuedWakes: 1,
+      pending: 1,
+      issues: 1,
+    });
+    expect(counts.nextWake).toContain("2030");
+    expect(JSON.stringify(counts)).not.toContain("private");
+  } finally {
+    await terminal.close();
+    await tasks.close();
+  }
+});
+
+test("set_model defers each role independently, rejects background changes and supports auto", async () => {
+  const faux = provider();
+  const runtime = await open(faux);
+  const stop = new AbortController();
+  const sent: string[] = [];
+  inbox.saveModel("wake", "example/small");
+  const s = runtime.session;
+  try {
+    inbox.models = new ModelControl(s, inbox);
+    faux.setResponses([call("set_model", { role: "wake", model: "auto" }), reply("done")]);
+    await s.sendCustomMessage(
+      { customType: "pia:event", display: false, content: "test", details: {} },
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
+    expect(inbox.models.requestedModels.size).toBe(0);
+    faux.setResponses([
+      call("set_model", { role: "worker", model: "example/small" }),
+      reply("", { stopReason: "error", errorMessage: "failed" }),
+      call("set_model", { role: "worker", model: "example/small" }),
+      call("set_model", { role: "worker", model: "example/org/large" }),
+      call("set_model", { role: "wake", model: "auto" }),
+      () => {
+        expect(inbox.modelPreference("worker")).toBeNull();
+        expect(inbox.modelPreference("wake")?.model).toBe("example/small");
+        return reply("queued");
+      },
+    ]);
+    inbox.accept([input(1, "fail"), input(2, "/thinking"), input(3, "switch")], 0);
+    await runChannel(
+      {
+        poll: async (_, signal) =>
+          new Promise((resolve) => signal.addEventListener("abort", () => resolve([]))),
+        async send(_, text) {
+          sent.push(text);
+          if (text.includes("新 Wake 已恢复")) stop.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      s,
+      inbox,
+      AbortSignal.any([stop.signal, AbortSignal.timeout(4500)]),
+    );
+    expect(sent.slice(-3)).toEqual([
+      "queued",
+      expect.stringContaining("新 Worker：example/org/large"),
+      expect.stringContaining("新 Wake 已恢复"),
+    ]);
+    expect(sent.filter((x) => x.includes("新 Worker："))).toHaveLength(1);
+    expect(inbox.modelPreference("worker")?.model).toBe("example/org/large");
+    expect(inbox.modelPreference("wake")).toBeNull();
+    expect(s.model?.id).toBe("small");
+  } finally {
+    await runtime.dispose();
+  }
+}, 8000);
 
 test("expired restart approval cannot be reused", () => {
   const service = new Restarts(() => {

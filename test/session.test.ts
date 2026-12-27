@@ -585,6 +585,84 @@ test("busy Telegram user turn consumes a correction exactly once before replying
   }
 });
 
+test("delivery tool returns metadata only and requeues the original after direct owner approval", async () => {
+  const inbox = new Inbox(":memory:", 42);
+  const { cwd } = prepareHome(home);
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  const runtime = await openRuntime({
+    home,
+    role: "assistant",
+    manager: localSession(home),
+    model: faux.getModel(),
+    extensions: [(pi) => pi.registerProvider(faux.provider), deliveryTools(inbox, cwd)],
+  });
+  active.add(runtime);
+  const controller = new AbortController();
+  try {
+    await runtime.session.bindExtensions({});
+    const original = "private-content-never-in-tool";
+    inbox.notify(original);
+    const id = inbox.nextOutput()?.id;
+    if (!id) throw Error("missing text");
+    inbox.delivery(id, "unknown");
+    const file = inbox.document("private-token.txt", Buffer.from("private-token-value"));
+    inbox.nextOutput();
+    inbox.delivery(file, "failed");
+    const tool = (action: string, target?: number) =>
+      reply(fauxToolCall("delivery_status", target ? { action, id: target } : { action }), {
+        stopReason: "toolUse",
+      });
+    faux.setResponses([tool("resend", id), reply("done")]);
+    await runtime.session.sendCustomMessage(
+      { customType: "pia:event", content: "test", display: false, details: {} },
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
+    expect(inbox.requestedResend).toBeUndefined();
+    faux.setResponses([
+      tool("issues"),
+      tool("resend", file),
+      tool("resend", id),
+      reply("requested"),
+    ]);
+    const sent: string[] = [];
+    const approval = Promise.withResolvers<void>();
+    inbox.accept([tg(1, "please resend")], 0);
+    await runChannel(
+      {
+        async poll(offset, signal) {
+          if (offset === 2) {
+            signal.addEventListener("abort", () => approval.resolve(), { once: true });
+            await approval.promise;
+            if (signal.aborted) return [];
+            return [tg(2, "发吧")];
+          }
+          return new Promise((resolve) => signal.addEventListener("abort", () => resolve([])));
+        },
+        async send(_, text) {
+          sent.push(text);
+          if (text.includes("确认补发")) setImmediate(() => approval.resolve());
+          if (text === original) controller.abort();
+          return { message_id: sent.length };
+        },
+      },
+      42,
+      runtime.session,
+      inbox,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
+    );
+    expect(sent).toEqual(["requested", expect.stringContaining("补发可能重复"), original]);
+    expect(inbox.deliveryStatus(id)).toContain("已确认接收");
+    expect(inbox.deliveryStatus(file)).toContain("失败");
+    const messages = JSON.stringify(runtime.session.messages);
+    expect(messages).toContain("此文件只能由本人");
+    expect(messages).toContain("unknown");
+    expect(messages).not.toMatch(/private-content|private-token/);
+    expect(faux.state.callCount).toBe(6);
+  } finally {
+    inbox.close();
+  }
+}, 8000);
+
 test("a Pi tool delivers a file to the bound owner, followed by a formatted reply", async () => {
   const inbox = new Inbox(":memory:", 42);
   const { cwd } = prepareHome(home);

@@ -260,11 +260,7 @@ export class Schedules {
       failed: "发送失败",
       unknown: "未确认送达",
     };
-    const issues = this.db
-      .query<{ id: number; state: string }, []>(
-        "SELECT id,state FROM outbox WHERE state IN ('unknown','failed') ORDER BY id DESC LIMIT 10",
-      )
-      .all();
+    const issues = this.inbox.deliveryIssues().slice(0, 10);
     return (
       [
         rows

@@ -4,7 +4,42 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { compactionTool } from "./compaction";
 import type { Inbox } from "./inbox";
+import { version } from "./resources";
+import { currentDebounce, wakeEnabled } from "./settings";
 import { textResult as result } from "./tool-utils";
+
+function diskStatus(path: string) {
+  const disk = statfsSync(path);
+  const used = disk.blocks - disk.bfree;
+  return {
+    availableBytes: disk.bavail * disk.bsize,
+    totalBytes: disk.blocks * disk.bsize,
+    usedPercent: (100 * used) / (used + disk.bavail),
+  };
+}
+
+function serviceConfig(home: string) {
+  try {
+    return { debounceSeconds: currentDebounce(home), wakeEnabled: wakeEnabled(home) };
+  } catch {
+    return { error: "无法读取当前配置，请检查 settings.json。" };
+  }
+}
+
+function serviceStatus(inbox: Inbox) {
+  const home = inbox.home;
+  return {
+    version,
+    uptimeSeconds: Math.floor(process.uptime()),
+    rssBytes: process.memoryUsage.rss(),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    connection: inbox.connectionStatus(),
+    queues: inbox.queueStatus(),
+    config: home ? serviceConfig(home) : undefined,
+    attachments: inbox.limits,
+    dataDisk: home ? diskStatus(home) : undefined,
+  };
+}
 
 export function hostTools(inbox: Inbox): ExtensionFactory {
   return (pi) => {
@@ -23,19 +58,17 @@ export function hostTools(inbox: Inbox): ExtensionFactory {
       name: "system_status",
       label: "查看系统状态",
       description:
-        "查询当前渠道、模型、思考等级、上下文占用、会话累计 Token、磁盘和负载。可选 models 传关键词或空串列出至多 20 个可用模型。",
-      parameters: Type.Object({ models: Type.Optional(Type.String({ maxLength: 200 })) }),
+        "查询当前渠道、模型、思考等级、上下文占用、会话累计 Token、磁盘和负载。service=true 另查运行版本、进程、时区、连接、队列、下一次 Wake、配置和数据盘。models 传关键词或空串列出至多 20 个可用模型。",
+      parameters: Type.Object({
+        models: Type.Optional(Type.String({ maxLength: 200 })),
+        service: Type.Optional(Type.Boolean()),
+      }),
       async execute(_, args) {
-        const disk = statfsSync("/");
-        const used = disk.blocks - disk.bfree;
         return result(
           JSON.stringify({
             session: legacyCheck ? undefined : inbox.models?.status(args.models),
-            root: {
-              availableBytes: disk.bavail * disk.bsize,
-              totalBytes: disk.blocks * disk.bsize,
-              usedPercent: (100 * used) / (used + disk.bavail),
-            },
+            service: !legacyCheck && args.service ? serviceStatus(inbox) : undefined,
+            root: diskStatus("/"),
             loadAverage: loadavg(),
             uptimeSeconds: uptime(),
           }),
@@ -54,13 +87,20 @@ export function hostTools(inbox: Inbox): ExtensionFactory {
     });
     pi.registerTool({
       name: "set_model",
-      label: "回复后切换主模型",
+      label: "回复后切换模型",
       description:
-        "仅用户明确要求时使用。成功回复后切换当前私聊主模型，保留历史，结果另行通知。换供应商会将后续上下文发给新供应商，先确认授权。",
-      parameters: Type.Object({ model: Type.String({ minLength: 3, maxLength: 512 }) }),
-      async execute(_, { model }) {
-        control().requestSwitch(model);
-        return result(`已安排回复后切换到 ${model}，尚未切换。`);
+        "仅用户明确要求时使用。成功回复后切换本渠道模型，结果另行通知。默认 assistant 保留对话；worker 和 wake 设置新任务与新唤醒的默认模型，auto 分别跟随 Pi 默认和 Worker。换供应商前确认用户授权发送相关上下文。",
+      parameters: Type.Object({
+        role: Type.Optional(
+          Type.Union([Type.Literal("assistant"), Type.Literal("worker"), Type.Literal("wake")]),
+        ),
+        model: Type.String({ minLength: 3, maxLength: 512 }),
+      }),
+      async execute(_, { model, role = "assistant" }) {
+        control().requestSwitch(model, role);
+        return result(
+          `已安排回复后将 ${role} 切换到 ${model}，尚未切换。同一角色以本轮最后一次设置为准。`,
+        );
       },
     });
     pi.registerTool({

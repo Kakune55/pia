@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { deadlineDelay } from "./calendar";
+import { deadlineDelay, localTime } from "./calendar";
 import { type Attachment, type ChannelName, channelLabels, type Update } from "./channel";
 import { chatCommand, type TaskControls } from "./chat-commands";
 import { type Entity, formatReply, sliceEntities } from "./format";
@@ -43,6 +43,8 @@ export class Inbox {
   readonly home?: string;
   models?: ModelControl;
   restart?: RestartApproval;
+  requestedResend?: number;
+  private resendApproval?: { id: number; question: number; expires: number };
   activity?: { started: number; stage: string };
   readonly schedules: Schedules;
   onOutput?: () => void;
@@ -273,6 +275,7 @@ export class Inbox {
           }
         }
         if (this.restart?.accept(text, direct)) continue;
+        if (this.acceptResend(text, direct)) continue;
         if (!text && !file && !m.files?.length) {
           replyText("无法读取这条消息，请用文字、图片、视频或文件重发。");
           continue;
@@ -292,6 +295,10 @@ export class Inbox {
           continue;
         }
         if (text.startsWith("/")) {
+          if (!direct && /^\/resend\s/.test(text)) {
+            replyText("请本人单独发送 /resend 编号。");
+            continue;
+          }
           const result = chatCommand(this, text, replyText, tasks, terminal);
           if (result === "stop") stop = true;
           if (result) continue;
@@ -349,6 +356,56 @@ export class Inbox {
       : "没有未确认或失败的消息。";
   }
 
+  deliveryIssues(id?: number) {
+    return this.db
+      .query<{ id: number; state: string; kind: string; manual: number }, [number | null]>(
+        `SELECT o.id,o.state,CASE WHEN p.name IS NOT NULL THEN 'file'
+         WHEN r.message IS NOT NULL THEN 'reminder' ELSE 'text' END AS kind,
+         p.data IS NOT NULL AS manual
+       FROM outbox o LEFT JOIN payloads p ON p.message=o.id
+       LEFT JOIN reminder_delivery r ON r.message=o.id
+       WHERE o.state IN ('failed','unknown') AND (?1 IS NULL OR o.id=?1)
+       ORDER BY o.id DESC LIMIT 15`,
+      )
+      .all(id ?? null);
+  }
+
+  requestResend(id: number) {
+    const issue = this.deliveryIssues(id)[0];
+    if (!issue) throw Error("只能补发失败或未确认的消息，请先核对投递状态。");
+    // Inline documents include Webhook credentials. Keep these owner-only.
+    if (issue.manual) throw Error("此文件只能由本人用 /resend 编号 补发。");
+    if (this.requestedResend && this.requestedResend !== id)
+      throw Error("每轮只可请求补发一条消息。");
+    this.requestedResend = id;
+  }
+
+  askResend(id: number) {
+    const issue = this.deliveryIssues(id)[0];
+    if (!issue || issue.manual || this.secrets.waiting || this.busy()) {
+      this.notify("未发起补发确认，请用 /outbox 核对当前状态。");
+      return;
+    }
+    const reason = issue.state === "unknown" ? "未确认送达，补发可能重复" : "发送失败";
+    const question = this.notify(
+      `发件箱 #${id} ${reason}。要补发原件吗？请在 2 分钟内单独回复「确认补发」或「发吧」，其他回复取消。`,
+    )[0];
+    if (question) this.resendApproval = { id, question, expires: 0 };
+  }
+
+  private acceptResend(text: string, direct: boolean) {
+    const approval = this.resendApproval;
+    this.resendApproval = undefined;
+    if (!direct || !/^(确认补发|发吧)[。！!]?$/u.test(text)) return false;
+    if (!approval || approval.expires <= Date.now()) {
+      if (!text.startsWith("确认补发")) return false;
+      this.notify("没有有效的补发请求，请用 /outbox 核对。");
+      return true;
+    }
+    if (!this.resend(approval.id)) this.notify("投递状态已变化，未重复补发。");
+    return true;
+  }
+
   resend(id: number) {
     const { changes } = this.db.run(
       "UPDATE outbox SET state='pending' WHERE id=? AND state IN ('failed','unknown')",
@@ -371,6 +428,45 @@ export class Inbox {
       UNION ALL SELECT state FROM reports WHERE state IN ('pending','running')
       ORDER BY state DESC LIMIT 1`)
       .get()?.state;
+  }
+
+  // Some channels run without an event source. Expose counts only, never
+  // task titles, command lines, wake notes or queued message bodies.
+  queueStatus() {
+    const tables = new Set(
+      this.db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type='table'")
+        .all()
+        .map((row) => row.name),
+    );
+    const count = (
+      table: "tasks" | "jobs" | "wakes" | "arrivals" | "schedules" | "outbox",
+      where: string,
+    ) =>
+      tables.has(table)
+        ? this.db
+            .query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table} WHERE ${where}`)
+            .get()?.n
+        : undefined;
+    const due = tables.has("wakes")
+      ? this.db
+          .query<{ due: number }, []>(
+            "SELECT due FROM wakes WHERE state='pending' ORDER BY due LIMIT 1",
+          )
+          .get()?.due
+      : undefined;
+    return {
+      workers: count("tasks", "state='running'"),
+      queuedWorkers: count("tasks", "state='pending'"),
+      jobs: count("jobs", "state='running'"),
+      wakes: count("wakes", "state='running'"),
+      queuedWakes: count("wakes", "state='pending'"),
+      nextWake: due === undefined ? undefined : localTime(due),
+      scheduled: count("schedules", "1"),
+      pendingEvents: count("arrivals", "state='pending'"),
+      pending: count("outbox", "state IN ('pending','sending')"),
+      issues: count("outbox", "state IN ('failed','unknown')"),
+    };
   }
 
   status() {
@@ -739,6 +835,10 @@ export class Inbox {
         this.db.run("DELETE FROM outbox WHERE id=?", [id]);
       })();
       this.secrets.delivered(id);
+      if (this.resendApproval) {
+        if (this.resendApproval.question === id) this.resendApproval.expires = Date.now() + 120000;
+        else if (this.resendApproval.expires) this.resendApproval = undefined;
+      }
       if (key) {
         try {
           unlinkSync(this.snapshotPath(key));

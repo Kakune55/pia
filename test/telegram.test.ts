@@ -690,6 +690,46 @@ test("malformed success responses cannot acknowledge a message, bind a bot or ad
   await expect(api.poll(0, signal)).rejects.toMatchObject({ code: 0 });
 });
 
+test("resend approval requires a delivered prompt and one direct reply, and never survives restart", () => {
+  inbox.notify("original");
+  const id = inbox.nextOutput()?.id;
+  if (!id) throw Error("missing original");
+  inbox.delivery(id, "failed");
+  const ask = () => {
+    inbox.requestResend(id);
+    inbox.askResend(id);
+    const question = inbox.nextOutput();
+    if (!question) throw Error("missing approval");
+    return question.id;
+  };
+  const drain = () => {
+    for (let o = inbox.nextOutput(); o; o = inbox.nextOutput()) {
+      expect(o.id).not.toBe(id);
+      inbox.delivery(o.id, "sent");
+    }
+  };
+  const early = ask();
+  inbox.accept([message(1, "确认补发")]);
+  inbox.delivery(early, "sent");
+  drain();
+  inbox.delivery(ask(), "sent");
+  inbox.accept([message(2, "/resend 1", { forward_origin: {} })]);
+  drain();
+  inbox.delivery(ask(), "sent");
+  inbox.accept([message(3, "确认补发", { from: { id: 8, is_bot: false } })]);
+  expect(inbox.nextOutput()).toBeNull();
+  inbox.close();
+  inbox = new Inbox(file, owner);
+  inbox.accept([message(4, "确认补发")]);
+  drain();
+  inbox.delivery(ask(), "sent");
+  inbox.accept([message(5, "确认补发"), message(6, "确认补发")]);
+  expect(inbox.nextOutput()?.id).toBe(id);
+  inbox.delivery(id, "failed");
+  drain();
+  expect(inbox.deliveryStatus(id)).toContain("失败");
+});
+
 test("old failed messages can be inspected and resent only by the owner without reusing IDs", () => {
   inbox.close();
   const db = new Database(file);

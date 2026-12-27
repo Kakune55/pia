@@ -424,7 +424,8 @@ export async function runChannel(
       models.reloadRequested = false;
       models.updateRequested = false;
       models.restartRequested = false;
-      models.requestedModel = undefined;
+      models.requestedModels.clear();
+      inbox.requestedResend = undefined;
       startedJobs.clear();
       startedTask = false;
       toolsInFlight.clear();
@@ -539,10 +540,12 @@ export async function runChannel(
           if (models.pending) await models.pending;
           if (!closed.aborted) inbox.notify((await models.run("/reload")).text);
         }
-        if (models.requestedModel) {
+        for (const [role, model] of models.requestedModels) {
           if (models.pending) await models.pending;
-          if (!closed.aborted)
-            inbox.notify((await models.run(`/model ${models.requestedModel}`)).text);
+          if (closed.aborted) return;
+          const command = role === "assistant" ? `/model ${model}` : `/model ${role} ${model}`;
+          const result = await models.run(command);
+          inbox.notify(result.ok ? result.text : `${role}：${result.text}`);
         }
         if (models.updateRequested && !closed.aborted) {
           try {
@@ -560,6 +563,7 @@ export async function runChannel(
             inbox.notify("未能启动 pia 更新，请检查 /jobs 和安装账户。");
           }
         } else if (models.restartRequested && !closed.aborted) inbox.restart?.ask();
+        else if (inbox.requestedResend && !closed.aborted) inbox.askResend(inbox.requestedResend);
       }
     }
   }

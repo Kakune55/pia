@@ -222,13 +222,14 @@ export class ModelControl {
   reloadRequested = false;
   updateRequested = false;
   restartRequested = false;
-  requestedModel?: string;
+  readonly requestedModels = new Map<"assistant" | "worker" | "wake", string>();
 
-  requestSwitch(id: string) {
-    if (/\s/.test(id) || !id.includes("/")) throw Error(missing);
+  requestSwitch(id: string, role: "assistant" | "worker" | "wake" = "assistant") {
+    if (/\s/.test(id) || (!id.includes("/") && !(role !== "assistant" && id === "auto")))
+      throw Error(missing);
     // Revalidate against the on-disk catalog when applying the switch. A separate
     // `pia model list` may have populated it during this turn.
-    this.requestedModel = id;
+    this.requestedModels.set(role, id);
   }
   usageText() {
     const { tokens, contextUsage: c, cost } = this.session.getSessionStats();

@@ -81,25 +81,16 @@ export function startAdmin(
           return new Response(names.sort().join(", ") || "暂无工具");
         }
         case "/status": {
-          const counts = inbox.db
-            .query<
-              { workers: number; jobs: number; scheduled: number; pending: number; issues: number },
-              []
-            >(`SELECT
-            (SELECT count(*) FROM tasks WHERE state='running') workers,
-            (SELECT count(*) FROM jobs WHERE state='running') jobs,
-            (SELECT count(*) FROM schedules) scheduled,
-            (SELECT count(*) FROM outbox WHERE state IN ('pending','sending')) pending,
-            (SELECT count(*) FROM outbox WHERE state IN ('failed','unknown')) issues`)
-            .get();
+          const counts = inbox.queueStatus();
           return new Response(
             [
               `${processStatus()} · PID ${process.pid} · 服务时区 ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
               `${inbox.channel} 主会话 ${session.sessionId} · ${inbox.status()}`,
               inbox.connectionStatus(),
               `模型 ${session.model?.provider}/${session.model?.id}`,
-              `运行中 Worker ${counts?.workers} · 命令 ${counts?.jobs} · 定时安排 ${counts?.scheduled}`,
-              `待投递 ${counts?.pending} · 异常 ${counts?.issues}`,
+              `运行中 Worker ${counts.workers} · 命令 ${counts.jobs} · 定时安排 ${counts.scheduled}`,
+              `排队 Worker ${counts.queuedWorkers} · Wake 运行中 ${counts.wakes} / 等待 ${counts.queuedWakes} · 待分发事件 ${counts.pendingEvents ?? 0}`,
+              `待投递 ${counts.pending} · 异常 ${counts.issues}`,
               `Webhook ${events?.endpoint ?? "未监听"}`,
             ].join("\n"),
           );

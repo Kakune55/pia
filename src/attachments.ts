@@ -15,6 +15,7 @@ import { credentialPath } from "./guard";
 import type { Inbox } from "./inbox";
 import { fileDigest } from "./media";
 import { defaults, MiB, requireSpace } from "./resources";
+import { jsonResult } from "./tool-utils";
 
 export async function snapshotExport(
   inbox: Inbox,
@@ -58,15 +59,31 @@ export async function snapshotExport(
 
 export function deliveryTools(inbox: Inbox, cwd: string): ExtensionFactory {
   return (pi) => {
+    let userTurn = false;
+    pi.on("before_agent_start", (event) => {
+      userTurn = event.messageType !== "custom";
+    });
     pi.registerTool({
       name: "delivery_status",
-      label: "核对发送回执",
+      label: "核对投递或请求补发",
       description:
-        "只查 send_file 实际返回的发件箱编号，不能猜相邻编号或使用聊天消息编号。只查询，不补发。",
+        "当前渠道：默认 status 按发件箱 id 查回执，issues 列最近 15 条异常（manual=1 只能本人手动补发）。用户要求补发时用 resend 和明确的 id 请求宿主确认，每轮一条。未确认送达时可能重复。不要猜编号或使用聊天消息编号。",
       parameters: Type.Object({
-        id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        action: Type.Optional(
+          Type.Union([Type.Literal("status"), Type.Literal("issues"), Type.Literal("resend")]),
+        ),
+        id: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
       }),
-      async execute(_, { id }) {
+      async execute(_, { id, action = "status" }) {
+        if (action === "issues") return jsonResult(inbox.deliveryIssues());
+        if (!id) throw Error("请指定发件箱编号。");
+        if (action === "resend") {
+          if (!userTurn) throw Error("仅用户对话可请求补发。");
+          inbox.requestResend(id);
+          return jsonResult(
+            `已申请补发 #${id}，尚未发送。成功回复后宿主单独向本人确认，不要代为确认或自行重发。`,
+          );
+        }
         return { content: [{ type: "text", text: inbox.deliveryStatus(id) }], details: { id } };
       },
     });

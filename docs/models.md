@@ -4,6 +4,8 @@
 
 ## 助理按需查询和调整
 
+也可以说「把新 Worker 切到 demo/org/large，Wake 恢复跟随 Worker」。`set_model` 的 `role` 默认是 `assistant`，也支持 `worker` 和 `wake`。同一轮可设置多个角色，同一角色以最后一次有效申请为准，回复入队后逐项执行并通知结果。`auto` 仅用于后台角色：Worker 恢复跟随 Pi 默认，Wake 恢复跟随 Worker。不改变正在运行和续做的任务。
+
 主助理通过 `system_status` 查看当前上下文估计、会话累计 Token 和缓存读写。压缩后占用可能暂时未知。可选 `models` 参数按关键词查询本地模型目录，空串返回前 20 个。`set_thinking` 仅调整当前渠道，从下一次模型请求开始持续生效。
 
 `task_create` 可选 `model`（完整 ID）和 `thinking`，省略时沿用原默认行为。任务启动后保留选择，续做不跟随新默认值；指定的模型或等级不可用会中断。`task_get` 显示运行中用量或最近一次结束时的快照。内置 `pia-self` 技能按需提供维护说明。
